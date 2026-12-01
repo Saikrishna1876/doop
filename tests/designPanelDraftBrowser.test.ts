@@ -113,4 +113,38 @@ describe.skipIf(!findBrowserPath())('Design panel drafts', () => {
     await page.waitForSelector('input[aria-label="Width"]')
     await expect.poll(() => colors).toEqual(['#112233'])
   })
+
+  it('saves the page background once when the native picker commits', async () => {
+    await openCanvasPage(page, [], '', { pages: [{ id: 'home', name: 'Home', background: '#112233' }] })
+    await page.click('[aria-label="Page settings"]')
+    const picker = 'input[type="color"][aria-label="Pick background"]'
+    await page.waitForSelector(picker)
+    const colors: string[] = []
+    page.on('request', (request) => {
+      if (request.method() === 'PUT' && new URL(request.url()).pathname === '/api/canvases/c/pages/home/background')
+        colors.push(JSON.parse(request.postData()!).color)
+    })
+
+    await page.$eval(picker, (input) => {
+      // The browser changes the picker value without going through React's setter.
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      for (const color of ['#445566', '#778899', '#aabbcc']) {
+        set.call(input, color)
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+      }
+    })
+    const paper = () => page.$eval('.stage', (stage) => getComputedStyle(stage).backgroundColor)
+    expect(await paper()).toBe('rgb(17, 34, 51)')
+    expect(colors).toEqual([])
+
+    await page.$eval(picker, (input) => input.dispatchEvent(new Event('change', { bubbles: true })))
+    await expect.poll(paper).toBe('rgb(170, 187, 204)')
+    await expect.poll(() => colors).toEqual(['#aabbcc'])
+
+    await page.keyboard.down('Meta')
+    await page.keyboard.press('z')
+    await page.keyboard.up('Meta')
+    await expect.poll(paper).toBe('rgb(17, 34, 51)')
+    await expect.poll(() => colors).toEqual(['#aabbcc', '#112233'])
+  })
 })

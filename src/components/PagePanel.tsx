@@ -66,6 +66,7 @@ export function PagePanel({
             key={page.id}
             label={t('inspector.pageBackground')}
             value={pageBackground(page)}
+            commitPickerOnChange
             onCommit={(color) => void paint(color)}
           />
         </div>
