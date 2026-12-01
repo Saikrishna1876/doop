@@ -201,6 +201,8 @@ export interface State {
   setPages(pages: import('../../shared/types').CanvasPageInfo[], canvasId?: string): void
   /** paint one page locally (this client's own edit, before or after its save) */
   setPageBackgroundLocal(pageId: string, background: string | null): void
+  pageBackgroundPreview: { canvasId: string; pageId: string; color: string } | null
+  setPageBackgroundPreview(preview: State['pageBackgroundPreview']): void
   /** `loadedPageIds`: the pages whose frames carry their HTML (every other
    *  page is stale). Left out, a new canvas counts as whole and the same canvas
    *  keeps the pages it had. A frame without `html` keeps the copy here, or ''. */
@@ -382,6 +384,7 @@ export const useStore = create<State>((set, get) => ({
   canvas: null,
   activePageId: null,
   stalePages: {},
+  pageBackgroundPreview: null,
   presences: {},
   cursors: {},
   peerViewports: {},
@@ -515,6 +518,7 @@ export const useStore = create<State>((set, get) => ({
       })
       return { canvas: { ...s.canvas, pages } }
     }),
+  setPageBackgroundPreview: (pageBackgroundPreview) => set({ pageBackgroundPreview }),
   setPages: (pages, canvasId) =>
     set((s) => {
       if (!s.canvas || (canvasId !== undefined && s.canvas.id !== canvasId)) return {}

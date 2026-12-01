@@ -114,29 +114,39 @@ describe.skipIf(!findBrowserPath())('Design panel drafts', () => {
     await expect.poll(() => colors).toEqual(['#112233'])
   })
 
-  it('saves the page background once when the native picker commits', async () => {
+  it('previews each native picker color and saves only the committed page background', async () => {
     await openCanvasPage(page, [], '', { pages: [{ id: 'home', name: 'Home', background: '#112233' }] })
     await page.click('[aria-label="Page settings"]')
     const picker = 'input[type="color"][aria-label="Pick background"]'
     await page.waitForSelector(picker)
+    await page.focus(picker)
     const colors: string[] = []
     page.on('request', (request) => {
       if (request.method() === 'PUT' && new URL(request.url()).pathname === '/api/canvases/c/pages/home/background')
         colors.push(JSON.parse(request.postData()!).color)
     })
 
-    await page.$eval(picker, (input) => {
-      // The browser changes the picker value without going through React's setter.
-      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
-      for (const color of ['#445566', '#778899', '#aabbcc']) {
-        set.call(input, color)
-        input.dispatchEvent(new Event('input', { bubbles: true }))
-      }
-    })
     const paper = () => page.$eval('.stage', (stage) => getComputedStyle(stage).backgroundColor)
-    expect(await paper()).toBe('rgb(17, 34, 51)')
+    for (const [color, expectedPaper] of [
+      ['#445566', 'rgb(68, 85, 102)'],
+      ['#778899', 'rgb(119, 136, 153)'],
+      ['#aabbcc', 'rgb(170, 187, 204)'],
+    ]) {
+      await page.$eval(
+        picker,
+        (input, color) => {
+          // The browser changes the picker value without going through React's setter.
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, color)
+          input.dispatchEvent(new Event('input', { bubbles: true }))
+        },
+        color,
+      )
+      await expect.poll(paper).toBe(expectedPaper)
+    }
     expect(colors).toEqual([])
 
+    await page.$eval(picker, (input) => input.blur())
+    expect(await paper()).toBe('rgb(170, 187, 204)')
     await page.$eval(picker, (input) => input.dispatchEvent(new Event('change', { bubbles: true })))
     await expect.poll(paper).toBe('rgb(170, 187, 204)')
     await expect.poll(() => colors).toEqual(['#aabbcc'])

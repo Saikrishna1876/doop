@@ -26,7 +26,11 @@ export function paperOf(
 export function usePaper(): Paper {
   const canvas = useStore((s) => s.canvas)
   const activePageId = useStore((s) => s.activePageId)
+  const preview = useStore((s) => s.pageBackgroundPreview)
   const { resolved } = useTheme()
+  if (preview && preview.canvasId === canvas?.id && preview.pageId === activePageId) {
+    return { background: preview.color, tone: backgroundTone(preview.color) }
+  }
   return paperOf(canvas, activePageId, resolved)
 }
 

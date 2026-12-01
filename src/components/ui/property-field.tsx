@@ -516,6 +516,7 @@ export function ColorField({
   className,
   trailing,
   token,
+  onPickerPreview,
   onCommit,
 }: {
   value: string | null
@@ -528,6 +529,8 @@ export function ColorField({
   /** a control after the hex: the token menu */
   trailing?: ReactNode
   token?: FieldToken
+  /** live picker color in commit-on-change mode, or null when the preview ends */
+  onPickerPreview?: (color: string | null) => void
   onCommit: (v: string | null) => void
 }) {
   const t = useT()
@@ -572,10 +575,23 @@ export function ColorField({
             className="absolute -inset-1 cursor-pointer opacity-0"
             defaultValue={commitPickerOnChange ? (value ?? '#ffffff') : undefined}
             value={commitPickerOnChange ? undefined : (value ?? '#ffffff')}
+            onInput={onPickerPreview && ((e) => onPickerPreview(e.currentTarget.value))}
+            onBlur={
+              onPickerPreview &&
+              ((e) => {
+                // The native picker can fire change after the input has blurred.
+                if (e.currentTarget.value === (value ?? '#ffffff')) onPickerPreview(null)
+              })
+            }
             onChange={commitPickerOnChange ? undefined : (e) => onCommit(e.currentTarget.value)}
             ref={(el) => {
               // A native change commits one pick after its stream of input events.
-              if (el && commitPickerOnChange) el.onchange = () => onCommit(el.value)
+              if (el && commitPickerOnChange) {
+                el.onchange = () => {
+                  onCommit(el.value)
+                  onPickerPreview?.(null)
+                }
+              }
             }}
           />
         )}
