@@ -102,7 +102,7 @@ import { beginOperation, endOperation, withinOperation, WorkBudgetError } from '
 import { afterCommit, openTransaction, outsideOperation, transaction, type OpenTransaction } from './journal.ts'
 import * as billing from './billing.ts'
 import * as demo from './demo.ts'
-import { db, initDb } from './db/index.ts'
+import { closeDb, db, initDb } from './db/index.ts'
 import { resealSecrets } from './secretBackfill.ts'
 import { encryptionConfigured } from './secretBox.ts'
 import * as authSchema from './db/auth-schema.ts'
@@ -268,9 +268,8 @@ process.on('unhandledRejection', (reason) => {
 })
 
 /* Shutdown (a deploy's SIGTERM): stop taking connections and requests, let the requests already
-   running finish, write everything the server has waiting, then exit. SHUTDOWN_LIMIT_MS bounds
-   the wait, so a wedged database or request can never keep the process (and the port) alive; one
-   [shutdown] line says what was waiting and what is still not stored, or that the limit ran out. */
+   running finish, write everything the server has waiting, and close the embedded database.
+   SHUTDOWN_LIMIT_MS bounds the wait. The [shutdown] line reports pending writes, errors or timeouts. */
 let shuttingDown = false
 /* closes the doors once the HTTP and WebSocket servers exist (set where they are made) */
 let stopIntake = () => {}
@@ -306,12 +305,13 @@ function shutDown(): void {
   Promise.all([persist.flush(getFrame), requestsFinished()])
     .then(async ([waiting]) => {
       await persist.flush(getFrame)
+      await closeDb()
       /* a write that failed its last try is still not stored: a dirty frame, above all */
       console.log(
         `[shutdown] done in ${Date.now() - started} ms; had waiting: ${describeWrites(waiting)}; not stored: ${describeWrites(persist.pendingWrites())}`,
       )
     })
-    .catch((err) => console.error('[shutdown] flush failed', err))
+    .catch((err) => console.error('[shutdown] failed', err))
     .finally(() => process.exit(0))
 }
 for (const sig of ['SIGINT', 'SIGTERM'] as const) process.once(sig, shutDown)

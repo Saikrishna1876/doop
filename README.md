@@ -118,6 +118,10 @@ BETTER_AUTH_SECRET=$(openssl rand -hex 32) docker compose up -d   # app + Postgr
 Production build without Docker: `bun run build && bun run start` (single server on :4400 serving
 everything). Set `DATABASE_URL` to use a real Postgres — same code path as PGlite.
 
+For PGlite backups, stop Doop and wait for it to exit before copying `data/pg`.
+If PGlite fails to start, make a copy of `data/pg` before attempting recovery.
+`pg_resetwal` can discard recent changes, including canvas edits.
+
 Prefer not to run anything? **[doop.design](https://doop.design)** is the hosted version.
 
 Once you sign in, Home is where you start: describe what you want and Doop makes a canvas with

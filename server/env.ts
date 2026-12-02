@@ -204,8 +204,8 @@ const schema = {
   STALL_LOG_MS: nonNegativeInt({ default: 5000 }),
   STALL_EXIT_MS: nonNegativeInt({ default: 60_000, devDefault: 0 }),
   SLOW_OP_LOG_MS: nonNegativeInt({ default: 2000 }),
-  /* how long a shutdown (SIGTERM) may spend writing what the server has waiting before it
-     exits anyway (server/index.ts); the platform's stop grace must be above this. */
+  /* bounds the whole shutdown, including pending writes and closing PGlite.
+     The platform's stop grace must be above this. */
   SHUTDOWN_LIMIT_MS: positiveInt({ default: 15_000 }),
   DOOP_AGENT_MODEL: str({ default: 'claude-opus-5-5' }),
   DOOP_DISTILL_MODEL: str({ default: 'claude-haiku-5-5' }),
