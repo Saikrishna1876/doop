@@ -384,16 +384,21 @@ const UNFOLLOW = { following: null, followedAgent: null }
 
 /**
  * The server renders a frame again, with no write of it, when a component it uses changes
- * its markup: `html` and `rendered` move and `updatedAt` stays (the frame stores a reference
- * to the component, so nothing a save could conflict with changed). A copy of the frame that
+ * its markup or the server fits its height. `rendered` moves and `updatedAt` stays. A copy of the frame that
  * left the server before that (a save's HTTP response overtaken by the room's message) has
  * the same `updatedAt` and the older rendering: it keeps its other fields and takes the
  * newer rendering this browser already holds.
  */
 function newestRendering(incoming: Frame, held: Frame | undefined): Frame {
   if (!held || held.updatedAt !== incoming.updatedAt) return incoming
-  if ((held.rendered ?? 0) <= (incoming.rendered ?? 0) || held.html === undefined) return incoming
-  return { ...incoming, html: held.html, rendered: held.rendered }
+  if ((held.rendered ?? 0) <= (incoming.rendered ?? 0)) return incoming
+  return {
+    ...incoming,
+    html: held.html ?? incoming.html,
+    height: held.height,
+    heightFitFailed: held.heightFitFailed,
+    rendered: held.rendered,
+  }
 }
 
 /** A frame as the store keeps it: its source. What the canvas supplies to every frame

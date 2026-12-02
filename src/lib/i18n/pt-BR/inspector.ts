@@ -85,6 +85,7 @@ export const inspector: Catalog['inspector'] = {
   linkSizeDisabled: 'Defina largura e altura positivas para vinculá-las',
   widthSizing: 'Dimensionamento da largura',
   heightSizing: 'Dimensionamento da altura',
+  heightFitFailed: 'Não foi possível ajustar a altura ao conteúdo.',
   sizeAuto: 'Auto',
   sizeFixed: 'Fixo',
   sizeFill: 'Preencher',

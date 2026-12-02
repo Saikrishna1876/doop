@@ -624,7 +624,13 @@ server/index.ts` in prod. `erasableSyntaxOnly` and `verbatimModuleSyntax` in tsc
   `width: fit-content` for one measure, never wider than the frame, checked against document scroll overflow with the authored CSS at each proposed width (up to six attempts), in case a media query lays it out wider
   (`hugWidth`), at the frame's height with nothing released (switched off before the viewport changes, so resize handlers see the canvas's layout), held at the left in a right-to-left page; it suits component mains and cards, not screens, where a centred max-width layout
   would lose its gutters. `"both"` hugs, then fits the height at that width, and hugs again at that height until the two agree (three passes, then refused). Only the measured
-  sides are written; a height fit is made at the call's new `width` and a width fit at its new `height`, and the page loads at that size. Each measure waits two animation frames (the frame's own resize,
+  sides are written; a height fit is made at the call's new `width` and a width fit at its new `height`, and the page loads at that size.
+  Fitting height enables persistent Hug height (#673). The Inspector offers Fixed and Hug, and
+  `update_frame` accepts `heightMode: "fixed"` for a one-time fit. HTML, width, component and token
+  changes queue a fit without advancing the edit version. Undoing a resize back to Hug refits.
+  Static documents share a sandboxed Chromium page. Other documents use the full fitter in
+  background slots. A failed fit keeps the last height and reports it in the Inspector.
+  Each measure waits two animation frames (the frame's own resize,
   ResizeObserver and matchMedia handlers run first), awaits fonts and finishes animations, lets the
   root and body go of their height when it follows the viewport (judged before the first height measure at each width, by reading both at two viewport heights, so a width media query that fixes the height is seen: a height fixed by any rule, in px, rem or calc, stays, as does a `min-height`: one in px is the design's floor, one in vh
   is found by the 1px probe), then reports `flow` (the root's own box), `painted` (the lowest thing

@@ -200,7 +200,11 @@ export function sharedDependencies(
   const design = stripTokenBlocks(source)
   const defs = componentsUsedBy(design, resources.components)
   const withComponents = syncComponentHead(design, defs)
-  const tokens = new Set(tokensUsedBy(withComponents, resources.tokens).map((token) => token.name))
-  for (const name of referencedTokens(withComponents)) tokens.add(name)
+  const tokens = new Set(referencedTokens(withComponents))
+  for (const token of tokensUsedBy(withComponents, resources.tokens)) {
+    tokens.add(token.name)
+    for (const value of [token.value, ...Object.values(token.themes ?? {})])
+      for (const name of referencedTokens(value)) tokens.add(name)
+  }
   return { tokens: [...tokens], components: defs.map((def) => def.id) }
 }

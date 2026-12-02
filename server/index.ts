@@ -31,6 +31,7 @@ import { previewDocument } from './componentPreview.ts'
 import { codeSchema, propSchema } from './componentTools.ts'
 import { validated } from './validated.ts'
 import { frameCreateSchema, framePatchSchema } from './frameSchemas.ts'
+import { updateFrameMetaWithFit } from './frameFit.ts'
 import { activeComponents, wireComponent, withWireComponents } from '../shared/components.ts'
 import type { ComponentDef } from '../shared/components.ts'
 import { PRO_UPLOAD_BYTES } from '../shared/billing.ts'
@@ -2978,7 +2979,7 @@ app.post(
     if (!(await requireCanvas(req, res, req.params.id, 'edit'))) return
     const body = validated(res, frameCreateSchema, req.body)
     if (!body) return
-    const { name, pageId, x, y, width, height, html, hidden, locked, z, rotation } = body
+    const { name, pageId, x, y, width, height, heightMode, html, hidden, locked, z, rotation } = body
     if (pageId !== undefined && !store.getCanvas(req.params.id)?.pages?.some((p) => p.id === pageId))
       return res.status(400).json({ error: 'page not found' })
     const actor = userActor(req)
@@ -2992,6 +2993,7 @@ app.post(
         y,
         width,
         height,
+        heightMode,
         html,
         hidden: hidden === true,
         locked: locked === true,
@@ -3043,7 +3045,7 @@ app.patch(
       !store.getCanvas(store.getFrame(req.params.id)!.canvasId)?.pages?.some((p) => p.id === patch.pageId)
     )
       return res.status(400).json({ error: 'page not found' })
-    const allowed = ['name', 'pageId', 'x', 'y', 'width', 'height', 'html'] as const
+    const allowed = ['name', 'pageId', 'x', 'y', 'width', 'height', 'heightMode', 'html'] as const
     const clean: Record<string, unknown> = {}
     for (const k of allowed) if (patch[k] !== undefined) clean[k] = patch[k]
     /* the eye in the Layers panel: anything but a literal true shows the frame */
@@ -3053,6 +3055,13 @@ app.patch(
     if (patch.z !== undefined) clean.z = patch.z
     /* a turn about the centre, stored in (-180, 180]; null or 0 straightens */
     if (patch.rotation !== undefined) clean.rotation = normalizeRotation(patch.rotation)
+    // A mode change alone measures before saving. Combined edits refit after the write.
+    if (clean.heightMode === 'hug' && current.heightMode !== 'hug' && Object.keys(clean).length === 1) {
+      const canvas = store.getCanvas(current.canvasId)!
+      const { ifUpdatedAt } = versionCheck(body.expectedUpdatedAt)
+      const fitted = await updateFrameMetaWithFit(canvas, current.id, {}, 'height', actor, ifUpdatedAt)
+      return fitted.ok ? res.json(fitted.value.frame) : res.status(422).json({ error: fitted.error })
+    }
     const frame = await runCanvasWrite(current.canvasId, {
       type: 'write-frame',
       frameId: req.params.id,

@@ -53,6 +53,7 @@ export function frameSummary(
     y: number
     width: number
     height: number
+    heightMode?: Frame['heightMode']
     updatedAt: number
     updatedBy: string
     html: string
@@ -77,6 +78,7 @@ export function frameSummary(
     y: f.y,
     width: f.width,
     height: f.height,
+    ...(f.heightMode === 'hug' ? { heightMode: f.heightMode } : {}),
     ...(f.rotation ? { rotation: f.rotation } : {}),
     updatedAt: new Date(f.updatedAt).toISOString(),
     updatedBy: f.updatedBy,
