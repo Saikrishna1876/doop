@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import puppeteer, { type Browser, type Page } from 'puppeteer-core'
 import type { Frame } from '../shared/types.ts'
+import { MAX_EXPORT_SIDE } from '../shared/exportScale.ts'
 import { placeInHead } from '../shared/htmlSlots.ts'
 import { composedHtml, isWholeDocument } from './frameCompose.ts'
 import { guardPublicPageRequests } from './publicUrl.ts'
@@ -706,8 +707,12 @@ const FOLLOW_PROBE_PX = 200
  *  They are read again whenever the width changes, since a width media query can fix a height
  *  that followed the viewport. A width is hugged with nothing let go of, as the canvas lays the
  *  design out. */
-export function measureContent<T>(frame: Frame, settle: (probe: ContentProbe) => Promise<T>): Promise<T> {
-  return renderer.withPage('measuring the frame', RENDER_TIMEOUT_MS, async (page) => {
+export function measureContent<T>(
+  frame: Frame,
+  settle: (probe: ContentProbe) => Promise<T>,
+  options?: PageOptions,
+): Promise<T> {
+  const measureOnPage = async (page: Page) => {
     await loadFrameInto(page, frame, true)
     let released: { width: number; rule: string } | undefined
     const layOut = async (width: number, height: number, release: boolean) => {
@@ -735,7 +740,8 @@ export function measureContent<T>(frame: Frame, settle: (probe: ContentProbe) =>
       height: (width, height) => measure(width, height, false),
       width: async (width, height) => (await measure(width, height, true)).right,
     })
-  })
+  }
+  return renderer.withPage('measuring the frame', RENDER_TIMEOUT_MS, measureOnPage, options)
 }
 
 /** @isolated - runs in the frame's page: how far the document still overflows its viewport. */
@@ -750,12 +756,158 @@ function documentOverflow() {
 
 /** A new page starts at the candidate size before any design scripts execute. No fit styles
  * are installed. The search page has already released its renderer slot. */
-export function freshFrameOverflow(frame: Frame) {
-  return renderer.withPage('verifying the fitted frame', RENDER_TIMEOUT_MS, async (page) => {
+export function freshFrameOverflow(frame: Frame, options?: PageOptions) {
+  const verifyOnPage = async (page: Page) => {
     await loadFrameInto(page, frame, true)
     await page.evaluate(settleDocument)
     return page.evaluate(documentOverflow)
+  }
+  return renderer.withPage('verifying the fitted frame', RENDER_TIMEOUT_MS, verifyOnPage, options)
+}
+
+/** HTML eligible for batched measurement without scripts or resources. The layout
+ *  itself is checked in Chromium after parsing. */
+function staticFitInput(frame: Frame) {
+  if (
+    !Number.isFinite(frame.width) ||
+    !Number.isFinite(frame.height) ||
+    frame.width <= 0 ||
+    frame.height <= 0 ||
+    frame.width > MAX_EXPORT_SIDE
+  )
+    return null
+  const html = renderDocument(frame)
+  if (
+    html.length > 128_000 ||
+    /<(?:script|noscript|iframe|frame|frameset|object|embed|link|base|img|picture|svg|canvas|video|audio|input|select|textarea|template|dialog|marquee)\b|<meta\b[^>]*http-equiv|\s(?:on[a-z]+|background|src|srcset|poster)\s*=|\b(?:url|image-set)\s*\(/i.test(
+      html,
+    )
+  )
+    return null
+  return { html: /^\s*<!doctype/i.test(html) ? html : `<!doctype html>${html}`, width: designPx(frame.width) }
+}
+
+type StaticFitInput = NonNullable<ReturnType<typeof staticFitInput>>
+
+/* Keep one background slot warm during a burst. The other slots can still serve screenshots
+   and exports, and the renderer's normal lease also bounds this page's lifetime. */
+let staticFitPage: RenderPage | undefined
+let staticFitIdle: ReturnType<typeof setTimeout> | undefined
+
+/** Called serially by the Hug queue. A null result hands that frame to the full fitter. */
+export async function measureStaticHeights(frames: readonly Frame[]): Promise<(number | null)[]> {
+  const inputs = frames.map((frame) => {
+    try {
+      return staticFitInput(frame)
+    } catch {
+      return null
+    }
   })
+  if (inputs.every((input) => !input)) return inputs.map(() => null)
+  clearTimeout(staticFitIdle)
+  try {
+    if (!staticFitPage || staticFitPage.page.isClosed()) {
+      staticFitPage = await renderer.openPage({ priority: 'background' })
+      const page = staticFitPage.page
+      await page.setRequestInterception(true)
+      page.on('request', (request) => {
+        const result = request.url().startsWith('about:') ? request.continue() : request.abort('blockedbyclient')
+        void result.catch(() => {})
+      })
+      await page.setContent(`<!doctype html><meta http-equiv="Content-Security-Policy"
+        content="default-src 'none'; style-src 'unsafe-inline'; frame-src about:; base-uri 'none'">
+        <iframe sandbox="allow-same-origin" style="border:0;display:block"></iframe>`)
+    }
+    return await withDeadline(
+      staticFitPage.page.evaluate(staticFrameHeights, inputs, MAX_EXPORT_SIDE),
+      5_000,
+      'measuring static Hug frames',
+    )
+  } catch {
+    await staticFitPage?.close()
+    staticFitPage = undefined
+    return inputs.map(() => null)
+  } finally {
+    if (staticFitPage && env.RENDER_CONCURRENCY <= 2) {
+      await staticFitPage.close()
+      staticFitPage = undefined
+    } else if (staticFitPage) {
+      staticFitIdle = setTimeout(() => {
+        const idle = staticFitPage
+        staticFitPage = undefined
+        void idle?.close()
+      }, 2_000)
+      staticFitIdle.unref()
+    }
+  }
+}
+
+/** @isolated - static documents can be resized and checked in place. Work on the
+ *  laid-out boxes and text; use the full fitter for cases requiring viewport probes,
+ *  resource loads, or a fresh run of authored code. */
+function staticFrameHeights(inputs: (StaticFitInput | null)[], maxHeight: number) {
+  const iframe = document.querySelector<HTMLIFrameElement>('iframe')!
+  const doc = iframe.contentDocument
+  if (!doc) return inputs.map(() => null)
+  const dependsOnViewport =
+    /\\|\b(?:\d*\.?\d+(?:[sld]?v(?:h|b|min|max)|cq[hwib]|cqmin|cqmax)|stretch)\b|-webkit-fill-available/i
+  const widthPercent = new Set(['width', 'min-width', 'max-width'])
+  const needsFullFit = (style: CSSStyleDeclaration) =>
+    dependsOnViewport.test(style.cssText) ||
+    Array.from(style).some((name) => style.getPropertyValue(name).includes('%') && !widthPercent.has(name)) ||
+    /\b(?:url|image-set)\s*\(|\b(?:position|overflow(?:-[xy])?|scrollbar-gutter|contain(?:-intrinsic-size)?|animation(?:-[\w-]+)?|transition(?:-[\w-]+)?|transform|scale|rotate|translate|content-visibility|writing-mode|zoom)\s*:/i.test(
+      style.cssText,
+    )
+  const writeDocument = (html: string) => {
+    doc.open()
+    doc.write(html)
+    doc.close()
+  }
+  try {
+    return inputs.map((input) => {
+      if (!input) return null
+      try {
+        Object.assign(iframe.style, { width: `${input.width}px`, height: '1px' })
+        /* The sandbox has no scripts or network. Replacing its document here
+           gives Chromium fresh style and layout without a frame navigation. */
+        writeDocument(input.html)
+        if (!doc.body || doc.compatMode !== 'CSS1Compat' || doc.defaultView?.innerWidth !== input.width) return null
+        for (const sheet of doc.styleSheets) {
+          if (sheet.media.length) return null
+          for (const rule of sheet.cssRules) {
+            if (rule.type !== CSSRule.STYLE_RULE) return null
+            const styleRule = rule as CSSStyleRule
+            if (styleRule.cssRules.length || styleRule.selectorText.includes(':') || needsFullFit(styleRule.style))
+              return null
+          }
+        }
+        const elements = doc.querySelectorAll<HTMLElement>('*')
+        if (
+          elements.length > 2_000 ||
+          Array.from(elements).some((el) => needsFullFit(el.style) || el.getAttribute('height')?.includes('%'))
+        )
+          return null
+        const extent = () => {
+          const range = doc.createRange()
+          range.selectNodeContents(doc.body)
+          return Math.ceil(
+            Math.max(doc.documentElement.getBoundingClientRect().bottom, range.getBoundingClientRect().bottom),
+          )
+        }
+        const root = doc.scrollingElement
+        if (!root) return null
+        const contentHeight = extent()
+        const height = Math.max(1, contentHeight, root.scrollHeight)
+        if (height > maxHeight) return null
+        iframe.style.height = `${height}px`
+        return extent() === contentHeight && root.scrollHeight <= height ? height : null
+      } catch {
+        return null
+      }
+    })
+  } finally {
+    writeDocument('<!doctype html>')
+  }
 }
 
 /** @isolated - runs in the frame's page: switches the height release (`contentExtent` installs it) on or off

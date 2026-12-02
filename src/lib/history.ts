@@ -1,7 +1,7 @@
 import { stackOf, type StackWrite } from '../../shared/frameStack'
 import { applyPageChanges, canvasPages, samePages } from '../../shared/pages'
 import { pageBackground } from '../../shared/pageBackground'
-import type { ClientCanvas, CanvasGuide, CanvasPageInfo, Frame } from '../../shared/types'
+import type { ClientCanvas, CanvasGuide, CanvasPageInfo, Frame, FramePatch as Patch } from '../../shared/types'
 import { api } from './api'
 import { requestFrame, settleFrames } from './frameBridge'
 import { clearElementId, elementIdAt, elementName, setElementName } from './layers'
@@ -16,13 +16,7 @@ import { posthog } from './posthog'
  *  inverse through the normal API, so every collaborator sees it live —
  *  remote actors' work is never undone from here. */
 
-type Patch = Partial<
-  Pick<Frame, 'name' | 'pageId' | 'html' | 'x' | 'y' | 'width' | 'height' | 'hidden' | 'locked' | 'z' | 'rotation'>
->
-type Snapshot = Pick<
-  Frame,
-  'canvasId' | 'pageId' | 'name' | 'html' | 'x' | 'y' | 'width' | 'height' | 'hidden' | 'locked' | 'z' | 'rotation'
->
+type Snapshot = Pick<Frame, 'canvasId' | keyof Patch>
 
 type Entry =
   | {
@@ -115,6 +109,7 @@ function snapshot(f: Frame): Snapshot {
     y: f.y,
     width: f.width,
     height: f.height,
+    heightMode: f.heightMode,
     /* a hidden or locked frame comes back as it was when its deletion is undone */
     hidden: f.hidden,
     locked: f.locked,

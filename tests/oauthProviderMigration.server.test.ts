@@ -1,6 +1,7 @@
 import path from 'node:path'
 import { PGlite } from '@electric-sql/pglite'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import journal from '../server/db/migrations/meta/_journal.json' with { type: 'json' }
 import { Client, startServer, type Server } from './harness.ts'
 
 /* Migration 0067 carries what better-auth 1.6's MCP plugin stored over to the tables of
@@ -8,9 +9,8 @@ import { Client, startServer, type Server } from './harness.ts'
    refresh token and, for some clients, a secret; none of them may stop working, and nobody
    should be asked to approve again a client they already approved.
 
-   The database here is one a 1.6 server left: the new tables and the migration's journal row
-   are taken away again, the old tables filled, and the server booted on it, so the migration
-   runs the way it will on an instance that upgrades. */
+   Rewind the current database to the 1.6 schema, fill the old tables, then boot the server
+   to apply the pending migrations as it would on an upgrade. */
 
 const NEW_TABLES = [
   'oauth_opaque_access_token',
@@ -44,10 +44,10 @@ beforeAll(async () => {
 
   const pg = new PGlite(path.join(first.dataDir, 'data', 'pg'))
   try {
+    const oauthMigration = journal.entries.find((entry) => entry.tag === '0067_oauth_provider')!
     for (const table of NEW_TABLES) await pg.exec(`DROP TABLE "${table}" CASCADE`)
-    await pg.exec(
-      'DELETE FROM drizzle.__drizzle_migrations WHERE created_at = (SELECT max(created_at) FROM drizzle.__drizzle_migrations)',
-    )
+    await pg.exec('ALTER TABLE frames DROP COLUMN height_mode')
+    await pg.query('DELETE FROM drizzle.__drizzle_migrations WHERE created_at >= $1', [oauthMigration.when])
     const application = `INSERT INTO oauth_application (id, name, client_id, client_secret, redirect_urls, type, user_id) VALUES ($1, $2, $3, $4, $5, $6, $7)`
     await pg.query(application, [
       'app-1',

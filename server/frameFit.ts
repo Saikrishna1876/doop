@@ -1,12 +1,21 @@
 import { MAX_EXPORT_SIDE } from '../shared/exportScale.ts'
 import type { Actor, Canvas, Frame } from '../shared/types.ts'
 import * as actions from './actions.ts'
-import { checkpoint } from './journal.ts'
-import { runCanvasWrite } from './canvasWrites.ts'
+import { checkpoint, detached } from './journal.ts'
+import { runCanvasWrite, type FrameMetaCommand } from './canvasWrites.ts'
+import { stampRender } from './frameCompose.ts'
+import { htmlLoaded } from './frameHtml.ts'
 import { checkFrameMeta, type FrameMetaPatch, type PageToolResult } from './pageTools.ts'
-import { type ContentExtent, type ContentProbe, freshFrameOverflow, measureContent } from './screenshot.ts'
+import {
+  type ContentExtent,
+  type ContentProbe,
+  freshFrameOverflow,
+  measureContent,
+  measureStaticHeights,
+} from './screenshot.ts'
 import { designPx } from './renderLimits.ts'
-import { store } from './store.ts'
+import { setHeightFitScheduler, store } from './store.ts'
+import { renderStamp, stampCurrent } from './styleVersion.ts'
 
 /**
  * `fit_to_content` on update_frame, create_frame and set_frame_html, for agents
@@ -26,13 +35,13 @@ export const FIT_HEIGHT_MAX = MAX_EXPORT_SIDE
 
 /** What every tool taking fit_to_content tells the agent about it. */
 const FIT_DESCRIPTION =
-  'Sizes the frame to its content, measured in a browser, instead of guessing a size and checking screenshots. "height": the frame becomes as tall as its content at its width; parts sized in vh are laid out at the fitted height, and a design whose content always outgrows its viewport (a 100vh hero with more below) is refused. "width": the frame narrows to hug its content and never gets wider; for a component main, a badge or a card, not a screen, where a centred max-width layout would lose its side margins. "both": hugs the width, then fits the height at it, and hugs the width again at that height until the two agree. Each fitted axis is checked for document overflow on a fresh load before saving.'
+  'Sizes the frame to its content, measured in a browser. "height": fits the height at the current width and keeps it fitted as content changes. Viewport-relative designs that always outgrow their frame are refused. "width": narrows the frame to hug its content, for a component main, badge or card. "both": fits both axes and keeps the height fitted. Each fitted axis is checked for document overflow on a fresh load before saving.'
 
 /** fit_to_content's full description on each tool, the same for MCP agents and the resident. */
 export const FIT_ON = {
   create: `${FIT_DESCRIPTION} width and height are where the measuring starts. If the fit cannot be made, the frame is still created and the result says why.`,
   set: `${FIT_DESCRIPTION} If the fit cannot be made, the new HTML still stands and the result says why.`,
-  update: `${FIT_DESCRIPTION} "height" is measured at the new width, and "width" at the new height, when you pass one. Not with height when fitting the height, nor with width when fitting the width. If the fit cannot be made, nothing else in the call is applied either.`,
+  update: `${FIT_DESCRIPTION} "height" is measured at the new width, and "width" at the new height, when you pass one. Omit the dimension you are fitting. Set heightMode to "fixed" for a one-time fit. If the fit fails, the entire update is refused.`,
 }
 
 /** Why there is nothing to fit yet: a frame with no design, such as one a stream is about to fill. */
@@ -193,13 +202,19 @@ const OUTGROWS =
  *  viewport sees it): a width is hugged at that height, and a height settled at the fitted
  *  width. "both" hugs again at the settled height, since a height query or a vh width can lay
  *  the content out wider there, until a width and the height settled at it agree. */
-async function measuredSize(frame: Frame, from: FitSize, axes: FitAxes): Promise<PageToolResult<FitSize>> {
+async function measuredSize(
+  frame: Frame,
+  from: FitSize,
+  axes: FitAxes,
+  background = false,
+): Promise<PageToolResult<FitSize>> {
   if (!frame.html.trim()) return { ok: false, error: FIT_NEEDS_HTML }
   if (!(Number.isFinite(from.width) && from.width > 0 && Number.isFinite(from.height) && from.height > 0))
     return { ok: false, error: 'A fit needs positive frame dimensions.' }
   const hug = (probe: ContentProbe, height: number) => hugWidth(probe, designPx(from.width), height)
+  const options = background ? { priority: 'background' as const } : undefined
   try {
-    const candidate = await measureContent({ ...frame, ...from }, async (probe): Promise<PageToolResult<FitSize>> => {
+    const findCandidate = async (probe: ContentProbe): Promise<PageToolResult<FitSize>> => {
       let width = fitsWidth(axes) ? await hug(probe, from.height) : from.width
       if (!fitsHeight(axes)) return { ok: true, value: { width, height: from.height } }
       let height = from.height
@@ -216,9 +231,10 @@ async function measuredSize(frame: Frame, from: FitSize, axes: FitAxes): Promise
         ok: false,
         error: `the content's width and height keep changing each other (a height media query or a width in vh): pass width or height and fit the other side`,
       }
-    })
+    }
+    const candidate = await measureContent({ ...frame, ...from }, findCandidate, options)
     if (!candidate.ok) return candidate
-    const extra = await freshFrameOverflow({ ...frame, ...candidate.value })
+    const extra = await freshFrameOverflow({ ...frame, ...candidate.value }, options)
     if ((fitsWidth(axes) && extra.width) || (fitsHeight(axes) && extra.height))
       return {
         ok: false,
@@ -256,9 +272,10 @@ async function writeFrameMeta(
   frameId: string,
   patch: FrameMetaPatch,
   actor: Actor,
+  options?: Pick<FrameMetaCommand, 'heightMeasured' | 'ifUpdatedAt'>,
 ): Promise<PageToolResult<Frame>> {
   return (
-    (await runCanvasWrite(canvas.id, { type: 'frame-meta', frameId, patch, actor })) ?? {
+    (await runCanvasWrite(canvas.id, { type: 'frame-meta', frameId, patch, actor, ...options })) ?? {
       ok: false,
       error: `frame ${frameId} not found`,
     }
@@ -277,9 +294,11 @@ export async function updateFrameMetaWithFit(
   patch: FrameMetaPatch,
   fit: FitAxes | undefined,
   actor: Actor,
+  ifUpdatedAt?: number,
 ): Promise<PageToolResult<FittedFrame>> {
+  if (!fit && patch.heightMode === 'hug' && patch.height === undefined) fit = 'height'
   if (!fit) {
-    const updated = await writeFrameMeta(canvas, frameId, patch, actor)
+    const updated = await writeFrameMeta(canvas, frameId, patch, actor, { ifUpdatedAt })
     return updated.ok ? { ok: true, value: { frame: updated.value } } : updated
   }
   const clash = fitClash(patch, fit)
@@ -291,6 +310,7 @@ export async function updateFrameMetaWithFit(
   if (actions.isFrameMidStream(frameId))
     return { ok: false, error: 'the frame is still streaming: fit it once the stream is done' }
   const snapshot = { ...measured }
+  const stamp = stampRender(renderStamp(snapshot), snapshot)
   const size = await measuredSize(
     snapshot,
     { width: patch.width ?? snapshot.width, height: patch.height ?? snapshot.height },
@@ -302,7 +322,9 @@ export async function updateFrameMetaWithFit(
   if (
     current.html !== snapshot.html ||
     current.width !== snapshot.width ||
-    current.height !== snapshot.height ||
+    (current.height !== snapshot.height && !(current.heightMode === 'hug' && current.height === size.value.height)) ||
+    current.heightMode !== snapshot.heightMode ||
+    !stampCurrent(snapshot, stamp) ||
     actions.isFrameMidStream(frameId)
   )
     return {
@@ -313,9 +335,9 @@ export async function updateFrameMetaWithFit(
   const fitted = {
     ...patch,
     ...(fitsWidth(fit) ? { width: size.value.width } : {}),
-    ...(fitsHeight(fit) ? { height: size.value.height } : {}),
+    ...(fitsHeight(fit) ? { height: size.value.height, heightMode: patch.heightMode ?? 'hug' } : {}),
   }
-  const updated = await writeFrameMeta(canvas, frameId, fitted, actor)
+  const updated = await writeFrameMeta(canvas, frameId, fitted, actor, { heightMeasured: fitsHeight(fit), ifUpdatedAt })
   return updated.ok ? { ok: true, value: { frame: updated.value, note: fitNote(fit, size.value) } } : updated
 }
 
@@ -333,3 +355,94 @@ export async function fitWrittenFrame(frame: Frame, fit: FitAxes, actor: Actor):
     ? fitted.value
     : { frame: store.getFrame(frame.id) ?? frame, note: `fit_to_content was not applied: ${fitted.error}` }
 }
+
+/* Coalesce committed writes by frame. Group static documents for one Chromium call. */
+const pendingHeightFits = new Map<string, Set<string> | null>()
+let fittingHeight = false
+const HEIGHT_BATCH_SIZE = 24
+
+function queueHeightFit(frameId: string, dependency?: string) {
+  const pending = pendingHeightFits.get(frameId)
+  if (!dependency) pendingHeightFits.set(frameId, null)
+  else if (pending) pending.add(dependency)
+  else if (pending === undefined) pendingHeightFits.set(frameId, new Set([dependency]))
+  if (fittingHeight) return
+  fittingHeight = true
+  setTimeout(() => detached(drainHeightFits), 8)
+}
+
+async function drainHeightFits() {
+  try {
+    while (pendingHeightFits.size) {
+      const batch = [...pendingHeightFits].slice(0, HEIGHT_BATCH_SIZE)
+      for (const [id] of batch) pendingHeightFits.delete(id)
+      const prepared = await Promise.all(
+        batch.map(([id, dependencies]) =>
+          prepareHeightFit(id, dependencies).catch((error: unknown) => reportFitError(id, error)),
+        ),
+      )
+      const snapshots = prepared.filter((item) => item !== undefined)
+      const heights = await measureStaticHeights(snapshots.map((item) => item.source))
+      const fallback: typeof snapshots = []
+      await Promise.all(
+        snapshots.map(async (item, i) => {
+          const height = heights[i]
+          if (height == null) fallback.push(item)
+          else await saveHugHeight(item, height).catch((error: unknown) => reportFitError(item.source.id, error))
+        }),
+      )
+      for (let i = 0; i < fallback.length; i += 2) {
+        await Promise.all(
+          fallback.slice(i, i + 2).map(async (item) => {
+            try {
+              const size = await measuredSize(item.source, item.source, 'height', true)
+              await saveHugHeight(item, size.ok ? size.value.height : undefined)
+            } catch (error) {
+              reportFitError(item.source.id, error)
+            }
+          }),
+        )
+      }
+    }
+  } finally {
+    fittingHeight = false
+  }
+}
+
+function reportFitError(frameId: string, error: unknown) {
+  console.error('[frames] could not update Hug height', frameId, error)
+}
+
+async function prepareHeightFit(frameId: string, dependencies: Set<string> | null) {
+  if (store.getFrame(frameId)?.heightMode !== 'hug' || actions.isFrameMidStream(frameId)) return
+  const source = await store.renderableFrame(frameId)
+  if (source?.heightMode !== 'hug' || !source.html.trim() || actions.isFrameMidStream(frameId)) return
+  const stamp = stampRender(renderStamp(source), source)
+  if (dependencies && !stamp.dependencies?.some((dependency) => dependencies.has(dependency))) return
+  return { source, stamp }
+}
+
+async function saveHugHeight(
+  { source, stamp }: NonNullable<Awaited<ReturnType<typeof prepareHeightFit>>>,
+  height: number | undefined,
+) {
+  if (height === undefined ? source.heightFitFailed : height === source.height && !source.heightFitFailed) return
+  const frameId = source.id
+  const current = store.getFrame(frameId)
+  if (!current) return
+  const release = htmlLoaded(current) ? undefined : store.hold(source.canvasId, { pages: [], frames: [frameId] })
+  try {
+    if (release) await store.loadPages(source.canvasId, [], [frameId])
+    const result = await runCanvasWrite(source.canvasId, {
+      type: 'apply-hug-height',
+      frameId,
+      height,
+      stamp,
+    })
+    if (result === 'stale') queueHeightFit(frameId)
+  } finally {
+    release?.()
+  }
+}
+
+setHeightFitScheduler(queueHeightFit)

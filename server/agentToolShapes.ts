@@ -6,6 +6,7 @@ import { MAX_TOKEN_DESCRIPTION, TOKEN_TYPES } from '../shared/designTokens.ts'
 import { MAX_LAYER_SELECTOR_CHARS } from '../shared/elementId.ts'
 import { DEFAULT_EXPORT_SCALE, MAX_EXPORT_SCALE, MIN_EXPORT_SCALE } from '../shared/exportScale.ts'
 import { MAX_CANVAS_NAME, MAX_PAGE_NAME } from '../shared/pages.ts'
+import { FRAME_HEIGHT_MODES } from '../shared/types.ts'
 import { MAX_GUIDELINE_CHARS, MAX_GUIDELINE_TITLE_CHARS } from './actions.ts'
 import { BACKGROUND_SLOTS, BACKGROUND_STYLES, BACKGROUND_TONES } from './backgrounds.ts'
 import { FIT_AXES, FIT_ON } from './frameFit.ts'
@@ -279,6 +280,10 @@ export const TOOL_SHAPES = {
     width: z.number().optional().describe('px; the design is not rescaled'),
     height: z.number().optional().describe('px; the design is not rescaled'),
     fit_to_content: z.enum(FIT_AXES).optional().describe(FIT_ON.update),
+    heightMode: z
+      .enum(FRAME_HEIGHT_MODES)
+      .optional()
+      .describe('Fixed keeps the current height. Hug fits the height to content as it changes.'),
     locked: z.boolean().optional().describe('true keeps humans from selecting, moving or deleting it'),
     rotation: z.number().optional().describe('Degrees clockwise about its centre; 0 straightens it'),
   },

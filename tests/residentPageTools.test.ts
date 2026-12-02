@@ -84,6 +84,21 @@ describe('the resident agent reorganizes pages', () => {
     expect(runState.mutatedFrames.has(frameId)).toBe(true)
   })
 
+  it('counts a change from Hug to Fixed even when the height is the same', async () => {
+    const frame = store.getFrame(frameId)!
+    const height = frame.height
+    actions.updateFrame(frameId, { height, heightMode: 'hug' }, actor())
+    const fixed = call('update_frame', { frame_id: frameId, heightMode: 'fixed' })
+    const changed = run()
+    expect((await execTool(fixed, canvasId, actor(), changed)).is_error).toBeUndefined()
+    expect(frame.height).toBe(height)
+    expect(frame.heightMode).toBe('fixed')
+    expect(changed.arrangeWrites).toBe(1)
+    const unchanged = run()
+    expect((await execTool(fixed, canvasId, actor(), unchanged)).is_error).toBeUndefined()
+    expect(unchanged.arrangeWrites).toBe(0)
+  })
+
   it('reorders and renames pages from the list it last saw', async () => {
     await addPage('Mobile')
     const before = pages()

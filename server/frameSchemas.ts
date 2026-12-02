@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { finite } from '../shared/schemaFields.ts'
+import { FRAME_HEIGHT_MODES } from '../shared/types.ts'
 
 /* The bodies of POST /api/canvases/:id/frames and PATCH /api/frames/:id, parsed by `validated`
    (server/validated.ts) before the route writes anything: a field of the wrong type is a 400
@@ -16,6 +17,7 @@ const fields = {
   y: finite,
   width: finite,
   height: finite,
+  heightMode: z.enum(FRAME_HEIGHT_MODES),
   html: z.string(),
   /** the stacking order the Layers panel sets */
   z: finite,
@@ -35,6 +37,7 @@ export const frameCreateSchema = z.object({
   y: orDefault(fields.y),
   width: orDefault(fields.width),
   height: orDefault(fields.height),
+  heightMode: fields.heightMode.optional(),
   html: orDefault(fields.html),
   z: orDefault(fields.z),
   rotation: orDefault(finite),

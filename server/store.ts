@@ -63,6 +63,16 @@ type PageCopy = {
 
 const names = (pages: CanvasPageInfo[]) => pages.map((page) => page.name)
 
+let scheduleHeightFit: ((frameId: string, dependency?: string) => void) | undefined
+
+export function setHeightFitScheduler(schedule: NonNullable<typeof scheduleHeightFit>) {
+  scheduleHeightFit = schedule
+}
+
+export function requestHeightFit(frame: Frame) {
+  if (frame.heightMode === 'hug') afterCommit(() => scheduleHeightFit?.(frame.id))
+}
+
 /** A frame as it stands, to put back if the write about to change it is undone. Its html
  *  is read only when loaded: an unloaded frame goes back to unloaded. */
 function frameState(frame: Frame) {
@@ -1128,6 +1138,18 @@ class Store {
     return this.canvases.get(canvasId)?.components ?? []
   }
 
+  /** Shared CSS can change layout without changing the stored frame HTML. */
+  private bumpSharedStyles(canvas: Canvas, dependencies: readonly string[], includeLoaded = true) {
+    if (!dependencies.length) return
+    for (const dependency of dependencies) bumpStyle(canvas.id, dependency)
+    afterCommit(() => {
+      for (const frame of canvas.frames) {
+        if (frame.heightMode !== 'hug' || (!includeLoaded && htmlLoaded(frame))) continue
+        for (const dependency of dependencies) scheduleHeightFit?.(frame.id, dependency)
+      }
+    })
+  }
+
   /** Add or replace by id; the database hears at the commit. Definitions are replaced,
    *  never changed in place, so the one this replaced is what an undo puts back. */
   saveComponent(canvasId: string, def: ComponentDef) {
@@ -1142,8 +1164,11 @@ class Store {
     else list[at] = def
     /* its stylesheet is part of every render of a frame using it, and so is its markup: a
        frame stores a reference to it, not the markup (server/styleVersion.ts, frameRest.ts) */
-    if (replaced?.css !== def.css || replaced.head.join('\n') !== def.head.join('\n') || !rendersSame(replaced, def))
-      bumpStyle(canvasId, componentDependency(def.id))
+    const stylesChanged = !replaced || replaced.css !== def.css || replaced.head.join('\n') !== def.head.join('\n')
+    if (stylesChanged || !rendersSame(replaced, def)) {
+      // Loaded instances are measured after propagation rewrites their markup.
+      this.bumpSharedStyles(c, [componentDependency(def.id)], stylesChanged)
+    }
     recordUndo(() => {
       /* saved again since by someone else: theirs stands */
       const now = c.components?.indexOf(def) ?? -1
@@ -1272,8 +1297,10 @@ class Store {
     const c = this.canvases.get(canvasId)
     if (!c) return undefined
     requireBoundary('store.setTokens')
-    /* renders naming one of these are stale (server/styleVersion.ts) */
-    for (const input of inputs) bumpStyle(canvasId, tokenDependency(input.name))
+    this.bumpSharedStyles(
+      c,
+      inputs.map((input) => tokenDependency(input.name)),
+    )
     this.remember(c, ['tokens', 'updatedAt'], true)
     const tokens = (c.tokens ??= [])
     const now = Date.now()
@@ -1318,8 +1345,7 @@ class Store {
     const token = c?.tokens?.find((t) => t.name === name)
     if (!c || !token) return undefined
     requireBoundary('store.renameToken')
-    bumpStyle(canvasId, tokenDependency(name))
-    bumpStyle(canvasId, tokenDependency(newName))
+    this.bumpSharedStyles(c, [tokenDependency(name), tokenDependency(newName)])
     /* the whole list, as setTokens keeps it: an undo of a later setTokens in the same
        transaction puts back a copy of the list, which an undo of this token alone would miss */
     this.remember(c, ['tokens', 'updatedAt'], true)
@@ -1342,7 +1368,7 @@ class Store {
     const c = this.canvases.get(canvasId)
     if (!c) return undefined
     requireBoundary('store.setTokenThemes')
-    bumpStyle(canvasId, THEMES_DEPENDENCY)
+    this.bumpSharedStyles(c, [THEMES_DEPENDENCY])
     this.remember(c, ['tokens', 'tokenThemes', 'updatedAt'], true)
     c.tokenThemes = themes.length ? [...themes] : undefined
     const now = Date.now()
@@ -1365,7 +1391,7 @@ class Store {
     const c = this.canvases.get(canvasId)
     if (!c || !c.tokenThemes?.includes(from)) return false
     requireBoundary('store.renameTokenTheme')
-    bumpStyle(canvasId, THEMES_DEPENDENCY)
+    this.bumpSharedStyles(c, [THEMES_DEPENDENCY])
     this.remember(c, ['tokens', 'tokenThemes', 'updatedAt'], true)
     c.tokenThemes = c.tokenThemes.map((theme) => (theme === from ? to : theme))
     const now = Date.now()
@@ -1387,7 +1413,7 @@ class Store {
     const idx = c?.tokens?.findIndex((t) => t.name === name) ?? -1
     if (!c || idx === -1) return false
     requireBoundary('store.deleteToken')
-    bumpStyle(canvasId, tokenDependency(name))
+    this.bumpSharedStyles(c, [tokenDependency(name)])
     this.remember(c, ['tokens', 'updatedAt'])
     c.tokens!.splice(idx, 1)
     c.updatedAt = Date.now()
@@ -1452,6 +1478,7 @@ class Store {
       y?: number
       width?: number
       height?: number
+      heightMode?: Frame['heightMode']
       html?: string
       demo?: boolean
       hidden?: boolean
@@ -1492,6 +1519,7 @@ class Store {
       updatedBy: by,
       z: input.z ?? frontOf(frames) ?? now,
     }
+    if (input.heightMode) frame.heightMode = input.heightMode
     if (input.demo) frame.demo = true
     if (input.hidden) frame.hidden = true
     if (input.locked) frame.locked = true
@@ -1508,6 +1536,7 @@ class Store {
     this.touchCanvas(c, now)
     this.saveFrameLater(frame, true)
     this.saveCanvasLater(c)
+    requestHeightFit(frame)
     return frame
   }
 
@@ -1522,6 +1551,7 @@ class Store {
         | 'y'
         | 'width'
         | 'height'
+        | 'heightMode'
         | 'html'
         | 'hidden'
         | 'locked'
@@ -1535,6 +1565,8 @@ class Store {
       /** the html change only marks elements up (a `data-doop-id` stamp):
        *  nothing a reviewer signed off on moved, so sign-off stands */
       annotation?: boolean
+      /** The explicit fitter validated this height at the final width. */
+      heightMeasured?: boolean
     } = {},
   ): Frame | undefined {
     const frame = this.getFrame(frameId)
@@ -1547,6 +1579,12 @@ class Store {
     const designChanged =
       !opts.annotation &&
       (['html', 'width', 'height'] as const).some((key) => patch[key] !== undefined && patch[key] !== frame[key])
+    const refit =
+      !opts.heightMeasured &&
+      (patch.heightMode ?? frame.heightMode) === 'hug' &&
+      (frame.heightMode !== 'hug' ||
+        (patch.width !== undefined && patch.width !== frame.width) ||
+        (patch.html !== undefined && (!htmlLoaded(frame) || patch.html !== frame.html)))
     const c = this.canvases.get(frame.canvasId)!
     requireBoundary('store.updateFrame')
     const before = inTransaction() ? frameState(frame) : undefined
@@ -1554,6 +1592,7 @@ class Store {
     if (patch.pageId !== undefined && patch.pageId !== frame.pageId && patch.z === undefined)
       patch = { ...patch, z: frontOf(pageFrames(c, patch.pageId)) ?? frame.z }
     Object.assign(frame, patch)
+    if (patch.heightMode !== undefined) delete frame.heightFitFailed
     if (patch.z !== undefined) c.frames.sort(byStack)
     // All writers (including streams, sync and restores) invalidate sign-off.
     if (designChanged && frame.approval?.status === 'ready_for_dev') {
@@ -1583,6 +1622,7 @@ class Store {
     if (!opts.annotation) this.touchCanvas(c, stamp)
     this.saveFrameLater(frame) // debounced: streaming appends land as one write per burst
     this.saveCanvasLater(c)
+    if (refit) requestHeightFit(frame)
     return frame
   }
 
@@ -1601,6 +1641,7 @@ class Store {
     const mark = Math.max(Date.now(), (frame.rendered ?? 0) + 1)
     frame.html = html
     frame.rendered = mark
+    requestHeightFit(frame)
     recordUndo(() => {
       /* written or rendered again since, dropped from memory, or gone: that state stands */
       if (this.getFrame(frame.id) !== frame || !htmlLoaded(frame)) return
@@ -1609,6 +1650,25 @@ class Store {
       if (before.rendered === undefined) delete frame.rendered
       else frame.rendered = before.rendered
     })
+    return frame
+  }
+
+  /** A measured height is derived from the design, so it keeps the edit version and author. */
+  applyHugHeight(frameId: string, height: number | undefined): Frame | undefined {
+    const frame = this.getFrame(frameId)
+    if (frame?.heightMode !== 'hug') return undefined
+    requireBoundary('store.applyHugHeight')
+    const before = { height: frame.height, heightFitFailed: frame.heightFitFailed, rendered: frame.rendered }
+    const updatedAt = frame.updatedAt
+    const rendered = Math.max(Date.now(), (frame.rendered ?? 0) + 1)
+    frame.height = height ?? frame.height
+    frame.heightFitFailed = height === undefined
+    frame.rendered = rendered
+    recordUndo(() => {
+      if (this.getFrame(frameId) === frame && frame.updatedAt === updatedAt && frame.rendered === rendered)
+        Object.assign(frame, before)
+    })
+    if (frame.height !== before.height) this.saveFrameLater(frame)
     return frame
   }
 

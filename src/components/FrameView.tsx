@@ -940,6 +940,7 @@ export const FrameView = memo(function FrameView({
               api.createFrame(srcFrame.canvasId, {
                 name: srcFrame.name,
                 html: srcFrame.html,
+                heightMode: srcFrame.heightMode,
                 ...(srcFrame.rotation ? { rotation: srcFrame.rotation } : {}),
                 ...rect,
               }),
@@ -1011,8 +1012,8 @@ export const FrameView = memo(function FrameView({
       }
       const updates: {
         frameId: string
-        before: typeof orig & { html?: string }
-        after: typeof orig & { html?: string }
+        before: Partial<Frame>
+        after: Partial<Frame>
       }[] = []
       /* a click leaves every frame where it was: nothing to save, and no
          update for the room to announce. A drag under the click threshold
@@ -1032,8 +1033,21 @@ export const FrameView = memo(function FrameView({
           rect.height === g.orig.height
         )
           continue
-        const after = reshaped ? { ...rect, html } : rect
-        const before = reshaped ? { ...g.orig, html: origHtml } : g.orig
+        const { height, ...positionAndWidth } = rect
+        const heightChanged = height !== g.orig.height && mode !== 'move'
+        const fixesHeight = heightChanged && f.heightMode === 'hug'
+        const after: Partial<Frame> = {
+          ...positionAndWidth,
+          ...(heightChanged ? { height } : {}),
+          ...(fixesHeight ? { heightMode: 'fixed' } : {}),
+          ...(reshaped ? { html } : {}),
+        }
+        const before: Partial<Frame> = {
+          ...g.orig,
+          ...(fixesHeight ? { heightMode: 'hug' } : {}),
+          ...(reshaped ? { html: origHtml } : {}),
+        }
+        if (fixesHeight) useStore.getState().patchFrameLocal(f.id, { heightMode: 'fixed' })
         trackSave(api.updateFrame(f.id, after).catch(console.error))
         updates.push({ frameId: f.id, before, after })
       }

@@ -6,6 +6,9 @@ import type { AgentRole } from './agents.ts'
 import type { DesignToken } from './designTokens.ts'
 import type { RunnerPick } from './agentRunner.ts'
 
+export const FRAME_HEIGHT_MODES = ['fixed', 'hug'] as const
+export type FrameHeightMode = (typeof FRAME_HEIGHT_MODES)[number]
+
 export interface Frame {
   id: string
   canvasId: string
@@ -16,6 +19,10 @@ export interface Frame {
   y: number
   width: number
   height: number
+  /** Unset on legacy frames, which have fixed height. */
+  heightMode?: FrameHeightMode
+  /** Reported by a background Hug fit. In memory and on the wire only. */
+  heightFitFailed?: boolean
   html: string
   createdAt: number
   updatedAt: number
@@ -39,12 +46,18 @@ export interface Frame {
   /** Human sign-off for implementation. Missing/null means draft. Design
    * edits retain the attribution but change the status to needs_review. */
   approval?: FrameApproval | null
-  /** When the server last rendered this frame again without a write of it: a component it
-   *  uses changed its markup, which the frame stores only a reference to, so `html` moved
-   *  and `updatedAt` did not. Of two copies with the same `updatedAt`, the one with the
+  /** When the server last refreshed the frame's rendered HTML or Hug height without changing
+   *  the edit version. Of two copies with the same `updatedAt`, the one with the
    *  greater `rendered` is the newer rendering. In memory and on the wire only. */
   rendered?: number
 }
+
+export type FramePatch = Partial<
+  Pick<
+    Frame,
+    'name' | 'pageId' | 'x' | 'y' | 'width' | 'height' | 'heightMode' | 'html' | 'hidden' | 'locked' | 'z' | 'rotation'
+  >
+>
 
 export interface FrameApproval {
   status: 'ready_for_dev' | 'needs_review'

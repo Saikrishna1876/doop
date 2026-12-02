@@ -470,6 +470,13 @@
       "when": 1796250113560,
       "tag": "0067_oauth_provider",
       "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1796261695409,
+      "tag": "0068_frame_height_mode",
+      "breakpoints": true
     }
   ]
 }

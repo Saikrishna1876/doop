@@ -26,7 +26,7 @@ import {
 } from './components.ts'
 import { isDeleted, isHollow, wireComponent, type ComponentDef, type ComponentIssue } from '../shared/components.ts'
 import { MAX_DECISION_CHARS } from '../shared/designDecisions.ts'
-import { MAX_PAGES, PageLimitError, store } from './store.ts'
+import { MAX_PAGES, PageLimitError, requestHeightFit, store } from './store.ts'
 import * as persist from './db/persist.ts'
 import * as thumbs from './thumbs.ts'
 import { colorFor } from '../shared/types.ts'
@@ -95,6 +95,7 @@ import type {
   DesignDecision,
   ElementComment,
   Frame,
+  FramePatch,
   GuidelineDoc,
   MemoryProposal,
   MemoryReference,
@@ -2286,6 +2287,7 @@ function finishStream(frameId: string, logDone: boolean) {
   /* compare the HTML, not the objects: updateFrame edits the frame in place */
   const htmlChanged = !sameStored(current.canvasId, html, current.html)
   const frame = htmlChanged ? store.updateFrame(frameId, { html }, s.actor.name)! : current
+  if (!htmlChanged) requestHeightFit(frame)
   /* the store keeps what arrived; viewers get it healed, like every chunk,
      so a script cut off mid-way never runs in their frames */
   if (htmlChanged)
@@ -2994,6 +2996,7 @@ export const createFrame = atomic(function createFrame(
     y?: number
     width?: number
     height?: number
+    heightMode?: Frame['heightMode']
     html?: string
     demo?: boolean
     hidden?: boolean
@@ -3043,20 +3046,33 @@ function refusesUnclosed(frameId: string, actor: Actor, replace: boolean): boole
   )
 }
 
+/** Keep the height in sync with an existing Hug setting. */
+export const applyHugHeight = atomic(function applyHugHeight(frameId: string, height: number | undefined) {
+  const frame = store.applyHugHeight(frameId, height)
+  if (!frame) return
+  const actor = resolveActor({ name: 'Doop', kind: 'agent' })
+  broadcast(frame.canvasId, { type: 'frame:updated', frame: frameForViewers(frame), actor, rerender: true })
+})
+
 /** `replace` marks a deliberate whole-document write (set_frame_html): it
  *  always opens a history burst, even when the new document keeps most of
  *  the old one's wrapper — only the reveal-or-morph choice stays similarity
  *  based. Without it a write is judged by how much it changed. */
 export const updateFrame = atomic(function updateFrame(
   frameId: string,
-  patch: Partial<
-    Pick<Frame, 'name' | 'pageId' | 'x' | 'y' | 'width' | 'height' | 'html' | 'hidden' | 'locked' | 'z' | 'rotation'>
-  >,
+  patch: FramePatch,
   actor: Actor,
-  opts: { replace?: boolean } = {},
+  opts: { replace?: boolean; heightMeasured?: boolean } = {},
 ): Frame | undefined {
   const before = store.getFrame(frameId)
   if (!before) return undefined
+  if (
+    before.heightMode === 'hug' &&
+    patch.heightMode === undefined &&
+    patch.height !== undefined &&
+    patch.height !== before.height
+  )
+    patch = { ...patch, heightMode: 'fixed' }
   const prevHtml = before.html
   let changedComponents: ComponentDef[] = []
   if (patch.html !== undefined) {
@@ -3070,7 +3086,7 @@ export const updateFrame = atomic(function updateFrame(
   const prevHidden = !!before.hidden
   const prevLocked = !!before.locked
   const prior = { ...priorState(before), html: prevHtml }
-  const frame = store.updateFrame(frameId, patch, actor.name)
+  const frame = store.updateFrame(frameId, patch, actor.name, { heightMeasured: opts.heightMeasured })
   if (!frame) return undefined
 
   const htmlChanged = patch.html !== undefined && patch.html !== prevHtml
