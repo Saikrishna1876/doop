@@ -18,7 +18,7 @@ import {
   type FrameStatusView,
 } from '../../shared/frameStatuses.ts'
 import { WriteRefusedError } from '../writeRefusal.ts'
-import type { Actor, Frame } from '../../shared/types.ts'
+import type { Actor, Frame, FramePatch } from '../../shared/types.ts'
 import { prepareWrite, takeComponentIssues, componentIssues, releaseMains } from './components.ts'
 import { setKey, broadcast, logActivity, touch, emitEvent, edit, resolveActor, dropKey } from './effects.ts'
 import { bursts, priorState, noteHtmlChange } from './versions.ts'
@@ -46,6 +46,7 @@ export const createFrame = atomic(function createFrame(
     y?: number
     width?: number
     height?: number
+    heightMode?: Frame['heightMode']
     html?: string
     demo?: boolean
     hidden?: boolean
@@ -95,20 +96,33 @@ function refusesUnclosed(frameId: string, actor: Actor, replace: boolean): boole
   )
 }
 
+/** Keep the height in sync with an existing Hug setting. */
+export const applyHugHeight = atomic(function applyHugHeight(frameId: string, height: number | undefined) {
+  const frame = store.applyHugHeight(frameId, height)
+  if (!frame) return
+  const actor = resolveActor({ name: 'Doop', kind: 'agent' })
+  broadcast(frame.canvasId, { type: 'frame:updated', frame: frameForViewers(frame), actor, rerender: true })
+})
+
 /** `replace` marks a deliberate whole-document write (set_frame_html): it
  *  always opens a history burst, even when the new document keeps most of
  *  the old one's wrapper — only the reveal-or-morph choice stays similarity
  *  based. Without it a write is judged by how much it changed. */
 export const updateFrame = atomic(function updateFrame(
   frameId: string,
-  patch: Partial<
-    Pick<Frame, 'name' | 'pageId' | 'x' | 'y' | 'width' | 'height' | 'html' | 'hidden' | 'locked' | 'z' | 'rotation'>
-  >,
+  patch: FramePatch,
   actor: Actor,
-  opts: { replace?: boolean } = {},
+  opts: { replace?: boolean; heightMeasured?: boolean } = {},
 ): Frame | undefined {
   const before = store.getFrame(frameId)
   if (!before) return undefined
+  if (
+    before.heightMode === 'hug' &&
+    patch.heightMode === undefined &&
+    patch.height !== undefined &&
+    patch.height !== before.height
+  )
+    patch = { ...patch, heightMode: 'fixed' }
   const prevHtml = before.html
   let changedComponents: ComponentDef[] = []
   if (patch.html !== undefined) {
@@ -122,7 +136,7 @@ export const updateFrame = atomic(function updateFrame(
   const prevHidden = !!before.hidden
   const prevLocked = !!before.locked
   const prior = { ...priorState(before), html: prevHtml }
-  const frame = store.updateFrame(frameId, patch, actor.name)
+  const frame = store.updateFrame(frameId, patch, actor.name, { heightMeasured: opts.heightMeasured })
   if (!frame) return undefined
 
   const htmlChanged = patch.html !== undefined && patch.html !== prevHtml

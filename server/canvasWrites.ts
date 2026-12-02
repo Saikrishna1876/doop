@@ -48,6 +48,7 @@ import {
 import { inTransaction, transaction } from './journal.ts'
 import { updateFrameMeta, type FrameMetaPatch } from './pageTools.ts'
 import { store } from './store.ts'
+import { stampCurrent, type RenderStamp } from './styleVersion.ts'
 import { optional, runOperation, WorkBudgetError } from './workBudget.ts'
 
 /**
@@ -133,6 +134,16 @@ export type FrameMetaCommand = {
   frameId: string
   patch: FrameMetaPatch
   actor: Actor
+  heightMeasured?: boolean
+  ifUpdatedAt?: number
+}
+
+/** Save a background height measurement if its input is still current. */
+type ApplyHugHeightCommand = {
+  type: 'apply-hug-height'
+  frameId: string
+  height: number | undefined
+  stamp: RenderStamp
 }
 
 /** Several frames' places in their page's stack, all or none (actions.restackFrames). */
@@ -362,6 +373,7 @@ export type CanvasWrite =
   | WriteFrameCommand
   | EditFrameHtmlCommand
   | FrameMetaCommand
+  | ApplyHugHeightCommand
   | RestackFramesCommand
   | SetApprovalCommand
   | AgentApprovalCommand
@@ -664,7 +676,14 @@ const local = {
   'frame-meta': (canvasId, command) => {
     const canvas = store.getCanvas(canvasId)
     if (!canvas) return { ok: false as const, error: 'canvas not found' }
-    return updateFrameMeta(canvas, command.frameId, command.patch, command.actor)
+    return updateFrameMeta(canvas, command.frameId, command.patch, command.actor, command.heightMeasured)
+  },
+  'apply-hug-height': (_canvasId, { frameId, height, stamp }) => {
+    const frame = store.getFrame(frameId)
+    if (frame?.heightMode !== 'hug' || actions.isFrameMidStream(frameId)) return 'skipped' as const
+    if (!stampCurrent(frame, stamp)) return 'stale' as const
+    actions.applyHugHeight(frameId, height)
+    return 'applied' as const
   },
   'restack-frames': (canvasId, command) => actions.restackFrames(canvasId, command.frames, command.actor),
   'set-approval': (_canvasId, command) => actions.setFrameStatus(command.frameId, command.status, command.user),

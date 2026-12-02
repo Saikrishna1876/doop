@@ -2,7 +2,7 @@ import { normalizeRotation } from '../shared/frameRotation.ts'
 import * as actions from './actions.ts'
 import { PageLimitError } from './store.ts'
 import { canvasPages, framePageId, samePages } from '../shared/pages.ts'
-import type { Actor, Canvas, CanvasPageInfo, Frame } from '../shared/types.ts'
+import type { Actor, Canvas, CanvasPageInfo, Frame, FramePatch } from '../shared/types.ts'
 
 /**
  * The page tools every agent gets, whether it connects over MCP
@@ -13,9 +13,7 @@ import type { Actor, Canvas, CanvasPageInfo, Frame } from '../shared/types.ts'
 
 export type PageToolResult<T> = { ok: true; value: T } | { ok: false; error: string }
 
-export type FrameMetaPatch = Partial<
-  Pick<Frame, 'name' | 'pageId' | 'x' | 'y' | 'width' | 'height' | 'locked' | 'rotation'>
->
+export type FrameMetaPatch = Omit<FramePatch, 'html' | 'hidden' | 'z'>
 
 /** The canvas's pages as a tool reports them: id and name, in order. */
 export function pageList(canvas: Canvas): CanvasPageInfo[] {
@@ -89,10 +87,11 @@ export function updateFrameMeta(
   frameId: string,
   patch: FrameMetaPatch,
   actor: Actor,
+  heightMeasured?: boolean,
 ): PageToolResult<Frame> {
   const checked = checkFrameMeta(canvas, patch)
   if (!checked.ok) return checked
-  const frame = actions.updateFrame(frameId, checked.value, actor)
+  const frame = actions.updateFrame(frameId, checked.value, actor, { heightMeasured })
   return frame ? { ok: true, value: frame } : { ok: false, error: `frame ${frameId} not found` }
 }
 

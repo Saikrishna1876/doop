@@ -85,6 +85,7 @@ export const inspector: Catalog['inspector'] = {
   linkSizeDisabled: '请先设置大于 0 的宽度和高度再锁定比例',
   widthSizing: '宽度调整方式',
   heightSizing: '高度调整方式',
+  heightFitFailed: '无法根据内容调整高度。',
   sizeAuto: '自动',
   sizeFixed: '固定',
   sizeFill: '填充',

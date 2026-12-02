@@ -102,6 +102,7 @@ export function createDragCopies(frames: Frame[], group: { id: string; orig: Rec
           api.createFrame(srcFrame.canvasId, {
             name: srcFrame.name,
             html: srcFrame.html,
+            heightMode: srcFrame.heightMode,
             ...(srcFrame.rotation ? { rotation: srcFrame.rotation } : {}),
             ...rect,
           }),

@@ -519,6 +519,13 @@
       "when": 1797032518843,
       "tag": "0074_workspace_frame_statuses",
       "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1797163996519,
+      "tag": "0075_frame_height_mode",
+      "breakpoints": true
     }
   ]
 }

@@ -138,6 +138,7 @@ export {
 } from './actions/pages.ts'
 
 export {
+  applyHugHeight,
   createFrame,
   updateFrame,
   restackFrames,

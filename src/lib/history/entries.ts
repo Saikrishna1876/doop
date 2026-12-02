@@ -1,14 +1,9 @@
 import type { StackWrite } from '../../../shared/frameStack'
-import type { CanvasGuide, CanvasPageInfo, Frame } from '../../../shared/types'
+import type { CanvasGuide, CanvasPageInfo, Frame, FramePatch } from '../../../shared/types'
 
 export type Direction = 'undo' | 'redo'
-export type Patch = Partial<
-  Pick<Frame, 'name' | 'pageId' | 'html' | 'x' | 'y' | 'width' | 'height' | 'hidden' | 'locked' | 'z' | 'rotation'>
->
-export type Snapshot = Pick<
-  Frame,
-  'canvasId' | 'pageId' | 'name' | 'html' | 'x' | 'y' | 'width' | 'height' | 'hidden' | 'locked' | 'z' | 'rotation'
->
+export type Patch = FramePatch
+export type Snapshot = Pick<Frame, 'canvasId' | keyof Patch>
 
 export type Entry =
   | {

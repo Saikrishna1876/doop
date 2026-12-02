@@ -54,6 +54,7 @@ const LATER_UNDO = [
   'ALTER TABLE "assets" DROP COLUMN "describe_skipped"',
   /* 0074: workspace-defined frame statuses */
   'ALTER TABLE "workspaces" DROP COLUMN "frame_statuses"',
+  'ALTER TABLE "frames" DROP COLUMN "height_mode"',
 ]
 
 const HOUR = 60 * 60 * 1000

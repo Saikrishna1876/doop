@@ -3,7 +3,7 @@ import * as propagation from '../propagation.ts'
 import { afterCommit, atomic } from '../journal.ts'
 import { prepareChunk, refuseUnclosedUses } from '../components.ts'
 import { type ComponentDef } from '../../shared/components.ts'
-import { store } from '../store.ts'
+import { requestHeightFit, store } from '../store.ts'
 import { decodeEscapedHtml, looksEscapedHtml } from '../escapedHtml.ts'
 import { advanceInstanceMarks, applyRename } from '../tokenRenames.ts'
 import { withCanvasFacesMidStream, withCanvasStyles } from '../canvasFaces.ts'
@@ -71,6 +71,7 @@ export function finishStream(frameId: string, logDone: boolean) {
   /* compare the HTML, not the objects: updateFrame edits the frame in place */
   const htmlChanged = !sameStored(current.canvasId, html, current.html)
   const frame = htmlChanged ? store.updateFrame(frameId, { html }, s.actor.name)! : current
+  if (!htmlChanged) requestHeightFit(frame)
   /* the store keeps what arrived; viewers get it healed, like every chunk,
      so a script cut off mid-way never runs in their frames */
   if (htmlChanged)

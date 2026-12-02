@@ -8,8 +8,16 @@ import type { Frame } from '../shared/types.ts'
    left behind and what viewers are sent matter here, so persistence is stubbed. */
 /* access reads from the server's memory: there is no database here */
 vi.mock('../server/accessReads.ts', () => import('./memoryAccess.ts'))
+const savedHtml = vi.hoisted(() => new Map<string, string>())
 vi.mock('../server/db/persist.ts', () => ({
   readTasks: async () => ({ tasks: [], feedback: [] }),
+  loadFrameHtml: async (ids: string[]) =>
+    new Map(ids.flatMap((id) => (savedHtml.has(id) ? [[id, savedHtml.get(id)!]] : []))),
+  loadOneFrameHtml: async (id: string) => savedHtml.get(id),
+  refreshAssetRefs: () => {},
+  saveComponent: () => {},
+  saveToken: () => {},
+  deleteToken: () => {},
   saveFrame: () => {},
   saveFrameNow: async () => {},
   saveCanvas: () => {},
@@ -29,10 +37,13 @@ vi.mock('../server/screenshot.ts', async (importOriginal) =>
 
 const actions = await import('../server/actions.ts')
 const { store } = await import('../server/store.ts')
+const { runCanvasWrite } = await import('../server/canvasWrites.ts')
 const { buildMcpServer } = await import('../server/mcp.ts')
-const { findBrowserPath, loadFramePage } = await import('../server/screenshot.ts')
+const { findBrowserPath, loadFramePage, measureStaticHeights } = await import('../server/screenshot.ts')
 const { FIT_HEIGHT_MAX, settleHeight } = await import('../server/frameFit.ts')
 const { holdNextMeasure } = await import('./measureGate.ts')
+const { unloadHtml } = await import('../server/frameHtml.ts')
+const { restingHtml } = await import('../server/frameRest.ts')
 
 const OWNER = 'fit-owner'
 const doc = (body: string, bodyStyle = 'margin:0') =>
@@ -234,6 +245,148 @@ describe('fit_to_content refusals', () => {
 })
 
 describe.skipIf(!findBrowserPath())('fit_to_content in a browser', () => {
+  it('measures static flow in one batch and leaves viewport-dependent frames to the full fitter', async () => {
+    const frames = [
+      frameWith(doc('<main style="width:80%;height:220px">Page</main><footer style="padding:12px">Footer</footer>')),
+      frameWith(doc('<div style="height:120px"></div><div style="height:30px"></div>')),
+      frameWith(doc('<style>@media (max-height: 300px) { main { height: 200px } }</style><main>Page</main>')),
+      frameWith(doc('<style media="(max-height: 300px)">main { height: 400px }</style><main>Page</main>')),
+      frameWith(doc('<div style="height:50vh"></div>')),
+      frameWith(doc('<div style="height:80px"></div><script></script>')),
+      frameWith(doc('<div style="height:80px"></div>').replace('<body ', '<body onload="document.body.remove()" ')),
+    ]
+    const fast = await measureStaticHeights(frames)
+    expect(fast.slice(2)).toEqual([null, null, null, null, null])
+    for (const [index, frame] of frames.slice(0, 2).entries()) {
+      expect(fast[index]).toBeGreaterThan(0)
+      expect((await fit(frame)).isError).toBeFalsy()
+      expect(fast[index]).toBe(frame.height)
+    }
+  }, 60_000)
+
+  it('keeps Hug frames fitted after shared markup and CSS changes across pages', async () => {
+    const component = 'Site Footer'
+    const footer = (extra = '') => `<footer class="site-footer">${block(44)}${extra}</footer>`
+    const created = await callTool('create_component', { canvas_id: canvasId, name: component, html: footer() })
+    expect(created.isError).toBeFalsy()
+    const { page: otherPage } = actions.createCanvasPage(canvasId, 'Contact', agent())!
+    const html = doc(block(100) + `<doop-use component="${component}"></doop-use>`)
+    const home = frameWith(html)
+    const contact = actions.createFrame(canvasId, { name: 'Contact', pageId: otherPage.id, html }, agent())!
+    const fixed = frameWith(html)
+    for (const frame of [home, contact]) {
+      expect((await fit(frame)).isError).toBeFalsy()
+      expect(frame.heightMode).toBe('hug')
+      expect(frame.height).toBe(144)
+    }
+    expect((await fit(fixed, { heightMode: 'fixed' })).isError).toBeFalsy()
+    const user = actions.resolveActor({ name: 'Fit Owner', kind: 'user' })
+    const writeHome = (patch: { height: number; heightMode?: Frame['heightMode'] }) =>
+      runCanvasWrite(canvasId, { type: 'write-frame', frameId: home.id, patch, actor: user })
+    await writeHome({ height: 180 })
+    expect(home.heightMode).toBe('fixed')
+    savedHtml.set(contact.id, restingHtml(contact.html, store.getComponents(canvasId)))
+    unloadHtml(contact)
+    const updated = await callTool('update_component', {
+      canvas_id: canvasId,
+      component,
+      html: footer(block(120)),
+    })
+    expect(updated.isError).toBeFalsy()
+    await vi.waitFor(() => expect([home.height, contact.height, fixed.height]).toEqual([180, 264, 144]), {
+      timeout: 12_000,
+    })
+    // Undo sends the height cached when the frame was last in Hug mode.
+    await writeHome({ height: 144, heightMode: 'hug' })
+    await vi.waitFor(() => expect(home.height).toBe(264), { timeout: 12_000 })
+    const restyled = await callTool('update_component', {
+      canvas_id: canvasId,
+      component,
+      css: '.site-footer { padding-bottom: 36px; }',
+    })
+    expect(restyled.isError).toBeFalsy()
+    await vi.waitFor(() => expect([home.height, contact.height, fixed.height]).toEqual([300, 300, 144]), {
+      timeout: 12_000,
+    })
+  }, 60_000)
+
+  it('refits shared token heights when a theme changes or an indirect token is removed', async () => {
+    const component = 'Token Footer'
+    const tokens = await callTool('create_tokens', {
+      canvas_id: canvasId,
+      tokens: [
+        { name: '--space', type: 'spacing', value: '24px', themes: { compact: '16px' } },
+        { name: '--footer-height', type: 'spacing', value: 'calc(var(--space, 12px) + 4px)' },
+      ],
+    })
+    expect(tokens.isError, texts(tokens)).toBeFalsy()
+    const created = await callTool('create_component', {
+      canvas_id: canvasId,
+      name: component,
+      html: '<footer class="token-footer"></footer>',
+      css: '.token-footer { height: var(--footer-height); }',
+    })
+    expect(created.isError).toBeFalsy()
+    const frame = frameWith(doc(`<div data-doop-theme="compact"><doop-use component="${component}"></doop-use></div>`))
+    expect((await fit(frame)).isError).toBeFalsy()
+    expect(frame.height).toBe(20)
+    const edited = await callTool('set_tokens', {
+      canvas_id: canvasId,
+      tokens: [{ name: '--space', themes: { compact: '36px' } }],
+    })
+    expect(edited.isError, texts(edited)).toBeFalsy()
+    await vi.waitFor(() => expect(frame.height).toBe(40), { timeout: 12_000 })
+    const themes = await callTool('set_token_themes', { canvas_id: canvasId, themes: [] })
+    expect(themes.isError, texts(themes)).toBeFalsy()
+    await vi.waitFor(() => expect(frame.height).toBe(28), { timeout: 12_000 })
+    const deleted = await callTool('set_tokens', { canvas_id: canvasId, tokens: [{ name: '--space', delete: true }] })
+    expect(deleted.isError, texts(deleted)).toBeFalsy()
+    await vi.waitFor(() => expect(frame.height).toBe(16), { timeout: 12_000 })
+  }, 60_000)
+
+  it('refits editor saves and agent HTML edits, and keeps a manual height set during a fit', async () => {
+    const frame = frameWith(doc(block(100)))
+    await fit(frame)
+    const user = actions.resolveActor({ name: 'Fit Owner', kind: 'user' })
+    actions.updateFrame(frame.id, { html: doc(block(220)) }, user)
+    const editedAt = frame.updatedAt
+    await vi.waitFor(() => expect(frame.height).toBe(220), { timeout: 8_000 })
+    expect(frame.updatedAt).toBe(editedAt)
+    const edit = await callTool('edit_frame_html', {
+      frame_id: frame.id,
+      old_str: 'height:220px',
+      new_str: 'height:140px',
+    })
+    expect(edit.isError, texts(edit)).toBeFalsy()
+    await vi.waitFor(() => expect(frame.height).toBe(140), { timeout: 8_000 })
+
+    const next = frameWith(doc(block(100)))
+    await fit(next)
+    const measuring = holdNextMeasure()
+    actions.updateFrame(frame.id, { html: doc(block(520) + '<script></script>') }, user)
+    await measuring.reached
+    try {
+      actions.updateFrame(frame.id, { height: 180 }, user)
+      actions.updateFrame(next.id, { html: doc(block(260)) }, user)
+    } finally {
+      measuring.release()
+    }
+    await vi.waitFor(() => expect(next.height).toBe(260), { timeout: 12_000 })
+    expect(frame.heightMode).toBe('fixed')
+    expect(frame.height).toBe(180)
+  }, 60_000)
+
+  it('reports a failed background fit and clears it when the design fits again', async () => {
+    const frame = frameWith(doc(block(100)))
+    await fit(frame)
+    actions.updateFrame(frame.id, { html: doc('<div style="height:100vh"></div>' + block(200)) }, agent())
+    await vi.waitFor(() => expect(frame.heightFitFailed).toBe(true), { timeout: 12_000 })
+    expect(frame.height).toBe(100)
+    actions.updateFrame(frame.id, { html: doc(block(180)) }, agent())
+    await vi.waitFor(() => expect(frame.height).toBe(180), { timeout: 12_000 })
+    expect(frame.heightFitFailed).toBeFalsy()
+  }, 60_000)
+
   it('grows a frame whose content is cut off', async () => {
     const frame = frameWith(doc(block(700) + block(584)))
     const result = await fit(frame)

@@ -363,7 +363,7 @@ function handle(msg: ServerMessage) {
       break
     case 'frame:updated':
       s.upsertFrame(msg.frame)
-      if (msg.actor.clientId !== me) noteTheirSave(msg.frame)
+      if (!msg.rerender && msg.actor.clientId !== me) noteTheirSave(msg.frame)
       /* during a live stream the marching border replaces per-chunk flashes */
       if (msg.actor.clientId !== me && !s.streams[msg.frame.id]) s.flash(msg.frame.id, msg.actor.color)
       break
