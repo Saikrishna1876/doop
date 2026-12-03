@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { GuidelineDoc, MemoryReference } from '../../shared/types'
+import { resolveFrameAssetUrls } from '../../shared/frameAssetUrls'
 import { canEditOpenCanvas, useStore } from '../lib/store'
 import { api } from '../lib/api'
 import { timeAgo } from '../lib/time'
@@ -203,7 +204,7 @@ function RefThumb({ reference }: { reference: MemoryReference }) {
       <iframe
         className="pointer-events-none origin-top-left border-0"
         title={reference.title}
-        srcDoc={reference.html}
+        srcDoc={resolveFrameAssetUrls(reference.html, window.location.origin)}
         sandbox=""
         tabIndex={-1}
         style={{ width: reference.width, height: reference.height, transform: `scale(${scale})` }}
@@ -261,7 +262,7 @@ function RefModal({
           <iframe
             className="pointer-events-none origin-top-left border-0"
             title={reference.title}
-            srcDoc={reference.html}
+            srcDoc={resolveFrameAssetUrls(reference.html, window.location.origin)}
             sandbox=""
             tabIndex={-1}
             style={{ width: reference.width, height: reference.height, transform: `scale(${scale})` }}

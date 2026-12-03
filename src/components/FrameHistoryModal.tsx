@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { Frame, FrameVersion, FrameVersionInfo } from '../../shared/types'
+import { resolveFrameAssetUrls } from '../../shared/frameAssetUrls'
 import { api, errorMessage } from '../lib/api'
 import { recordUpdate } from '../lib/history'
 import { canEditOpenCanvas, useStore } from '../lib/store'
@@ -185,7 +186,7 @@ function VersionPreview({ title, version }: { title: string; version: Shown }) {
       <iframe
         className="pointer-events-none origin-top-left border-0"
         title={title}
-        srcDoc={version.html}
+        srcDoc={resolveFrameAssetUrls(version.html, window.location.origin)}
         sandbox=""
         tabIndex={-1}
         style={{ width: version.width, height: version.height, transform: `scale(${scale})` }}

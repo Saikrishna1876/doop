@@ -113,7 +113,7 @@ import { mountAgentApi } from './agentApi.ts'
 import { createImportedWebpageFrame } from './webpageImport.ts'
 import { refundUnlessDone } from './chargedWork.ts'
 import { RendererBusyError } from './renderBrowser.ts'
-import { getAsset, reconcileAssetRefs, beginTicketUpload, endTicketUpload, createAsset } from './assets.ts'
+import { assetPath, getAsset, reconcileAssetRefs, beginTicketUpload, endTicketUpload, createAsset } from './assets.ts'
 import * as ingest from './ingest.ts'
 import * as agentKeys from './agentKeys.ts'
 import * as mcpConnections from './mcpConnections.ts'
@@ -1013,14 +1013,14 @@ app.put<{ token: string; name?: string }>(['/u/:token', '/u/:token/:name'], asyn
       imageCap,
     )
     success = true
-    const url = `${env.BETTER_AUTH_URL}/a/${asset.id}.${asset.ext}`
+    const url = assetPath(asset.id, asset.ext)
     res.json({
       ok: true,
       url,
       mime: asset.mime,
       size_bytes: asset.size,
       usage: `<img src="${url}" alt="">`,
-      note: 'Permanent public URL — reference it in frame HTML.',
+      note: 'Use this permanent path as-is in frame HTML.',
     })
   } catch (e) {
     res.status(400).json({ error: e instanceof Error ? e.message : 'upload failed' })
@@ -2513,9 +2513,7 @@ app.post(
         { canvasId: c.id, ownerId: req.user!.id, uploadedBy: req.user!.name },
         uploadCap({ canvasId: c.id, userId: req.user!.id }),
       )
-      /* absolute like the MCP flow: frame HTML renders inside sandboxed
-         srcdoc iframes where root-relative URLs don't resolve */
-      res.json({ url: `${env.BETTER_AUTH_URL}/a/${asset.id}.${asset.ext}`, mime: asset.mime, size: asset.size })
+      res.json({ url: assetPath(asset.id, asset.ext), mime: asset.mime, size: asset.size })
     } catch (e) {
       res.status(400).json({ error: e instanceof Error ? e.message : 'upload failed' })
     }

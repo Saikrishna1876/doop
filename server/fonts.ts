@@ -2,8 +2,7 @@ import { nanoid } from 'nanoid'
 import { eq, inArray } from 'drizzle-orm'
 import { db } from './db/index.ts'
 import * as t from './db/schema.ts'
-import { env } from './env.ts'
-import { storeAsset } from './assets.ts'
+import { assetPath, storeAsset } from './assets.ts'
 import { readFontFile } from './fontFile.ts'
 import { isWorkspaceMember } from './workspaces.ts'
 import { unlimitedFonts } from './entitlements.ts'
@@ -52,7 +51,7 @@ function toFont(row: FontRow): CustomFont {
     weight: row.weight,
     style: row.style as FontStyle,
     format: row.format as FontFormat,
-    url: `${env.BETTER_AUTH_URL}/a/${row.assetId}.${row.ext}`,
+    url: assetPath(row.assetId, row.ext),
     fileName: row.fileName,
     size: row.size,
     createdAt: row.createdAt,

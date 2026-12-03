@@ -68,8 +68,8 @@ it('persists a complete canvas duplicate across a server restart', async () => {
     expect(restored.references[0].id).not.toBe(sourceReference.id)
     expect(restored.references[0].frameId).toBe(restored.frames[0].id)
 
-    const assetPath = new URL(restored.frames[0].html.match(/src="([^"]+)"/)![1]).pathname
-    const copiedAsset = await fetch(`${server.base}${assetPath}`)
+    const assetUrl = restored.frames[0].html.match(/src="([^"]+)"/)![1]
+    const copiedAsset = await fetch(new URL(assetUrl, server.base))
     expect(copiedAsset.status).toBe(200)
     expect(copiedAsset.headers.get('content-type')).toBe('image/png')
   } finally {

@@ -1,4 +1,5 @@
 import type { Frame } from '../../shared/types'
+import { resolveFrameAssetUrls } from '../../shared/frameAssetUrls'
 import { snapshotFrame } from './frameBridge'
 import { composeFrame } from './frameCompose'
 import { useStore } from './store'
@@ -264,7 +265,7 @@ function dropNonXml(root: Document | DocumentFragment): void {
 /** One SVG, sized to the frame, holding the document with every external
  *  resource inlined. Exported for tests. */
 export async function inlineDocument(html: string, opts: InlineOptions): Promise<string> {
-  const doc = new DOMParser().parseFromString(html, 'text/html')
+  const doc = new DOMParser().parseFromString(resolveFrameAssetUrls(html, window.location.origin), 'text/html')
   const base = new URL(doc.querySelector('base[href]')?.getAttribute('href') ?? '', document.baseURI).href
   const viewport = opts.standalone ? new FrameViewport(opts) : null
   try {

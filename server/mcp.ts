@@ -1523,7 +1523,7 @@ export function buildMcpServer(owner?: string, ownerId?: string, clientName?: st
             upload_url,
             command: `curl -sS -T "<path-to-your-file>" ${upload_url}`,
             expires_at: new Date(expiresAt).toISOString(),
-            note: 'One-time upload URL (single use, 15 min). Run the curl command in your shell with your real file path — its JSON response contains the permanent public url to use in frame HTML. Request a fresh ticket for each file.',
+            note: 'Run the curl command with your file path. Use the returned url as-is in frame HTML. Each ticket expires after 15 minutes and works once.',
           }),
           canvas_id,
           actorFrom(agent_name),
@@ -1535,14 +1535,14 @@ export function buildMcpServer(owner?: string, ownerId?: string, clientName?: st
           ? Buffer.from(data.replace(/^data:[^,]*;base64,/, ''), 'base64')
           : await assets.fetchRemote(source_url!, cap.bytes)
         const asset = await assets.createAsset(buf, { canvasId: canvas_id, ownerId, uploadedBy: agent_name }, cap)
-        const url = `${env.BETTER_AUTH_URL}/a/${asset.id}.${asset.ext}`
+        const url = assets.assetPath(asset.id, asset.ext)
         const result = text({
           ok: true,
           url,
           mime: asset.mime,
           size_bytes: asset.size,
           usage: `<img src="${url}" alt="">`,
-          note: 'Permanent public URL — safe to reference in any frame on any canvas.',
+          note: 'Use this permanent path as-is in frame HTML.',
         })
         return withFeedback(result, canvas_id, actorFrom(agent_name))
       } catch (e) {

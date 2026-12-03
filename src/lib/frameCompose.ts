@@ -8,6 +8,7 @@ import {
   type FrameResources,
 } from '../../shared/frameCompose'
 import type { ClientCanvas } from '../../shared/types'
+import { portableFrameAssetUrls } from '../../shared/frameAssetUrls'
 import { requestFrame } from './frameBridge'
 import { useStore } from './store'
 
@@ -42,7 +43,10 @@ export function composeFrame(html: string, options?: ComposeOptions): string {
 
 /** The source of a document of the open canvas: what the store and the server keep. */
 export function frameSource(html: string): string {
-  return sourceOf(html, useStore.getState().canvas?.components ?? NO_COMPONENTS)
+  return sourceOf(
+    portableFrameAssetUrls(html, window.location.origin),
+    useStore.getState().canvas?.components ?? NO_COMPONENTS,
+  )
 }
 
 /** The composed document for a frame's HTML and what the canvas supplied to it,
