@@ -538,8 +538,8 @@ describe('the doop CLI', () => {
     )
     writeFileSync(join(work, 'dot.png'), png)
     const { assets } = await json<{ assets: { url: string; source: string }[] }>(['asset', 'upload', 'dot.png'])
-    expect(assets[0]!.url).toMatch(/\/a\/[\w-]+\.png$/)
-    expect((await fetch(assets[0]!.url)).status).toBe(200)
+    expect(assets[0]!.url).toMatch(/^\/a\/[\w-]+\.png$/)
+    expect((await fetch(new URL(assets[0]!.url, server.base))).status).toBe(200)
   })
 
   it('waits for a person, and times out when nobody comes', async () => {

@@ -7,6 +7,7 @@
 import type { DropTarget, FlowPlacement } from './layers'
 import type { Interaction } from '../../shared/prototype'
 import type { TextFormatCommand } from './richText'
+import { resolveFrameAssetUrls } from '../../shared/frameAssetUrls'
 import type {
   EditorMessage,
   FrameMessage,
@@ -283,6 +284,8 @@ export function onFrameMessage(
  *  frame is a sandboxed srcdoc with an opaque origin, so the target is '*'. */
 export function postToFrame(win: Window | null | undefined, message: EditorMessage, transfer?: Transferable[]) {
   if (!win) return
+  if (message.type === 'doop:html')
+    message = { ...message, html: resolveFrameAssetUrls(message.html, window.location.origin) }
   if (transfer) win.postMessage(message, '*', transfer)
   else win.postMessage(message, '*')
 }

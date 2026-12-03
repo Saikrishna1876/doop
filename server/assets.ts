@@ -119,6 +119,11 @@ export interface AssetMeta {
   size: number
 }
 
+/** An embeddable asset follows the origin serving the frame. */
+export function assetPath(id: string, ext: string): string {
+  return `/a/${id}.${ext}`
+}
+
 /** `limit` is the uploader's cap where a person uploads (entitlements.ts
  *  uploadLimit); imports and generated images keep the default. */
 export async function createAsset(
@@ -213,7 +218,7 @@ export async function imagesForFrames(frameIds: string[]): Promise<Map<string, F
   for (const row of rows) {
     if (!isDescribableImage(row.mime)) continue
     const list = images.get(row.frameId) ?? []
-    list.push({ src: `/a/${row.id}.${row.ext}`, description: row.description })
+    list.push({ src: assetPath(row.id, row.ext), description: row.description })
     images.set(row.frameId, list)
   }
   return images

@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import puppeteer, { type Browser, type Page } from 'puppeteer-core'
 import type { Frame } from '../shared/types.ts'
+import { resolveFrameAssetUrls } from '../shared/frameAssetUrls.ts'
 import { placeInHead } from '../shared/htmlSlots.ts'
 import { composedHtml, isWholeDocument } from './frameCompose.ts'
 import { guardPublicPageRequests } from './publicUrl.ts'
@@ -205,7 +206,7 @@ async function loadFrameInto(page: Page, frame: Frame, fitting = false): Promise
      asset URLs of imported frames resolve nowhere. In the app an iframe
      inherits the page origin; here a <base> stands in for it — unless the
      frame brought its own (website imports do). */
-  let html = withHostedPhotos(withHostedIcons(renderDocument(frame)))
+  let html = resolveFrameAssetUrls(withHostedPhotos(withHostedIcons(renderDocument(frame))), assetOrigin)
   /* the editor morphs every design into a standards-mode document (FRAME_BOOTSTRAP in
      src/lib/frameRuntime.ts), so a design without a doctype renders the same way here */
   if (!/^\s*<!doctype/i.test(html)) html = `<!doctype html>${html}`

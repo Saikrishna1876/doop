@@ -1,4 +1,5 @@
 import { pdfRenderBudgetMs } from '../../shared/pdfLimits'
+import { resolveFrameAssetUrls } from '../../shared/frameAssetUrls'
 import {
   DEFAULT_EXPORT_SCALE,
   exportScaleSuffix,
@@ -302,12 +303,11 @@ async function exportOutcome(fetched: Promise<Fetched>): Promise<string | null> 
   return result.note ? `${ready} · ${result.note}` : ready
 }
 
-/** Save the frame's document as an .html file — the same text the raw editor
- *  shows, so a draft in progress exports as typed. Nothing to fetch, so it
- *  cannot fail the way the rendered exports can. */
+/** Downloads the current draft with the canvas's styles and asset origin. */
 export function downloadFrameHtml(frame: Frame, html = frame.html): void {
   /* a file opened by itself: the canvas's token values and component styles go with it */
-  saveBlob(new Blob([composeFrame(html)], { type: 'text/html;charset=utf-8' }), `${frame.name || 'frame'}.html`)
+  const document = resolveFrameAssetUrls(composeFrame(html), window.location.origin, true)
+  saveBlob(new Blob([document], { type: 'text/html;charset=utf-8' }), `${frame.name || 'frame'}.html`)
 }
 
 /** Render and download a frame export, reporting through the canvas toast:

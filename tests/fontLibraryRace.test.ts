@@ -11,7 +11,8 @@ import { woff2 } from './fontFiles.ts'
 
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
-vi.mock('../server/assets.ts', () => ({
+vi.mock('../server/assets.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../server/assets.ts')>()),
   storeAsset: async (buf: Buffer, type: { mime: string; ext: string }) => ({
     id: `asset${Math.random().toString(36).slice(2, 10)}`,
     mime: type.mime,

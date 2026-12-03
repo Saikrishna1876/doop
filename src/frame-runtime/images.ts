@@ -1,4 +1,5 @@
 import type { ElementInfo } from '../lib/frameBridge'
+import { isFrameAssetPath } from '../../shared/frameAssetUrls'
 import { viewX } from './bleed'
 import { isLocked, styleTarget } from './dom'
 import { px } from './cssValues'
@@ -11,6 +12,9 @@ import type { Rect, Size } from './types'
    panel shows and replaces, and which crop mode adjusts. */
 
 export type ImageFill = NonNullable<ElementInfo['image']>
+
+/* The bootstrap inherits the canvas URL before a design puts its own base in the frame. */
+const assetOrigin = new URL(document.baseURI).origin
 
 export interface ImageCropTarget {
   selector: string
@@ -218,6 +222,7 @@ export function replaceImage(
   if (!image || image.kind !== expected.kind || image.src !== expected.src) return false
   if (styleEdit) endStyleEdit(styleEdit.selector, false)
   flushStyleSave()
+  const src = isFrameAssetPath(url) && document.querySelector('base[href]') ? assetOrigin + url : url
   if (image.kind === 'img') {
     const img = el as HTMLImageElement
     preserveImageSize(img, cs)
@@ -228,9 +233,9 @@ export function replaceImage(
         source.remove()
       })
     }
-    img.src = url
+    img.src = src
   } else {
-    el.style.setProperty('background-image', 'url(' + JSON.stringify(url) + ')', 'important')
+    el.style.setProperty('background-image', 'url(' + JSON.stringify(src) + ')', 'important')
   }
   postEdited(true)
   return true

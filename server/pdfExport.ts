@@ -3,6 +3,8 @@ import type { Canvas, Frame } from '../shared/types.ts'
 import { readingOrder } from '../shared/frameOrder.ts'
 import { canvasPages, pageFrames } from '../shared/pages.ts'
 import { MAX_PDF_FRAMES, PDF_RENDER_CONCURRENCY } from '../shared/pdfLimits.ts'
+import { resolveFrameAssetUrls } from '../shared/frameAssetUrls.ts'
+import { env } from './env.ts'
 import { composedHtml, wholeDocument } from './frameCompose.ts'
 import { designPx } from './renderLimits.ts'
 import { settleFonts } from './renderFonts.ts'
@@ -73,10 +75,11 @@ export function printShell(frame: Pick<Frame, 'width' | 'height' | 'html' | 'can
   const height = designPx(frame.height)
   /* composed here: the shell is loaded as written, and the design is inside its iframe */
   const html = frame.html ? composedHtml(frame.canvasId, frame.html) : '<!doctype html><html><body></body></html>'
+  const document = resolveFrameAssetUrls(html, new URL(env.BETTER_AUTH_URL).origin)
   return (
     '<!doctype html><html><head><style>html,body{margin:0;overflow:hidden}' +
     `iframe{display:block;border:0;width:${width}px;height:${height}px}</style></head>` +
-    `<body><iframe srcdoc="${escapeAttribute(html)}"></iframe></body></html>`
+    `<body><iframe srcdoc="${escapeAttribute(document)}"></iframe></body></html>`
   )
 }
 
