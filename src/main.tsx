@@ -14,18 +14,16 @@ import './styles.css'
 installTranslateGuard()
 initDesktopShell()
 initTheme()
+void initLocale()
 
-/* the language is settled first, so the first paint already speaks it */
-void initLocale().then(() =>
-  ReactDOM.createRoot(document.getElementById('root')!).render(
-    <React.StrictMode>
-      <TooltipProvider>
-        {/* the last resort: a failure no inner boundary caught */}
-        <ErrorBoundary>
-          <App />
-        </ErrorBoundary>
-        <UpdateCard />
-      </TooltipProvider>
-    </React.StrictMode>,
-  ),
+ReactDOM.createRoot(document.getElementById('root')!).render(
+  <React.StrictMode>
+    <TooltipProvider>
+      {/* the last resort: a failure no inner boundary caught */}
+      <ErrorBoundary>
+        <App />
+      </ErrorBoundary>
+      <UpdateCard />
+    </TooltipProvider>
+  </React.StrictMode>,
 )

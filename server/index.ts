@@ -48,6 +48,7 @@ import { geminiCloudWorkerFor } from './geminiCloudRuns.ts'
 import http from 'node:http'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import express from 'express'
 import { emptyBodyByDefault, routeErrorAnswer } from './http.ts'
@@ -1149,8 +1150,7 @@ app.get('/api/oidc-config', (req, res) => {
   res.json({ ...providers, ...loginPolicy(providers.enabled) })
 })
 
-/* Public: the interface language for visitors who have not picked one. The
-   client asks before its first render, so sign-in already speaks it. */
+/* Static builds use this when their HTML has no server default. */
 app.get('/api/locale-config', (_req, res) => {
   const config: LocaleConfig = { defaultLocale: env.DEFAULT_LOCALE }
   res.json(config)
@@ -3880,20 +3880,31 @@ app.get('/sitemap.xml', (_req, res) => {
 /* production: serve the built client */
 if (env.isProduction) {
   const dist = path.join(process.cwd(), 'dist')
+  const indexPath = path.join(dist, 'index.html')
+  async function clientIndex(): Promise<string> {
+    const locale = env.DEFAULT_LOCALE
+    const html = await readFile(indexPath, 'utf8')
+    return html.replace('<html lang="en">', `<html lang="${locale}" data-default-locale="${locale}">`)
+  }
+  async function sendClientIndex(_req: express.Request, res: express.Response) {
+    res
+      .set('Cache-Control', 'public, max-age=0')
+      .type('html')
+      .send(await clientIndex())
+  }
+  app.get(['/', '/index.html'], sendClientIndex)
   app.use(express.static(dist))
   /* a missing bundle or source map is a 404, not the app shell: HTML served
      as a .js or .map breaks module loads and source map resolution */
   app.get('/assets/{*splat}', (_req, res) => res.sendStatus(404))
   /* Safari reads Smart App Banners from the initial document, before React
      mounts. The native app checks the canvas link against its signed-in server. */
-  let canvasIndex: string | undefined
-  app.get('/c/:canvasId', (req, res) => {
-    canvasIndex ??= readFileSync(path.join(dist, 'index.html'), 'utf8')
+  app.get('/c/:canvasId', async (req, res) => {
     const content = canvasAppBanner(req.params.canvasId, new URL(env.BETTER_AUTH_URL).origin)
-    res.type('html').send(canvasIndex.replace('</head>', `<meta name="apple-itunes-app" content="${content}"></head>`))
+    const html = await clientIndex()
+    res.type('html').send(html.replace('</head>', `<meta name="apple-itunes-app" content="${content}"></head>`))
   })
-  /* `root`: Express 5 refuses a file under a dot folder, and only the part below the root is checked */
-  app.get('/{*splat}', (_req, res) => res.sendFile('index.html', { root: dist }))
+  app.get('/{*splat}', sendClientIndex)
 }
 
 /* ------------------------------------------------- websocket */

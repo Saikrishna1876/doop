@@ -26,6 +26,7 @@ beforeEach(async () => {
   store.clear()
   vi.stubGlobal('localStorage', storage)
   document.documentElement.lang = ''
+  delete document.documentElement.dataset.defaultLocale
   vi.resetModules()
   i18n = await import('../src/lib/i18n')
 })
@@ -80,6 +81,29 @@ describe('translateIn', () => {
 })
 
 describe('locale', () => {
+  it('uses the HTML default synchronously without fetching the config', async () => {
+    document.documentElement.dataset.defaultLocale = 'pt-BR'
+    serverSays({ defaultLocale: 'en' })
+
+    const ready = i18n.initLocale()
+
+    expect(i18n.getLocale()).toBe('pt-BR')
+    expect(document.documentElement.lang).toBe('pt-BR')
+    await ready
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('prefers the browser choice over the HTML default', async () => {
+    store.set('doop-locale', 'en')
+    document.documentElement.dataset.defaultLocale = 'pt-BR'
+    serverSays({ defaultLocale: 'pt-BR' })
+
+    await i18n.initLocale()
+
+    expect(document.documentElement.lang).toBe('en')
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
   it("uses the server's default until this browser picks a language", async () => {
     serverSays({ defaultLocale: 'pt-BR' })
     await i18n.initLocale()
