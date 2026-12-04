@@ -95,12 +95,21 @@ it('limits preview drawing without delaying editing, runtime work, or cancellati
     let editing = false
     timers.limitPreviewAnimation(() => editing)
     const preview = vi.fn()
+    const sibling = vi.fn()
+    const requeued = vi.fn()
     const cancelled = vi.fn()
     const editor = vi.fn()
 
-    browser.requestAnimationFrame(preview)
+    browser.requestAnimationFrame((timestamp) => {
+      preview(timestamp)
+      browser.requestAnimationFrame(requeued)
+    })
+    browser.requestAnimationFrame(sibling)
     refresh(0)
     expect(preview.mock.calls).toEqual([[0]])
+    expect(sibling.mock.calls).toEqual([[0]])
+    refresh(0) // CEF can deliver a new callback on the previous display timestamp.
+    expect(requeued).not.toHaveBeenCalled()
     browser.requestAnimationFrame(preview)
     const handle = browser.requestAnimationFrame(cancelled)
     timers.requestAnimationFrame(editor)
@@ -111,6 +120,7 @@ it('limits preview drawing without delaying editing, runtime work, or cancellati
     browser.cancelAnimationFrame(handle)
     refresh(5000 / 60)
     expect(preview).toHaveBeenCalledTimes(2)
+    expect(requeued).toHaveBeenCalledTimes(1)
     expect(cancelled).not.toHaveBeenCalled()
 
     editing = true

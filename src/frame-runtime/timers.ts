@@ -50,8 +50,12 @@ export function limitPreviewAnimation(isEditing: () => boolean): void {
 
   window.requestAnimationFrame = (callback) => {
     if (typeof callback !== 'function') throw new TypeError('requestAnimationFrame needs a callback')
+    // CEF can deliver a new request on the same display timestamp. Share
+    // that timestamp across requests already queued, but defer any requeued
+    // by those callbacks until the next preview paint.
+    const requestedAfter = lastRefresh
     const run: FrameRequestCallback = (timestamp) => {
-      if (activePreview || isEditing() || isPreviewRefresh(timestamp)) {
+      if (activePreview || isEditing() || (timestamp !== requestedAfter && isPreviewRefresh(timestamp))) {
         pending.delete(id)
         callback(timestamp)
         return
