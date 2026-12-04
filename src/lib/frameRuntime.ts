@@ -10,3 +10,8 @@ import FRAME_RUNTIME from 'virtual:frame-runtime'
 export const FRAME_BOOTSTRAP = `<!doctype html>
 <html><head></head><body><script data-v-boot>
 ${FRAME_RUNTIME}</script></body></html>`
+
+export const DESKTOP_FRAME_BOOTSTRAP = FRAME_BOOTSTRAP.replace(
+  '<script data-v-boot>',
+  '<script data-v-boot data-v-preview>',
+)

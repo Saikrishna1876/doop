@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { ResolvedConfig } from 'vite'
-import { FRAME_BOOTSTRAP } from '../src/lib/frameRuntime'
+import { DESKTOP_FRAME_BOOTSTRAP, FRAME_BOOTSTRAP } from '../src/lib/frameRuntime'
 import { buildFrameRuntime, frameRuntime } from '../src/frame-runtime/vitePlugin'
 
 /* The frame runtime is TypeScript bundled into one inline script
@@ -24,6 +24,7 @@ describe('the built frame runtime', () => {
   it('is what FRAME_BOOTSTRAP inlines, through the vite plugin', async () => {
     const { code } = await buildFrameRuntime()
     expect(FRAME_BOOTSTRAP).toContain(`<script data-v-boot>\n${code}</script>`)
+    expect(DESKTOP_FRAME_BOOTSTRAP).toContain(`<script data-v-boot data-v-preview>\n${code}</script>`)
   })
 
   /* every frame compiles its own copy, so production ships it minified, and
@@ -57,4 +58,82 @@ describe('the frame runtime plugin', () => {
     expect(await loadRuntime(true)).toBe(`export default ${JSON.stringify(minified.code)}`)
     expect(await loadRuntime(false)).toBe(`export default ${JSON.stringify(readable.code)}`)
   })
+})
+
+it('limits preview drawing without delaying editing, runtime work, or cancellation', async () => {
+  const pending = new Map<number, FrameRequestCallback>()
+  const timeouts = new Map<number, () => void>()
+  let nextId = 0
+  const browser = {
+    requestAnimationFrame: (callback: FrameRequestCallback) => {
+      pending.set(++nextId, callback)
+      return nextId
+    },
+    cancelAnimationFrame: (id: number) => {
+      pending.delete(id)
+    },
+    setTimeout: (callback: () => void) => {
+      timeouts.set(++nextId, callback)
+      return nextId
+    },
+    clearTimeout: (id: number) => {
+      timeouts.delete(id)
+    },
+  }
+  const refresh = (timestamp: number) => {
+    for (const callback of [...timeouts.values()]) callback()
+    for (const id of [...pending.keys()]) {
+      const callback = pending.get(id)
+      pending.delete(id)
+      callback?.(timestamp)
+    }
+  }
+
+  vi.stubGlobal('window', browser)
+  try {
+    const timers = await import('../src/frame-runtime/timers')
+    let editing = false
+    timers.limitPreviewAnimation(() => editing)
+    const preview = vi.fn()
+    const cancelled = vi.fn()
+    const editor = vi.fn()
+
+    browser.requestAnimationFrame(preview)
+    refresh(0)
+    expect(preview.mock.calls).toEqual([[0]])
+    browser.requestAnimationFrame(preview)
+    const handle = browser.requestAnimationFrame(cancelled)
+    timers.requestAnimationFrame(editor)
+    refresh(1000 / 60)
+    expect(preview).toHaveBeenCalledTimes(1)
+    expect(editor).toHaveBeenCalledTimes(1)
+
+    browser.cancelAnimationFrame(handle)
+    refresh(5000 / 60)
+    expect(preview).toHaveBeenCalledTimes(2)
+    expect(cancelled).not.toHaveBeenCalled()
+
+    editing = true
+    browser.requestAnimationFrame(preview)
+    refresh(6000 / 60)
+    expect(preview).toHaveBeenCalledTimes(3)
+
+    editing = false
+    timers.setActivePreview(true)
+    browser.requestAnimationFrame(preview)
+    refresh(7000 / 60)
+    expect(preview).toHaveBeenCalledTimes(4)
+
+    timers.setActivePreview(false)
+    browser.requestAnimationFrame(preview)
+    refresh(8000 / 60)
+    expect(preview).toHaveBeenCalledTimes(4)
+    expect(timeouts.size).toBe(1)
+    timers.setActivePreview(true)
+    expect(timeouts.size).toBe(0)
+    refresh(9000 / 60)
+    expect(preview).toHaveBeenCalledTimes(5)
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })

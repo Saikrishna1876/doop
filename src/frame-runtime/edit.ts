@@ -5,7 +5,7 @@ import { hitInfo, type HitInfo } from './hit'
 import { serialize } from './serialize'
 import { applyCursor } from './sheets'
 import { forgetTextRange, normalizeTextParagraph, paragraphStyleDiff, postTextState, prepareText } from './text'
-import { clearTimeout, setTimeout } from './timers'
+import { clearTimeout, setTimeout, wakePreviewAnimation } from './timers'
 import { DOOP_ATTR } from '../../shared/doopAttrs'
 
 /* Inline text editing. The parent flips edit mode on. Instead of designMode
@@ -180,6 +180,7 @@ export function setEdit(on: boolean): void {
   editing = on
   applyCursor()
   if (on) {
+    wakePreviewAnimation()
     const st = document.createElement('style')
     st.setAttribute('data-v-edit', '')
     st.textContent = EDIT_CSS

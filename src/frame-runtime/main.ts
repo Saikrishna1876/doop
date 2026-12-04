@@ -1,13 +1,14 @@
 import { installBleed } from './bleed'
 import { postToEditor } from './channel'
 import { installCommands, installFrameUpdates } from './commands'
-import { installEdit } from './edit'
+import { editing, installEdit } from './edit'
 import { installKeyRelay } from './keyRelay'
 import { installWheelRelay } from './wheelRelay'
 import { installProto } from './proto'
 import { installReplay } from './replay'
 import { installSheets } from './sheets'
 import { installText } from './text'
+import { limitPreviewAnimation } from './timers'
 
 /* The frame runtime: the script FRAME_BOOTSTRAP runs in every frame iframe,
    built into one IIFE by vitePlugin.ts. Every module only declares; what
@@ -20,6 +21,7 @@ import { installText } from './text'
    what it relies on when its module is evaluated, ahead of all of this and
    of any design script. */
 
+if (document.currentScript?.hasAttribute('data-v-preview')) limitPreviewAnimation(() => editing)
 installReplay()
 installProto()
 installSheets()

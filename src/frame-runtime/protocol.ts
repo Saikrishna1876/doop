@@ -150,6 +150,8 @@ interface FrameCommands {
   'doop:bleed': { px: number }
   /** the canvas tool's cursor, worn over the document */
   'doop:cursor': { cursor: string }
+  /** let the selected macOS canvas frame animate at its native cadence */
+  'doop:active-preview': { on: boolean }
   /** text editing on or off; on at a point starts there with its text selected */
   'doop:edit': { on: boolean; x?: number; y?: number }
   /** a ⌘-clicked #link: scroll to the element it names */

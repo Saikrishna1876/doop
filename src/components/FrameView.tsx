@@ -39,7 +39,8 @@ import { resolveFrameLink } from '../lib/elementLink'
 import { sendWs } from '../lib/ws'
 import { throttle } from '../lib/throttle'
 import { getIdentity } from '../lib/identity'
-import { FRAME_BOOTSTRAP } from '../lib/frameRuntime'
+import { DESKTOP_FRAME_BOOTSTRAP, FRAME_BOOTSTRAP } from '../lib/frameRuntime'
+import { desktopPlatform } from '../lib/shell'
 import { MOD_KEY, replayWithKeys, snapBypassHeld, swallowAltKeyupOnce } from '../lib/keys'
 import { FRAME_DOCUMENTS_TAKE_ZOOM_AS_DENSITY, counterZoom } from '../lib/layoutZoom'
 import { recordCreates, recordUpdate, recordUpdates, trackSave } from '../lib/history'
@@ -1188,6 +1189,12 @@ export const FrameView = memo(function FrameView({
      flipped or shifted it away from a viewport edge */
   const menuAt = useRef({ x: 0, y: 0 })
   const [runtimeReady, setRuntimeReady] = useState(false)
+  const macDesktop = desktopPlatform() === 'macos'
+  const activePreview = useStore((s) => macDesktop && s.selectedIds.length === 1 && s.selectedIds[0] === frame.id)
+  useEffect(() => {
+    if (macDesktop && runtimeReady)
+      postToFrame(iframeRef.current?.contentWindow, { type: 'doop:active-preview', on: activePreview })
+  }, [macDesktop, runtimeReady, activePreview])
   /* the margin the iframe reaches past a standalone shape's box, so a stroke
      spills past it as in Figma (the runtime asks, see `bleed` there) */
   const [bleed, setBleed] = useState(0)
@@ -2616,7 +2623,7 @@ export const FrameView = memo(function FrameView({
                 title={frame.name}
                 {...{ [DOOP_ATTR.frame]: '' }}
                 sandbox="allow-scripts"
-                srcDoc={FRAME_BOOTSTRAP}
+                srcDoc={macDesktop ? DESKTOP_FRAME_BOOTSTRAP : FRAME_BOOTSTRAP}
                 /* The world is laid out at CSS zoom k (Stage), which an iframe
                  passes into its document. Chromium takes it as pixel density:
                  the document keeps its design-px viewport and rasterizes at
