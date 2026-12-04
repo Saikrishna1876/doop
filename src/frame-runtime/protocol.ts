@@ -10,9 +10,7 @@
    - FrameCommands: the editor tells the runtime, nothing comes back.
    - FrameEvents: the runtime tells the editor on its own.
    - RuntimePortMessage: keys, wheels, saves and a mouse's side buttons, which travel over the
-     private port (channel.ts), never as window messages.
-
-   Types only: nothing here is in the runtime's bundle. */
+     private port (channel.ts), never as window messages. */
 
 import type { Interaction, SideButtonStep } from '../../shared/prototype'
 import type {
@@ -34,6 +32,9 @@ import type { DrawingHit, HitInfo, HoverHit } from './hit'
 import type { ImageCropQuery, ImageCropTarget } from './images'
 import type { PathInfo, PathQuery } from './paths'
 import type { Rect, Size } from './types'
+
+/* A snapshot reads every canvas and blob image, so it takes longer than a hit test. */
+export const SNAPSHOT_TIMEOUT_MS = 15_000
 
 /** a message with nothing besides its type */
 type NoFields = Record<never, never>

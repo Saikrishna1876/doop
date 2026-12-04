@@ -193,7 +193,10 @@ describe.skipIf(!findBrowserPath())('rasterizing a frame in the browser', () => 
     expect(out.chained).toEqual([128, 128, 0, 255])
   })
 
-  it('waits for an image still loading when the export is asked for', async () => {
+  it.each([
+    { name: 'includes an image that finishes loading during export', removeSource: false, pixel: [0, 0, 255, 255] },
+    { name: 'finishes export when a pending image loses its source', removeSource: true, pixel: [255, 255, 255, 255] },
+  ])('$name', async ({ removeSource, pixel }) => {
     type Live = { showLive: () => Promise<void>; startLiveRender: () => Promise<void>; liveRender: Promise<Rendered> }
     /* the frame's own request for its srcset image is held; the export's
        later fetch of the same file, and everything else, goes through */
@@ -210,9 +213,15 @@ describe.skipIf(!findBrowserPath())('rasterizing a frame in the browser', () => 
     await requested
     /* the runtime has the export's question while the image is still out */
     await page.evaluate(() => (window as unknown as Live).startLiveRender())
-    await held!.continue()
+    if (removeSource) {
+      const iframe = (await page.waitForSelector('iframe'))!
+      const frame = (await iframe.contentFrame())!
+      await frame.$eval('.picked', (img) => img.removeAttribute('srcset'))
+    } else {
+      await held!.continue()
+    }
     const out = await page.evaluate(() => (window as unknown as Live).liveRender)
-    expect(out.picked).toEqual([0, 0, 255, 255])
+    expect(out.picked).toEqual(pixel)
     expect(out.blobbed).toEqual([0, 128, 128, 255])
   })
 

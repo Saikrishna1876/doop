@@ -1,5 +1,6 @@
 import { bleedSheet } from './bleed'
 import { restoreCropBgInClone } from './images'
+import { SNAPSHOT_TIMEOUT_MS } from './protocol'
 import { replayScript } from './replay'
 import { stillSheet, vCursorSheet, vOutlineSheet, vSheet } from './sheets'
 import { serializeText } from './text'
@@ -89,24 +90,75 @@ export function exportSnapshot(): Promise<string | null> {
    object URL as the bare `blob:` address, which the parent cannot fetch. An
    image that failed has settled too: the parent finds that out for itself.
    A lazy image may be waiting to be scrolled to, which no export waits on. */
-function imagesSettled(): Promise<unknown> {
-  const waits: Promise<void>[] = []
-  for (const img of document.querySelectorAll('img')) {
-    if (img.complete || img.loading === 'lazy') continue
-    waits.push(
-      new Promise((resolve) => {
-        const settled = (): void => {
-          img.removeEventListener('load', settled)
-          img.removeEventListener('error', settled)
-          resolve()
-        }
-        img.addEventListener('load', settled)
-        img.addEventListener('error', settled)
-      }),
+async function imagesSettled(): Promise<void> {
+  const deadline = AbortSignal.timeout(SNAPSHOT_TIMEOUT_MS)
+  let changed = false
+  let wake: (() => void) | undefined
+  const onChange = (): void => {
+    changed = true
+    wake?.()
+  }
+  const onImageEvent = (event: Event): void => {
+    if (event.target instanceof HTMLImageElement) onChange()
+  }
+  const observer = new MutationObserver((records) => {
+    if (records.some(changesImageRequests)) onChange()
+  })
+  observer.observe(document, {
+    subtree: true,
+    childList: true,
+    attributeFilter: ['src', 'srcset', 'sizes', 'media', 'type', 'loading'],
+  })
+  document.addEventListener('load', onImageEvent, true)
+  document.addEventListener('error', onImageEvent, true)
+  deadline.addEventListener('abort', onChange)
+  try {
+    for (;;) {
+      deadline.throwIfAborted()
+      changed = false
+      const images = Array.from(document.images).filter((img) => img.loading !== 'lazy')
+      if (!images.length) return
+      if (images.some((img) => !img.complete)) {
+        // Removing an image or its source can settle it without a load event.
+        await new Promise<void>((resolve) => {
+          wake = resolve
+        })
+        wake = undefined
+        continue
+      }
+      await afterQueuedImageEvents()
+      deadline.throwIfAborted()
+      if (!changed && images.every((img) => img.complete)) return
+    }
+  } finally {
+    observer.disconnect()
+    document.removeEventListener('load', onImageEvent, true)
+    document.removeEventListener('error', onImageEvent, true)
+    deadline.removeEventListener('abort', onChange)
+  }
+}
+
+function changesImageRequests(record: MutationRecord): boolean {
+  if (record.type === 'attributes') {
+    return (
+      record.target instanceof HTMLImageElement ||
+      (record.target instanceof HTMLSourceElement && record.target.parentElement instanceof HTMLPictureElement)
     )
   }
-  /* a design's own load handler may have added another image: look again */
-  return waits.length ? Promise.all(waits).then(imagesSettled) : Promise.resolve()
+  if (record.target instanceof HTMLPictureElement) return true
+  return [...record.addedNodes, ...record.removedNodes].some(
+    (node) => node instanceof Element && (node.matches('img, picture') || node.querySelector('img, picture') !== null),
+  )
+}
+
+function afterQueuedImageEvents(): Promise<void> {
+  // An image can be complete before its load event runs. A details toggle
+  // queues behind image events on the DOM manipulation task source.
+  const details = document.createElement('details')
+  return new Promise((resolve) => {
+    details.addEventListener('toggle', () => resolve(), { once: true })
+    details.open = true
+  })
 }
 
 function snapshotNow(): Promise<string | null> {
