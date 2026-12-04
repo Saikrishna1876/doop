@@ -64,4 +64,46 @@ describe.skipIf(!findBrowserPath())('local frame edits', () => {
     await frame.waitForFunction(() => (document.querySelector('#target') as HTMLElement).style.width === '100px')
     expect(await frame.evaluate(() => window.localEditRenders)).toBeGreaterThan(0)
   }, 15_000)
+
+  it('restores full-speed previews when a selected macOS frame reloads', async () => {
+    await page.evaluate(() => {
+      Object.assign(window, { __DOOP_DESKTOP__: '0.15.2', __DOOP_DESKTOP_PLATFORM__: 'macos' })
+      window.elementPanelHarness.seed({
+        id: 'f',
+        canvasId: 'c',
+        name: 'Preview',
+        x: 0,
+        y: 0,
+        width: 600,
+        height: 400,
+        createdAt: 0,
+        updatedAt: 0,
+        updatedBy: 'Tester',
+        html: '<p id="preview">Preview</p>',
+      })
+    })
+    const iframe = (await page.waitForSelector('iframe[data-doop-frame]'))!
+    const frame = (await iframe.contentFrame())!
+    await frame.waitForSelector('#preview')
+    await frame.evaluate(() => {
+      window.addEventListener('message', ({ data }) => {
+        if (data?.type === 'doop:active-preview') document.documentElement.dataset.activePreview = String(data.on)
+      })
+    })
+    await page.evaluate(() => window.elementPanelHarness.selectFrame())
+    await frame.waitForSelector('html[data-active-preview="true"]')
+
+    await iframe.evaluate((el) => {
+      el.srcdoc = el.srcdoc.replace(
+        '<head>',
+        `<head><meta name="reloaded-preview"><script>
+          window.addEventListener('message', ({ data }) => {
+            if (data?.type === 'doop:active-preview') document.documentElement.dataset.activePreview = String(data.on)
+          })
+        </script>`,
+      )
+    })
+    await frame.waitForSelector('meta[name="reloaded-preview"]')
+    await frame.waitForSelector('html[data-active-preview="true"]')
+  })
 })
