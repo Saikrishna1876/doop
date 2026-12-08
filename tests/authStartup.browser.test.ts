@@ -5,7 +5,7 @@ import type { HTTPRequest } from 'puppeteer-core'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { findBrowserPath } from '../server/screenshot'
 import { translateIn } from '../src/lib/i18n'
-import { browserRig, pagePerTest, screenshotPath } from './browser'
+import { browserRig, pagePerTest } from './browser'
 import { startServer, type Server } from './harness'
 
 const EMAIL = 'input[autocomplete="email"]'
@@ -73,7 +73,6 @@ describe.skipIf(!findBrowserPath())('sign-in startup', () => {
 
     await page.type(EMAIL, 'designer@example.test')
     expect(await page.$eval(EMAIL, (input) => (input as HTMLInputElement).value)).toBe('designer@example.test')
-    await page.screenshot({ path: screenshotPath('doop-621-auth-production.png') })
 
     await fontRequests[0]!.respond({ contentType: 'text/css', body: '/* loaded */' })
     await page.waitForSelector('link[href^="https://fonts.googleapis.com/css2"][media="all"]')
@@ -88,7 +87,6 @@ describe.skipIf(!findBrowserPath())('sign-in startup', () => {
 
     await page.type(EMAIL, 'designer@example.test')
     expect(await page.$eval(EMAIL, (input) => (input as HTMLInputElement).value)).toBe('designer@example.test')
-    await page.screenshot({ path: screenshotPath('doop-621-auth-pending.png') })
 
     await localeRequests[0]!.continue()
     await page.waitForFunction(() => document.querySelector('h1')?.textContent === 'Que bom ver você de novo.')

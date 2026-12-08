@@ -2266,10 +2266,13 @@ data-doop-webfonts>` for the roster families the frame names and does not load i
   key fails typecheck). Components call `useT()` and `t('namespace.key', vars)`; `{name}`
   placeholders are type-checked, `{ one, other }` values pick a plural by `{count}`, and a key kept
   in a table is a `PlainMessageKey` translated at render. The active language is this browser's pick
-  (`doop-locale` in `localStorage`, Settings -> General), else the server's
-  `DEFAULT_LOCALE` (`GET /api/locale-config`, asked once before React mounts), else `en`; the list
-  lives in `shared/locales.ts`. `tests/i18n.test.ts` checks every catalog against English. Screens
-  not yet converted still render English.
+  (`doop-locale` in `localStorage`, Settings -> General), followed by the server's `DEFAULT_LOCALE`
+  in the initial HTML. The server reads `dist/index.html` on each page request so a replaced build
+  takes effect without a restart. Static builds without a saved choice start in English and apply
+  the default when `GET /api/locale-config` returns in the background. The list lives in
+  `shared/locales.ts`. `tests/i18n.test.ts` checks the catalogs and locale precedence.
+  `tests/authStartup.browser.test.ts` covers sign-in during pending requests and preserves input
+  through a language change. Screens without translations still render English.
 - Home (`src/pages/Home.tsx`, `src/components/HomeHero.tsx`): a 12.5px rail (canvases, workspaces,
   explore, resources, agents, an Ask Doop pill bound to ⌘/), Import + New canvas in the top bar, and
   a hero over the brand's gradient wave: the hopping Disc-D, a greeting, a strip of suggestion chips
