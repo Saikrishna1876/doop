@@ -133,10 +133,56 @@ describe('what a run still has to check', () => {
     expect(resident.deliveredWork(state)).toBe(true)
   })
 
+  it('cuts a frame screenshot to one named element', async () => {
+    const state = runState()
+    const seen = await exec(state, 'screenshot_frame', { frame_id: notesId, selector: 'h1' })
+    expect(seen).toContain('cut to the element')
+    expect(screenshot.renderFrame).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ layer: 'h1' }),
+    )
+
+    const both = await resident.execTool(
+      call('screenshot_frame', { frame_id: notesId, element_id: 'card01', selector: 'h1' }),
+      canvasId,
+      actor(),
+      state,
+    )
+    expect(both.is_error).toBe(true)
+    expect(text(both)).toContain('at most one')
+
+    /* a crop never clears the check on the frame it was cut from */
+    await resident.execTool(editNotes(), canvasId, actor(), state)
+    expect(pending(state)).toEqual([expect.objectContaining({ frameIds: [notesId] })])
+    await exec(state, 'screenshot_frame', { frame_id: notesId, selector: 'h1' })
+    expect(pending(state)).toEqual([expect.objectContaining({ frameIds: [notesId] })])
+    await exec(state, 'screenshot_frame', { frame_id: notesId })
+    expect(pending(state)).toEqual([])
+  })
+
   it("counts the component's own preview as a look", async () => {
     const state = runState()
     await resident.execTool(squareCorners(), canvasId, actor(), state)
     await exec(state, 'screenshot_component', { component: 'Button' })
+    expect(pending(state)).toEqual([])
+  })
+
+  it('reads blank names as not given in export_layer', async () => {
+    const out = await exec(runState(), 'export_layer', {
+      frame_id: notesId,
+      element_id: '  ',
+      selector: 'h1',
+    })
+    expect(out).toContain('selector=h1')
+  })
+
+  it('does not count a crop as a look at a frame showing a changed component', async () => {
+    const state = runState()
+    await resident.execTool(squareCorners(), canvasId, actor(), state)
+    await exec(state, 'screenshot_frame', { frame_id: bookedId, selector: '.btn' })
+    expect(pending(state)).toEqual(buttonOwed)
+    await exec(state, 'screenshot_frame', { frame_id: bookedId })
     expect(pending(state)).toEqual([])
   })
 

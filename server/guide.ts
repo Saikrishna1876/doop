@@ -400,6 +400,9 @@ and fix real issues before moving on:
   that is not a <doop-use>? A hex, font or size that a token already names? Make the component
   or use the token.
 
+To judge one detail up close, pass element_id or selector to get_frame_screenshot: the
+image is cut to that element. The whole frame still needs its own screenshot.
+
 For Fit and overlaps, inspect_frame measures what the eye estimates: its \`problems\` list
 content past the frame's edge, text cut off by its box and text or controls on top of each
 other, with each element's selector and box. Pass selectors to read exact boxes and computed
@@ -829,6 +832,8 @@ at the frame's own size. Pass frame_ids to bind several frames of one canvas int
 PDF; pages follow the order given (frame_id first, then frame_ids as listed).
 For one element of a frame (a card, a logo, a chart) use export_layer: the frame renders whole and is
 cut to that element's box. Name it by element_id (its data-doop-id) or a CSS selector.
+To LOOK at one element up close while checking your work, pass element_id or selector to
+get_frame_screenshot instead: it returns the element's pixels inline, cut to its box.
 `,
   'imported-frames': `# Imported frames\n\n## From a GitHub repo — the repo is the source of truth
 

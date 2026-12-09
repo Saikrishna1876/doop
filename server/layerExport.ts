@@ -28,6 +28,36 @@ export function layerSelector(ref: LayerRef): string {
   return 'elementId' in ref ? elementIdSelector(ref.elementId) : ref.selector
 }
 
+export type ScreenshotLayer =
+  | { ok: true; selector?: undefined; label?: undefined }
+  | { ok: true; selector: string; label: string }
+  | { ok: false; error: string }
+
+/** The layer a screenshot names, if any: at most one of `elementId` (its
+ *  data-doop-id) or `selector`, checked the same way `export_layer` checks
+ *  it. Neither names the whole frame. An empty or blank value names
+ *  nothing, as `export_layer` reads it. */
+export function screenshotLayer(
+  frame: Frame,
+  elementId: string | undefined,
+  selector: string | undefined,
+): ScreenshotLayer {
+  const id = elementId?.trim() || undefined
+  const css = selector?.trim() || undefined
+  if (id !== undefined && css !== undefined) return { ok: false, error: 'pass at most one of element_id or selector' }
+  if (id !== undefined) {
+    const checked = layerExport(frame, { elementId: id })
+    if (!checked.ok) return checked
+    return { ok: true, selector: elementIdSelector(id), label: `element ${id} (data-doop-id)` }
+  }
+  if (css !== undefined) {
+    const checked = layerExport(frame, { selector: css })
+    if (!checked.ok) return checked
+    return { ok: true, selector: css, label: `element matching ${css}` }
+  }
+  return { ok: true }
+}
+
 /** The `/i/` query naming a layer, or undefined when the request names
  *  none; null when it names one badly. */
 export function layerRefFromQuery(query: Record<string, unknown>): LayerRef | null | undefined {

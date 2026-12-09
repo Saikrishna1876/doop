@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { basename, dirname, extname, join, relative, resolve } from 'node:path'
 import { readFrameHtml } from './api.ts'
@@ -27,32 +28,51 @@ const taken = new Set<string>()
 
 /** A frame's output file: named after its local file when it has one (pull keeps those
  *  apart), else after its name, with a piece of the id when another frame took that already. */
-function fileFor(dir: string, frame: FrameRef, ext: string): string {
+function fileFor(dir: string, frame: FrameRef, ext: string, suffix = ''): string {
   const stem = frame.file ? basename(frame.file).replace(/\.[^.]+$/, '') : slugOf(frame.name)
-  const plain = join(dir, `${stem}.${ext}`)
-  const path = taken.has(plain) ? join(dir, `${stem}-${frame.id.slice(0, 4).toLowerCase()}.${ext}`) : plain
+  const plain = join(dir, `${stem}${suffix}.${ext}`)
+  const path = taken.has(plain) ? join(dir, `${stem}${suffix}-${frame.id.slice(0, 4).toLowerCase()}.${ext}`) : plain
   taken.add(path)
   return path
 }
 
 /** Where a frame's file lands: `--out` as a file (it has an extension) or a directory, else `fallbackDir`. */
-function outputPath(context: Context, frame: FrameRef, ext: string, fallbackDir: string, single: boolean): string {
+function outputPath(
+  context: Context,
+  frame: FrameRef,
+  ext: string,
+  fallbackDir: string,
+  single: boolean,
+  suffix = '',
+): string {
   const out = context.flags.out
-  if (!out) return fileFor(fallbackDir, frame, ext)
+  if (!out) return fileFor(fallbackDir, frame, ext, suffix)
   const target = resolve(context.cwd, out)
   if (extname(out)) {
     if (!single) throw usage('--out names one file but there are several frames', 'pass a directory instead')
     return target
   }
-  return fileFor(target, frame, ext)
+  return fileFor(target, frame, ext, suffix)
 }
 
 export async function screenshot(context: Context): Promise<Outcome> {
-  const ref = need(context.args[0], 'a frame', 'usage: doop screenshot <frame or file> [-o file.png] [--scale 2]')
+  const ref = need(
+    context.args[0],
+    'a frame',
+    'usage: doop screenshot <frame or file> [-o file.png] [--scale 2] [--element <data-doop-id> | --selector <css>]',
+  )
+  const element = context.flags.element?.trim()
+  const selector = context.flags.selector?.[0]?.trim()
+  if (element !== undefined && selector !== undefined) throw usage('pass only one of --element or --selector')
+  if (element === '' || selector === '') throw usage('--element and --selector need a value')
+  if (context.flags.selector && context.flags.selector.length > 1)
+    throw usage('pass one --selector; the screenshot names a single element')
   const base = context.project
     ? componentBase(context.project, projectPath(context.project, context.cwd, ref))
     : undefined
   const component = trackedComponent(context.project, base)
+  if (component && (element !== undefined || selector !== undefined))
+    throw usage('--element/--selector name an element of a frame, not of a component file')
   /* a component's file shows its preview: the default instance on a sheet */
   const frame: FrameRef = component ? { id: component.id, name: component.meta.name } : await context.resolveFrame(ref)
   const scale = numberFlag(context.flags.scale, 'scale')
@@ -64,11 +84,26 @@ export async function screenshot(context: Context): Promise<Outcome> {
     : await callTool(context.connection, 'get_frame_screenshot', {
         frame_id: frame.id,
         ...(scale ? { scale } : {}),
+        ...(element ? { element_id: element } : {}),
+        ...(selector ? { selector } : {}),
       })
   context.heard(result)
   const [image] = result.files
   if (!image) throw new CliError('the server sent no image')
-  const path = outputPath(context, frame, 'png', context.project ? shotsDir(context.project) : context.cwd, true)
+  /* a crop lands beside the whole-frame shot, not on top of it; the hash keeps
+     selectors that slugify alike (.note, #note) in separate files */
+  const named = element ?? selector
+  /* slug truncated to a filename budget (a 500-char selector must still save); hash keeps it unique */
+  const slug = named ? slugOf(named).slice(0, 40).replace(/-+$/, '') || 'element' : ''
+  const suffix = named ? `@${slug}-${createHash('sha256').update(named).digest('hex').slice(0, 6)}` : ''
+  const path = outputPath(
+    context,
+    frame,
+    'png',
+    context.project ? shotsDir(context.project) : context.cwd,
+    true,
+    suffix,
+  )
   save(path, image.data)
   return { text: `${shown(context, path)}\n${result.text}`, data: { file: path, caption: result.text } }
 }

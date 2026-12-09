@@ -120,6 +120,18 @@ describe('export_layer', () => {
     )
   })
 
+  it('reads blank names as not given', async () => {
+    const blankId = await exportLayer(OWNER_ID, {
+      frame_id: FRAME.id,
+      element_id: '  ',
+      selector: '.note',
+      scale: 1,
+    })
+    expect(blankId.isError).toBeFalsy()
+    const bothBlank = await exportLayer(OWNER_ID, { frame_id: FRAME.id, element_id: '', selector: '  ' })
+    expect(bothBlank.isError).toBe(true)
+  })
+
   it('returns the layer URLs', async () => {
     const result = await exportLayer(OWNER_ID, { frame_id: FRAME.id, selector: '.note', scale: 1 })
     expect(result.isError).toBeFalsy()
@@ -153,6 +165,21 @@ describe.skipIf(!findBrowserPath())('the layer crop', () => {
       </body></html>`,
     }
     expect(pngSize(await renderFrame(tall, 2, { layer: '.low' }))).toEqual({ width: 120, height: 80 })
+  }, 60_000)
+
+  it('bounds a tall crop at maxHeight, from the element top', async () => {
+    const tall: Frame = {
+      ...FRAME,
+      width: 400,
+      height: 3000,
+      html: `<!doctype html><html><body style="margin:0">
+        <div class="tower" style="position:absolute;left:10px;top:100px;width:50px;height:2500px;background:#e11"></div>
+      </body></html>`,
+    }
+    expect(pngSize(await renderFrame(tall, 1, { layer: '.tower', maxHeight: 200 }))).toEqual({
+      width: 50,
+      height: 200,
+    })
   }, 60_000)
 
   it('rejects a selector that matches nothing, an invalid one and an empty box', async () => {

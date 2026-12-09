@@ -5,7 +5,7 @@ import { isAgentsTask } from '../shared/agentIdentity.ts'
 import type Anthropic from '@anthropic-ai/sdk'
 import { store } from './store.ts'
 import { wholeDocument } from './frameCompose.ts'
-import { layerExport } from './layerExport.ts'
+import { LayerNotFoundError, layerExport, screenshotLayer } from './layerExport.ts'
 import { fontsForCanvas } from './fonts.ts'
 import { skillsForCanvas } from './skills.ts'
 import { skillsBlock } from '../shared/skills.ts'
@@ -50,7 +50,7 @@ import {
   PROTOTYPES,
   SYSTEM_FIRST,
 } from './guide.ts'
-import { TOOL_SHAPES, type SharedToolName, type ToolShape } from './agentToolShapes.ts'
+import { LAYER_PARAMS, TOOL_SHAPES, type SharedToolName, type ToolShape } from './agentToolShapes.ts'
 import { z } from 'zod'
 import { plainWording } from './zodWording.ts'
 import {
@@ -1497,6 +1497,9 @@ const SHARED_PARAMETERS = {
 /* screenshot_component is the Doop Agent's preview of get_component_preview, which has no shared shape */
 const SCREENSHOT_COMPONENT_PARAMETERS = residentParameters({ component: z.string(), props: previewProps })
 
+/* screenshot_frame is get_frame_screenshot with the same layer naming (no scale: a run's shot sizes itself) */
+const SCREENSHOT_FRAME_PARAMETERS = residentParameters({ frame_id: z.string(), ...LAYER_PARAMS })
+
 const TOOLS: Anthropic.Tool[] = [
   {
     name: 'set_status',
@@ -1757,12 +1760,8 @@ const TOOLS: Anthropic.Tool[] = [
   {
     name: 'screenshot_frame',
     description:
-      'Render a frame and SEE it as an image. Call this after every visual change to verify the feedback is actually addressed. It also shows a frame on another canvas the person you work for can view (get_canvas with its canvas_id lists them).',
-    input_schema: {
-      type: 'object',
-      properties: { frame_id: { type: 'string' } },
-      required: ['frame_id'],
-    },
+      'Render a frame and SEE it as an image. Call this after every visual change to verify the feedback is actually addressed. To check one detail up close, name that element with element_id (its data-doop-id) or selector (any CSS selector, first match): the image is cut to that element’s box. Omit both for the whole frame. It also shows a frame on another canvas the person you work for can view (get_canvas with its canvas_id lists them).',
+    input_schema: jsonSchemaOf(SCREENSHOT_FRAME_PARAMETERS),
   },
   {
     name: 'export_layer',
@@ -1793,6 +1792,7 @@ const TOOL_PARAMETERS = new Map<string, z.ZodObject>(
     ...Object.entries(SHARED_PARAMETERS),
     ...COMPONENT_TOOLS.map((tool) => [tool.name, residentParameters(tool.shape)] as const),
     ['screenshot_component', SCREENSHOT_COMPONENT_PARAMETERS] as const,
+    ['screenshot_frame', SCREENSHOT_FRAME_PARAMETERS] as const,
   ].map(([name, parameters]) => [name, parameters.loose()]),
 )
 
@@ -1957,11 +1957,12 @@ function imageBlocks(image: Buffer, big: boolean, note: string): ImageBlocks {
   ]
 }
 
-async function frameImageBlocks(f: Frame): Promise<ImageBlocks> {
+async function frameImageBlocks(f: Frame, layer?: string, label?: string): Promise<ImageBlocks> {
   const shot = shotOf(f)
-  const image = await renderFrame(f, shot.scale, shot.opts)
-  const note =
-    f.height > MAX_SHOT_HEIGHT
+  const image = await renderFrame(f, shot.scale, layer ? { ...shot.opts, layer } : shot.opts)
+  const note = layer
+    ? `Screenshot of ${label} in “${f.name}”, cut to the element. A crop does not clear the check on this frame: screenshot the whole frame too.`
+    : f.height > MAX_SHOT_HEIGHT
       ? `Note: this frame is ${Math.round(f.height)}px tall — the screenshot shows only the top ${MAX_SHOT_HEIGHT}px.`
       : ''
   return imageBlocks(image, shot.big, note)
@@ -2719,8 +2720,8 @@ async function runResidentTool(
         }
         const f = typeof raw.frame_id === 'string' ? store.getFrame(raw.frame_id) : undefined
         if (!f || f.canvasId !== canvasId) return fail('frame not found on this canvas')
-        const elementId = typeof raw.element_id === 'string' ? raw.element_id : undefined
-        const selector = typeof raw.selector === 'string' ? raw.selector : undefined
+        const elementId = typeof raw.element_id === 'string' ? raw.element_id.trim() || undefined : undefined
+        const selector = typeof raw.selector === 'string' ? raw.selector.trim() || undefined : undefined
         if (!elementId === !selector) return fail('pass exactly one of element_id or selector')
         const result = layerExport(f, elementId ? { elementId } : { selector: selector! }, {
           format: raw.format === 'jpg' ? 'jpg' : 'png',
@@ -2734,13 +2735,28 @@ async function runResidentTool(
       case 'screenshot_frame': {
         const f = readableFrame(input.frame_id)
         if (!f) return fail(FRAME_NOT_READABLE)
+        const raw = block.input as { element_id?: unknown; selector?: unknown }
+        const layer = screenshotLayer(
+          f,
+          typeof raw.element_id === 'string' ? raw.element_id : undefined,
+          typeof raw.selector === 'string' ? raw.selector : undefined,
+        )
+        if (!layer.ok) return fail(layer.error)
         /* a text-only model cannot see the render — skip the (paid, slow)
            screenshot entirely and point it at the textual surfaces, while
            keeping the verified-frames bookkeeping coherent */
-        const blocks = runState.vision
-          ? await frameImageBlocks(f)
-          : `Screenshot skipped: the selected model cannot view images. Frame "${f.name}" is ${f.width}×${f.height}px. Verify your work with get_frame_html and inspect_frame instead.`
-        noteFrameScreenshot(runState, f.id, (componentId) => frameShows(canvasId, f.id, componentId))
+        let blocks: Anthropic.ToolResultBlockParam['content']
+        try {
+          blocks = runState.vision
+            ? await frameImageBlocks(f, layer.selector, layer.label)
+            : `Screenshot skipped: the selected model cannot view images. Frame "${f.name}" is ${f.width}×${f.height}px.${layer.selector ? ` You asked for ${layer.label}; a crop would not clear the check on this frame anyway.` : ''} Verify your work with get_frame_html and inspect_frame instead.`
+        } catch (e) {
+          if (e instanceof LayerNotFoundError) return fail(e.message)
+          throw e
+        }
+        /* a crop shows one element, not the frame: it never clears the check */
+        if (!layer.selector)
+          noteFrameScreenshot(runState, f.id, (componentId) => frameShows(canvasId, f.id, componentId))
         return ok(blocks)
       }
       case 'screenshot_component': {

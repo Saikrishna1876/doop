@@ -781,6 +781,26 @@ describe('the doop CLI', () => {
 
       const preview = await doop(['screenshot', 'designs/components/badge.html'])
       expect(preview.stdout).toContain(join('.doop', 'shots', 'badge.png'))
+
+      /* a crop lands beside the whole-frame shot, not on top of it */
+      const crop = await doop(['screenshot', 'designs/hero.html', '--selector', 'h1'])
+      expect(crop.code).toBe(0)
+      const cropFile = `hero@h1-${createHash('sha256').update('h1').digest('hex').slice(0, 6)}.png`
+      expect(crop.stdout).toContain(join('.doop', 'shots', cropFile))
+      expect(
+        readFileSync(join(work, '.doop/shots', cropFile))
+          .subarray(1, 4)
+          .toString(),
+      ).toBe('PNG')
+      expect(existsSync(join(work, '.doop/shots/hero.png'))).toBe(true)
+
+      const conflict = await doop(['screenshot', 'designs/hero.html', '--element', 'abc123', '--selector', 'h1'])
+      expect(conflict.code).not.toBe(0)
+      expect(conflict.stderr).toContain('pass only one of --element or --selector')
+
+      const onComponent = await doop(['screenshot', 'designs/components/badge.html', '--element', 'abc123'])
+      expect(onComponent.code).not.toBe(0)
+      expect(onComponent.stderr).toContain('not of a component file')
     },
     120_000,
   )

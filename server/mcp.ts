@@ -16,7 +16,7 @@ import type { Request, Response } from 'express'
 import { z } from 'zod'
 import { store } from './store.ts'
 import { composedHtml, stampRender } from './frameCompose.ts'
-import { TOOL_SHAPES, type SharedToolName } from './agentToolShapes.ts'
+import { LAYER_PARAMS, TOOL_SHAPES, type SharedToolName } from './agentToolShapes.ts'
 import { sharedToolHandler } from './sharedToolHandlers.ts'
 import { isImportWriteFailure, runCanvasWrite } from './canvasWrites.ts'
 import { FIT_NEEDS_HTML, type FittedFrame, fitNotes, fitWrittenFrame, updateFrameMetaWithFit } from './frameFit.ts'
@@ -47,7 +47,7 @@ import {
   takePdfExportSlot,
 } from './pdfExport.ts'
 import { primeImage } from './previews.ts'
-import { layerExport } from './layerExport.ts'
+import { LayerNotFoundError, layerExport, screenshotLayer } from './layerExport.ts'
 import { renderStamp } from './styleVersion.ts'
 import {
   DEFAULT_EXPORT_SCALE,
@@ -1563,8 +1563,10 @@ export function buildMcpServer(owner?: string, ownerId?: string, clientName?: st
     async ({ frame_id, element_id, selector, format, quality, scale }) => {
       const f = await frameFor(frame_id, 'view')
       if (!f) return noFrame(frame_id)
-      if (!element_id === !selector) return err('pass exactly one of element_id or selector')
-      const result = layerExport(f, element_id ? { elementId: element_id } : { selector: selector! }, {
+      const id = element_id?.trim() || undefined
+      const css = selector?.trim() || undefined
+      if (!id === !css) return err('pass exactly one of element_id or selector')
+      const result = layerExport(f, id ? { elementId: id } : { selector: css! }, {
         format,
         quality,
         scale,
@@ -2201,7 +2203,7 @@ export function buildMcpServer(owner?: string, ownerId?: string, clientName?: st
       title: 'Screenshot a frame',
       _meta: previewMeta('Rendering the frame…', 'Frame rendered'),
       description:
-        'Render a frame and return a PNG screenshot of it — this is how you SEE your design. Always review your work with this after creating or updating a frame, then fix what looks wrong (spacing, overflow, contrast, alignment) and check again. Iterate until it actually looks good, not just until the HTML seems right.',
+        'Render a frame and return a PNG screenshot of it — this is how you SEE your design. Always review your work with this after creating or updating a frame, then fix what looks wrong (spacing, overflow, contrast, alignment) and check again. Iterate until it actually looks good, not just until the HTML seems right. To check one detail up close, name that element with element_id (its data-doop-id) or selector (any CSS selector, first match): the screenshot is cut to that element’s box, with the rest of the frame behind it. Omit both for the whole frame. (export_layer hands out publishable URLs for one layer; it does not put pixels in front of you.)',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         frame_id: z.string(),
@@ -2209,10 +2211,11 @@ export function buildMcpServer(owner?: string, ownerId?: string, clientName?: st
           .literal([1, 2])
           .optional()
           .describe('Device scale factor: 1 (default) or 2 for a retina-resolution image'),
+        ...LAYER_PARAMS,
         agent_name: agentName.optional(),
       },
     },
-    async ({ frame_id, scale, agent_name }) => {
+    async ({ frame_id, scale, element_id, selector, agent_name }) => {
       const live = await frameFor(frame_id, 'view')
       if (!live) return noFrame(frame_id)
       arrive(live.canvasId, agent_name)
@@ -2220,29 +2223,35 @@ export function buildMcpServer(owner?: string, ownerId?: string, clientName?: st
          this older image with its newer updatedAt, or the cache would serve
          it as current for the next five minutes */
       const f = { ...live }
-      const stamp = stampRender(renderStamp(f), f)
+      const layer = screenshotLayer(f, element_id, selector)
+      if (!layer.ok) return err(layer.error)
+      /* stamped before the render: a token or component change landing while
+         Chromium renders must not be filed under these older pixels */
+      const stamp = layer.selector ? undefined : stampRender(renderStamp(f), f)
       try {
-        const png = await renderFrame(f, scale ?? 1)
-        /* the ChatGPT card loads this exact image next — serve it from cache */
-        primeImage(f, scale ?? 1, png, stamp)
-        return withPreview(
-          await withFeedbackNotice(
-            {
-              content: [
-                { type: 'image' as const, data: png.toString('base64'), mimeType: 'image/png' },
-                {
-                  type: 'text' as const,
-                  text: `Screenshot of “${f.name}” (${f.width}×${f.height}@${scale ?? 1}x, html ${f.html.length} bytes)${croppedNote(f, scale ?? 1)}`,
-                },
-              ],
-            },
-            f.canvasId,
-            agent_name ? actorFrom(agent_name) : undefined,
-          ),
+        const png = await renderFrame(f, scale ?? 1, layer.selector ? { layer: layer.selector } : {})
+        /* the ChatGPT card loads this exact image next — serve it from cache.
+           A layer crop must never prime the whole frame's cache entry, and
+           gets no card either: the card shows the whole frame. */
+        if (stamp) primeImage(f, scale ?? 1, png, stamp)
+        const seen = await withFeedbackNotice(
+          {
+            content: [
+              { type: 'image' as const, data: png.toString('base64'), mimeType: 'image/png' },
+              {
+                type: 'text' as const,
+                text: layer.selector
+                  ? `Screenshot of ${layer.label} in “${f.name}” (${f.width}×${f.height} frame @${scale ?? 1}x, cut to the element)`
+                  : `Screenshot of “${f.name}” (${f.width}×${f.height}@${scale ?? 1}x, html ${f.html.length} bytes)${croppedNote(f, scale ?? 1)}`,
+              },
+            ],
+          },
           f.canvasId,
-          [f],
+          agent_name ? actorFrom(agent_name) : undefined,
         )
+        return layer.selector ? seen : withPreview(seen, f.canvasId, [f])
       } catch (e) {
+        if (e instanceof LayerNotFoundError) return err(e.message)
         return err(`screenshot failed: ${e instanceof Error ? e.message : String(e)}`)
       }
     },
