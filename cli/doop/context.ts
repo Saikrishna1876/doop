@@ -26,6 +26,7 @@ export const OPTIONS = {
   scale: { type: 'string' },
   quality: { type: 'string' },
   selector: { type: 'string', multiple: true },
+  element: { type: 'string' },
   'fail-on-problems': { type: 'boolean' },
   feedback: { type: 'boolean' },
   comments: { type: 'boolean' },
@@ -64,6 +65,7 @@ export interface Flags {
   scale?: string
   quality?: string
   selector?: string[]
+  element?: string
   'fail-on-problems'?: boolean
   feedback?: boolean
   comments?: boolean

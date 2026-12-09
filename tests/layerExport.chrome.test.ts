@@ -115,13 +115,14 @@ describe('export_layer', () => {
 
   it('wants exactly one of element_id and selector', async () => {
     expect((await exportLayer(OWNER_ID, { frame_id: FRAME.id })).isError).toBe(true)
+    expect((await exportLayer(OWNER_ID, { frame_id: FRAME.id, selector: '  ' })).isError).toBe(true)
     expect((await exportLayer(OWNER_ID, { frame_id: FRAME.id, element_id: 'card01', selector: '.note' })).isError).toBe(
       true,
     )
   })
 
   it('returns the layer URLs', async () => {
-    const result = await exportLayer(OWNER_ID, { frame_id: FRAME.id, selector: '.note', scale: 1 })
+    const result = await exportLayer(OWNER_ID, { frame_id: FRAME.id, element_id: '  ', selector: '.note', scale: 1 })
     expect(result.isError).toBeFalsy()
     const out = JSON.parse(result.content[0]!.text!) as { image_url: string; scale: number }
     expect(out.image_url).toMatch(/\/i\/layerframe\.png\?scale=1&selector=\.note$/)
@@ -153,6 +154,11 @@ describe.skipIf(!findBrowserPath())('the layer crop', () => {
       </body></html>`,
     }
     expect(pngSize(await renderFrame(tall, 2, { layer: '.low' }))).toEqual({ width: 120, height: 80 })
+  }, 60_000)
+
+  it('caps the height from the top of the element', async () => {
+    const crop = await renderFrame(FRAME, 1, { layer: '.note', maxHeight: 10 })
+    expect(pngSize(crop)).toEqual({ width: 50, height: 10 })
   }, 60_000)
 
   it('rejects a selector that matches nothing, an invalid one and an empty box', async () => {

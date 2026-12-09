@@ -5,7 +5,7 @@ import { isAgentsTask } from '../shared/agentIdentity.ts'
 import type Anthropic from '@anthropic-ai/sdk'
 import { store } from './store.ts'
 import { wholeDocument } from './frameCompose.ts'
-import { layerExport } from './layerExport.ts'
+import { layerExport, screenshotLayer } from './layerExport.ts'
 import { fontsForCanvas } from './fonts.ts'
 import { skillsForCanvas } from './skills.ts'
 import { skillsBlock } from '../shared/skills.ts'
@@ -50,7 +50,7 @@ import {
   PROTOTYPES,
   SYSTEM_FIRST,
 } from './guide.ts'
-import { TOOL_SHAPES, type SharedToolName, type ToolShape } from './agentToolShapes.ts'
+import { LAYER_PARAMS, TOOL_SHAPES, type SharedToolName, type ToolShape } from './agentToolShapes.ts'
 import { z } from 'zod'
 import { plainWording } from './zodWording.ts'
 import {
@@ -1497,6 +1497,8 @@ const SHARED_PARAMETERS = {
 /* screenshot_component is the Doop Agent's preview of get_component_preview, which has no shared shape */
 const SCREENSHOT_COMPONENT_PARAMETERS = residentParameters({ component: z.string(), props: previewProps })
 
+const SCREENSHOT_FRAME_PARAMETERS = residentParameters(LAYER_PARAMS)
+
 const TOOLS: Anthropic.Tool[] = [
   {
     name: 'set_status',
@@ -1757,12 +1759,8 @@ const TOOLS: Anthropic.Tool[] = [
   {
     name: 'screenshot_frame',
     description:
-      'Render a frame and SEE it as an image. Call this after every visual change to verify the feedback is actually addressed. It also shows a frame on another canvas the person you work for can view (get_canvas with its canvas_id lists them).',
-    input_schema: {
-      type: 'object',
-      properties: { frame_id: { type: 'string' } },
-      required: ['frame_id'],
-    },
+      'Review the whole frame after each visual change. Pass element_id or selector to zoom in on one element. You can also view frames on other canvases you can read.',
+    input_schema: jsonSchemaOf(SCREENSHOT_FRAME_PARAMETERS),
   },
   {
     name: 'export_layer',
@@ -1793,6 +1791,7 @@ const TOOL_PARAMETERS = new Map<string, z.ZodObject>(
     ...Object.entries(SHARED_PARAMETERS),
     ...COMPONENT_TOOLS.map((tool) => [tool.name, residentParameters(tool.shape)] as const),
     ['screenshot_component', SCREENSHOT_COMPONENT_PARAMETERS] as const,
+    ['screenshot_frame', SCREENSHOT_FRAME_PARAMETERS] as const,
   ].map(([name, parameters]) => [name, parameters.loose()]),
 )
 
@@ -1957,11 +1956,12 @@ function imageBlocks(image: Buffer, big: boolean, note: string): ImageBlocks {
   ]
 }
 
-async function frameImageBlocks(f: Frame): Promise<ImageBlocks> {
+async function frameImageBlocks(f: Frame, layer?: string): Promise<ImageBlocks> {
   const shot = shotOf(f)
-  const image = await renderFrame(f, shot.scale, shot.opts)
-  const note =
-    f.height > MAX_SHOT_HEIGHT
+  const image = await renderFrame(f, shot.scale, { ...shot.opts, layer })
+  const note = layer
+    ? `Cropped to ${layer}. Take a whole-frame screenshot to clear the check.`
+    : f.height > MAX_SHOT_HEIGHT
       ? `Note: this frame is ${Math.round(f.height)}px tall — the screenshot shows only the top ${MAX_SHOT_HEIGHT}px.`
       : ''
   return imageBlocks(image, shot.big, note)
@@ -2734,13 +2734,14 @@ async function runResidentTool(
       case 'screenshot_frame': {
         const f = readableFrame(input.frame_id)
         if (!f) return fail(FRAME_NOT_READABLE)
+        const layer = screenshotLayer(f, input.element_id, input.selector)
         /* a text-only model cannot see the render — skip the (paid, slow)
            screenshot entirely and point it at the textual surfaces, while
            keeping the verified-frames bookkeeping coherent */
         const blocks = runState.vision
-          ? await frameImageBlocks(f)
+          ? await frameImageBlocks(f, layer)
           : `Screenshot skipped: the selected model cannot view images. Frame "${f.name}" is ${f.width}×${f.height}px. Verify your work with get_frame_html and inspect_frame instead.`
-        noteFrameScreenshot(runState, f.id, (componentId) => frameShows(canvasId, f.id, componentId))
+        if (!layer) noteFrameScreenshot(runState, f.id, (componentId) => frameShows(canvasId, f.id, componentId))
         return ok(blocks)
       }
       case 'screenshot_component': {

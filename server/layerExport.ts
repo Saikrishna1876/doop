@@ -53,11 +53,17 @@ export type LayerExport =
   | { ok: true; image_url: string; download_url: string; scale: number; note: string }
   | { ok: false; error: string }
 
-/** The URLs `export_layer` hands back, after checking the layer can be
- *  named: a stamped id must be in the frame's saved HTML; a selector is
- *  only checked when the image renders, since it may match an element a
- *  script made. */
-export function layerExport(frame: Frame, ref: LayerRef, req: LayerExportRequest = {}): LayerExport {
+export function screenshotLayer(frame: Frame, elementId?: string, selector?: string): string | undefined {
+  if (!elementId && !selector) return undefined
+  if (elementId && selector) throw new LayerNotFoundError('pass at most one of element_id or selector')
+  const ref = elementId ? { elementId } : { selector: selector! }
+  const failure = checkLayer(frame, ref)
+  if (failure) throw new LayerNotFoundError(failure.error)
+  return layerSelector(ref)
+}
+
+/** IDs must exist in saved HTML. A selector can match an element created at render time. */
+function checkLayer(frame: Frame, ref: LayerRef): { ok: false; error: string } | undefined {
   if ('elementId' in ref) {
     if (!isElementId(ref.elementId))
       return { ok: false, error: `element_id must be a data-doop-id value ([a-z0-9]{6}), got "${ref.elementId}"` }
@@ -69,6 +75,11 @@ export function layerExport(frame: Frame, ref: LayerRef, req: LayerExportRequest
   } else if (!ref.selector.trim() || ref.selector.length > MAX_LAYER_SELECTOR_CHARS) {
     return { ok: false, error: `selector must be a CSS selector of 1-${MAX_LAYER_SELECTOR_CHARS} characters` }
   }
+}
+
+export function layerExport(frame: Frame, ref: LayerRef, req: LayerExportRequest = {}): LayerExport {
+  const error = checkLayer(frame, ref)
+  if (error) return error
   const ext = req.format === 'jpg' ? 'jpg' : 'png'
   const quality = ext === 'jpg' ? `&quality=${req.quality ?? 90}` : ''
   /* fitted to the whole frame, which is what renders before the cut */

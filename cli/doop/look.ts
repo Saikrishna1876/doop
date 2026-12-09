@@ -5,7 +5,7 @@ import { callJson, callTool } from './client.ts'
 import { need, numberFlag, type Context, type FrameRef, type Outcome } from './context.ts'
 import { CliError, usage } from './errors.ts'
 import { trackedComponent } from './components.ts'
-import { componentBase, expandedDir, projectPath, shotsDir, slugOf } from './project.ts'
+import { componentBase, expandedDir, hashOf, projectPath, shotsDir, slugOf } from './project.ts'
 
 /**
  * Seeing a frame without reading it into the conversation: the bytes go to a file and the
@@ -27,32 +27,39 @@ const taken = new Set<string>()
 
 /** A frame's output file: named after its local file when it has one (pull keeps those
  *  apart), else after its name, with a piece of the id when another frame took that already. */
-function fileFor(dir: string, frame: FrameRef, ext: string): string {
+function fileFor(dir: string, frame: FrameRef, ext: string, suffix = ''): string {
   const stem = frame.file ? basename(frame.file).replace(/\.[^.]+$/, '') : slugOf(frame.name)
-  const plain = join(dir, `${stem}.${ext}`)
-  const path = taken.has(plain) ? join(dir, `${stem}-${frame.id.slice(0, 4).toLowerCase()}.${ext}`) : plain
+  const plain = join(dir, `${stem}${suffix}.${ext}`)
+  const path = taken.has(plain) ? join(dir, `${stem}${suffix}-${frame.id.slice(0, 4).toLowerCase()}.${ext}`) : plain
   taken.add(path)
   return path
 }
 
-/** Where a frame's file lands: `--out` as a file (it has an extension) or a directory, else `fallbackDir`. */
-function outputPath(context: Context, frame: FrameRef, ext: string, fallbackDir: string, single: boolean): string {
+/** Where a frame's file lands: `--out` as a file (it has an extension) or a directory, else `dir`. */
+function outputPath(context: Context, frame: FrameRef, ext: string, dir: string, single: boolean, suffix = '') {
   const out = context.flags.out
-  if (!out) return fileFor(fallbackDir, frame, ext)
+  if (!out) return fileFor(dir, frame, ext, suffix)
   const target = resolve(context.cwd, out)
   if (extname(out)) {
     if (!single) throw usage('--out names one file but there are several frames', 'pass a directory instead')
     return target
   }
-  return fileFor(target, frame, ext)
+  return fileFor(target, frame, ext, suffix)
 }
 
 export async function screenshot(context: Context): Promise<Outcome> {
   const ref = need(context.args[0], 'a frame', 'usage: doop screenshot <frame or file> [-o file.png] [--scale 2]')
+  const element = context.flags.element?.trim()
+  const selector = context.flags.selector?.[0]?.trim()
+  if (element === '' || selector === '') throw usage('--element and --selector need a value')
+  if (element && selector) throw usage('pass only one of --element or --selector')
+  if ((context.flags.selector?.length ?? 0) > 1) throw usage('pass one --selector')
+  const crop = element ?? selector
   const base = context.project
     ? componentBase(context.project, projectPath(context.project, context.cwd, ref))
     : undefined
   const component = trackedComponent(context.project, base)
+  if (component && crop) throw usage('only frames support --element and --selector')
   /* a component's file shows its preview: the default instance on a sheet */
   const frame: FrameRef = component ? { id: component.id, name: component.meta.name } : await context.resolveFrame(ref)
   const scale = numberFlag(context.flags.scale, 'scale')
@@ -64,11 +71,17 @@ export async function screenshot(context: Context): Promise<Outcome> {
     : await callTool(context.connection, 'get_frame_screenshot', {
         frame_id: frame.id,
         ...(scale ? { scale } : {}),
+        element_id: element,
+        selector,
       })
   context.heard(result)
   const [image] = result.files
   if (!image) throw new CliError('the server sent no image')
-  const path = outputPath(context, frame, 'png', context.project ? shotsDir(context.project) : context.cwd, true)
+  /* An ID and a CSS selector can have the same spelling but name different elements. */
+  const key = element ? `element=${element}` : `selector=${selector}`
+  const suffix = crop ? `@${slugOf(crop).slice(0, 40).replace(/-$/, '')}-${hashOf(key).slice(0, 6)}` : ''
+  const dir = context.project ? shotsDir(context.project) : context.cwd
+  const path = outputPath(context, frame, 'png', dir, true, suffix)
   save(path, image.data)
   return { text: `${shown(context, path)}\n${result.text}`, data: { file: path, caption: result.text } }
 }

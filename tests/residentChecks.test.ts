@@ -127,10 +127,30 @@ describe('what a run still has to check', () => {
     const updated = await exec(state, 'update_component', squareCorners().input as Record<string, unknown>)
     expect(updated).toContain(STILL_TO_CHECK)
     expect(updated).toContain('component Button')
+    await exec(state, 'screenshot_frame', { frame_id: bookedId, selector: '.btn' })
+    expect(pending(state)).toEqual(buttonOwed)
     /* the main and the other screen only follow the component: they were not edited */
     expect(await exec(state, 'screenshot_frame', { frame_id: bookedId })).toContain(ALL_CHECKED)
     expect(pending(state)).toEqual([])
     expect(resident.deliveredWork(state)).toBe(true)
+  })
+
+  it('keeps a frame check pending after a crop', async () => {
+    const state = runState()
+    await resident.execTool(editNotes(), canvasId, actor(), state)
+    const crop = { frame_id: notesId, selector: 'h1' }
+    expect(await exec(state, 'screenshot_frame', crop)).toContain('Cropped to h1')
+    expect(vi.mocked(screenshot.renderFrame).mock.lastCall?.[2]?.layer).toBe('h1')
+    expect(pending(state)).toEqual([expect.objectContaining({ frameIds: [notesId] })])
+    await exec(state, 'screenshot_frame', { frame_id: notesId })
+    expect(pending(state)).toEqual([])
+  })
+
+  it('checks element names on both tools', async () => {
+    const crop = { frame_id: notesId, selector: 'h1' }
+    const both = call('screenshot_frame', { ...crop, element_id: 'card01' })
+    expect(text(await resident.execTool(both, canvasId, actor(), runState()))).toContain('at most one')
+    expect(await exec(runState(), 'export_layer', { ...crop, element_id: '  ' })).toContain('selector=h1')
   })
 
   it("counts the component's own preview as a look", async () => {

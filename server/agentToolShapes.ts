@@ -32,6 +32,12 @@ const messageToTheTeam = (description: string) => z.string().min(1).max(MAX_AGEN
 
 const toolInvolved = z.string().max(80).optional().describe('The Doop tool involved, if any (e.g. "edit_frame_html").')
 
+export const LAYER_PARAMS = {
+  frame_id: z.string(),
+  element_id: z.string().trim().optional().describe("The element's data-doop-id, stable across edits"),
+  selector: z.string().max(MAX_LAYER_SELECTOR_CHARS).trim().optional().describe('CSS selector, first match'),
+}
+
 export const TOOL_SHAPES = {
   search_inspiration: {
     query: z
@@ -210,13 +216,7 @@ export const TOOL_SHAPES = {
     fit_to_content: z.enum(FIT_AXES).optional().describe(FIT_ON.set),
   },
   export_layer: {
-    frame_id: z.string(),
-    element_id: z.string().optional().describe("the element's data-doop-id; preferred, it survives edits"),
-    selector: z
-      .string()
-      .max(MAX_LAYER_SELECTOR_CHARS)
-      .optional()
-      .describe('a CSS selector for an element without a data-doop-id, e.g. "#pricing .card:nth-of-type(2)"'),
+    ...LAYER_PARAMS,
     format: z.enum(['png', 'jpg']).optional().describe('default png'),
     quality: z.number().min(1).max(100).optional().describe('jpg only, default 90'),
     scale: exportScale(`pixel density, default ${DEFAULT_EXPORT_SCALE}`),

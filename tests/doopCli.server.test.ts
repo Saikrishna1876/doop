@@ -781,6 +781,25 @@ describe('the doop CLI', () => {
 
       const preview = await doop(['screenshot', 'designs/components/badge.html'])
       expect(preview.stdout).toContain(join('.doop', 'shots', 'badge.png'))
+
+      const hero = ['screenshot', 'designs/hero.html']
+      const selector = 'h1' + ':not(.x)'.repeat(62)
+      const crop = await json<{ file: string }>([...hero, '--selector', selector])
+      expect(crop.file).toMatch(/hero@.{1,40}-[a-f0-9]{6}\.png$/)
+      expect(readFileSync(crop.file).subarray(1, 4).toString()).toBe('PNG')
+      expect(existsSync(join(work, '.doop/shots/hero.png'))).toBe(true)
+
+      const file = 'designs/headers.html'
+      writeFileSync(join(work, file), '<header>First</header><p data-doop-id="header">Second</p>')
+      expect((await doop(['push', file])).code).toBe(0)
+      const byId = await json<{ file: string }>(['screenshot', file, '--element', 'header'])
+      const byCss = await json<{ file: string }>(['screenshot', file, '--selector', 'header'])
+      expect(byId.file).not.toBe(byCss.file)
+
+      const both = await doop([...hero, '--element', 'abc123', '--selector', 'h1'])
+      expect(both.stderr).toContain('pass only one')
+      const component = await doop(['screenshot', 'designs/components/badge.html', '--element', 'abc123'])
+      expect(component.stderr).toContain('only frames')
     },
     120_000,
   )

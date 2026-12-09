@@ -997,7 +997,7 @@ interface Clip {
  *  the frame: what the canvas shows of it, since a frame clips what
  *  overflows it. The pixel budget bounds the crop itself, not the frame,
  *  so a layer low on a huge frame still renders. */
-async function layerClip(page: Page, selector: string, frame: Frame, scale: number): Promise<Clip> {
+async function layerClip(page: Page, selector: string, frame: Frame, scale: number, maxHeight?: number): Promise<Clip> {
   const box = await page.evaluate((sel: string) => {
     let el: Element | null
     try {
@@ -1025,7 +1025,7 @@ async function layerClip(page: Page, selector: string, frame: Frame, scale: numb
   const x = Math.max(0, Math.floor(box.left))
   const y = Math.max(0, Math.floor(box.top))
   const clipWidth = Math.min(width, Math.ceil(box.right)) - x
-  const budget = renderedHeight({ width: clipWidth, height }, scale)
+  const budget = renderedHeight({ width: clipWidth, height }, scale, maxHeight)
   return { x, y, width: clipWidth, height: Math.min(Math.ceil(box.bottom), height, y + budget) - y }
 }
 
@@ -1041,7 +1041,7 @@ async function screenshotOn(page: Page, frame: Frame, scale: number, opts: Rende
   await settleFonts(page.mainFrame())
   const type = opts.type ?? 'png'
   const clip = opts.layer
-    ? await layerClip(page, opts.layer, frame, scale)
+    ? await layerClip(page, opts.layer, frame, scale, opts.maxHeight)
     : height < fullHeight
       ? { x: 0, y: 0, width, height }
       : undefined
