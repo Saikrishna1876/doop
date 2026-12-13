@@ -1337,16 +1337,12 @@ function ProtoScreen({
   const box: CSSProperties = { width: Math.round(width * scale), height: Math.round(height * scale) }
   return (
     <div
-      className={cn(
-        'relative overflow-hidden',
-        !transparentScheme && 'bg-white',
-        overlay && !transparentScheme && 'shadow-pop',
-      )}
+      className={cn('relative overflow-hidden', !overlay && 'bg-white', overlay && !transparentScheme && 'shadow-pop')}
       style={box}
     >
       <iframe
         ref={iframeRef}
-        className={cn('block border-none', !transparentScheme && 'bg-white')}
+        className={cn('block border-none', !overlay && 'bg-white')}
         title={frame.name}
         {...{ [DOOP_ATTR.protoFrame]: frame.id }}
         sandbox="allow-scripts"

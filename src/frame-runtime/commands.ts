@@ -64,9 +64,12 @@ function notifyFrameUpdated(): void {
   })
 }
 
-/* A hover change can start a fade. Check its final color, ignoring transitions on children. */
+/* transitionstart fires before this frame's animation callbacks. Read the next frame,
+   when the color has begun to fade, and check the final fill on end or cancellation. */
 function onBackgroundTransition(event: TransitionEvent): void {
-  if (event.target === event.currentTarget && event.propertyName === 'background-color') notifyFrameUpdated()
+  if (event.target !== event.currentTarget || event.propertyName !== 'background-color') return
+  if (event.type === 'transitionstart') requestAnimationFrame(() => requestAnimationFrame(notifyFrameUpdated))
+  else notifyFrameUpdated()
 }
 
 export function installFrameUpdates(): void {
@@ -341,6 +344,7 @@ const handlers: { [T in CommandType]: (d: EditorMessageOf<T>, ev: MessageEvent) 
       for (const root of [document.documentElement, document.body]) {
         root?.addEventListener('pointerenter', notifyFrameUpdated)
         root?.addEventListener('pointerleave', notifyFrameUpdated)
+        root?.addEventListener('transitionstart', onBackgroundTransition)
         root?.addEventListener('transitionend', onBackgroundTransition)
         root?.addEventListener('transitioncancel', onBackgroundTransition)
       }

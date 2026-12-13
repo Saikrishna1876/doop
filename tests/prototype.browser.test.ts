@@ -1066,7 +1066,7 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
       )
 
     it('shows the screen through a rounded overlay across light and dark color schemes', async () => {
-      await editMenu('<style>body { background: transparent }</style>')
+      await editMenu('<style>button:hover { background: gold }</style>')
       await page.evaluate(() => document.documentElement.classList.add('dark'))
       const home = await screen('home')
       const base = 'iframe[data-doop-proto-frame="home"]'
@@ -1088,6 +1088,19 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
       }
       expect(await corner()).toBe('204060')
       expect(await hasShadow()).toBe(false)
+      await page.mouse.move(left + 30, top + 30)
+      await menu.waitForSelector('button:hover')
+      await frameBarrier(page, '[data-proto-overlay] iframe')
+      expect(await corner()).toBe('204060')
+      expect(await hasShadow()).toBe(false)
+
+      /* A translucent hover tint blends with the screen underneath the menu. */
+      await editMenu('<style>body:hover { background: rgb(0 0 0 / 50%) }</style>')
+      await expect.poll(corner).toBe('102030')
+      expect(await hasShadow()).toBe(false)
+      await page.mouse.move(5, 5)
+      await expect.poll(corner).toBe('204060')
+
       await page.evaluate(() => document.documentElement.classList.remove('dark'))
       await editMenu('<meta name="color-scheme" content="dark">')
       await menu.waitForSelector('meta[name="color-scheme"]')
@@ -1104,7 +1117,23 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
       await expect.poll(hasShadow).toBe(false)
       await page.mouse.move(left + 30, top + 30)
       await expect.poll(hasShadow).toBe(true)
+      /* Hold the fade halfway so a shadow that only clears at the end fails the test. */
+      await menu.evaluate(() => {
+        document.body.addEventListener(
+          'transitionstart',
+          () => {
+            const fade = document.body.getAnimations()[0]!
+            fade.pause()
+            fade.currentTime = 100
+          },
+          { once: true },
+        )
+      })
       await page.mouse.move(5, 5)
+      await menu.waitForFunction(() => document.body.getAnimations()[0]?.playState === 'paused')
+      await expect.poll(hasShadow).toBe(false)
+      await menu.evaluate(() => document.body.getAnimations()[0]!.finish())
+      await frameBarrier(page, '[data-proto-overlay] iframe')
       await expect.poll(hasShadow).toBe(false)
 
       await editMenu('<style>html{background:linear-gradient(red,blue)} html:focus-within{background:none}</style>')
