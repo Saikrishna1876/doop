@@ -1095,7 +1095,7 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
     })
 
     it('updates the overlay shadow when a root gains or loses a background', async () => {
-      await editMenu('<style>body:hover { background: white }</style>')
+      await editMenu('<style>body { transition: background-color .2s } body:hover { background: white }</style>')
       const home = await screen('home')
       const selector = '[data-proto-overlay="dropmenu"]'
       await clickUntil(home, '#sticky', async () => !!(await page.$(selector)))

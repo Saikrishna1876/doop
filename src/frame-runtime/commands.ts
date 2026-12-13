@@ -64,6 +64,11 @@ function notifyFrameUpdated(): void {
   })
 }
 
+/* A hover change can start a fade. Check its final color, ignoring transitions on children. */
+function onBackgroundTransition(event: TransitionEvent): void {
+  if (event.target === event.currentTarget && event.propertyName === 'background-color') notifyFrameUpdated()
+}
+
 export function installFrameUpdates(): void {
   document.fonts.addEventListener('loadingdone', notifyFrameUpdated)
   /* A linked sheet can declare unused faces without loading any font files.
@@ -334,6 +339,8 @@ const handlers: { [T in CommandType]: (d: EditorMessageOf<T>, ev: MessageEvent) 
       for (const root of [document.documentElement, document.body]) {
         root?.addEventListener('pointerenter', notifyFrameUpdated)
         root?.addEventListener('pointerleave', notifyFrameUpdated)
+        root?.addEventListener('transitionend', onBackgroundTransition)
+        root?.addEventListener('transitioncancel', onBackgroundTransition)
       }
     }
     notifyFrameUpdated()

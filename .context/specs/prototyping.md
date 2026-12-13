@@ -106,7 +106,8 @@ shrunk to fit but never enlarged past its design size, and stays live (each scre
   overlay that closed while it held the focus.
 - For a rounded popover, leave both `html` and `body` transparent and put the fill and shadow on
   the popover itself. The player then omits its white background and rectangular shadow. A color,
-  image or gradient on either root keeps the default overlay styling. The backdrop is independent.
+  image or gradient on either root keeps the default overlay styling. The player checks again
+  after live edits and when a background color finishes fading. The backdrop is independent.
 - `press` reverts (closes the overlay, swapped ones included, or goes back) on the next pointer release in any screen,
   while what it opened is still on top. The pressed screen reports that release even after the
   navigation has switched it off.
