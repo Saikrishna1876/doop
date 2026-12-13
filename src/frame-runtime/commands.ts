@@ -333,9 +333,11 @@ const handlers: { [T in CommandType]: (d: EditorMessageOf<T>, ev: MessageEvent) 
     }
     overlay = d.overlay === true
     render(d.html)
-    /* A :hover rule can paint the canvas. Listen on the roots, so moving between menu items
-       does no work. Reusing the listener also keeps a live edit from installing it twice. */
+    /* :focus-within and :hover can change the fill. Listen for pointer entry on the roots
+       so moving between menu items does no work. Live edits reuse the same listeners. */
     if (overlay) {
+      document.addEventListener('focusin', notifyFrameUpdated, true)
+      document.addEventListener('focusout', notifyFrameUpdated, true)
       for (const root of [document.documentElement, document.body]) {
         root?.addEventListener('pointerenter', notifyFrameUpdated)
         root?.addEventListener('pointerleave', notifyFrameUpdated)
