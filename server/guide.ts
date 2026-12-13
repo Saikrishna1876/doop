@@ -175,6 +175,8 @@ only run in the player):
   below it; close-outside is already on and the backdrop off). Each menu item then uses
   swap-overlay:<frameId> (another menu or panel in its place), overlay:<frameId> (e.g. a centred
   modal, which keeps its backdrop), navigate:<frameId> or close-overlay.
+- For a rounded menu, leave html and body transparent. Put the fill and shadow on the menu
+  and the hover tint on each item. A body:hover background colors the entire rectangular frame.
 - Escape in the player closes an open overlay, else runs the screen's key:Escape, else exits. A
   screen's own script that handles Escape (a combobox or date picker closing on it) should call
   event.preventDefault(): the player then leaves that key press alone.

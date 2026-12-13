@@ -194,17 +194,19 @@ export function rootFill(): FrameFill {
   }
 }
 
-function painted(el: Element, color: 'visible' | 'opaque' = 'visible'): boolean {
+function painted(el: Element): boolean {
   const cs = getComputedStyle(el)
-  const alpha = colorAlphaOf(cs.backgroundColor)
-  return cs.backgroundImage !== 'none' || (color === 'opaque' ? alpha === 1 : alpha > 0)
+  return colorAlphaOf(cs.backgroundColor) > 0 || cs.backgroundImage !== 'none'
 }
 
 /** A browser paints a solid canvas if the iframe and its document disagree on color-scheme.
  *  Match the document's scheme so translucent fills blend with the screen underneath. */
 export function transparentOverlayScheme(): string | undefined {
   const root = document.documentElement
-  if (painted(root, 'opaque') || (document.body && painted(document.body, 'opaque'))) return
+  /* The body supplies the canvas background only when html paints nothing.
+     Images and gradients can have holes. Only an opaque base color guarantees coverage. */
+  const canvas = document.body && !painted(root) ? document.body : root
+  if (colorAlphaOf(getComputedStyle(canvas).backgroundColor) === 1) return
   const scheme = getComputedStyle(root).colorScheme
   if (scheme && scheme !== 'normal') return scheme
   /* A meta tag can select a dark canvas while the computed property still reads "normal". */

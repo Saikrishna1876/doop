@@ -1066,7 +1066,7 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
       )
 
     it('shows the screen through a rounded overlay across light and dark color schemes', async () => {
-      await editMenu('<style>button:hover { background: gold }</style>')
+      await editMenu('<style>button:hover { background: rgb(0 0 0 / 50%) }</style>')
       await page.evaluate(() => document.documentElement.classList.add('dark'))
       const home = await screen('home')
       const base = 'iframe[data-doop-proto-frame="home"]'
@@ -1098,6 +1098,11 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
       await editMenu('<style>body:hover { background: rgb(0 0 0 / 50%) }</style>')
       await expect.poll(corner).toBe('102030')
       expect(await hasShadow()).toBe(false)
+
+      /* A translucent gradient still blends with the screen. */
+      await editMenu('<style>body:hover { background: linear-gradient(#0008, #0008) }</style>')
+      await expect.poll(corner).toBe('0f1e2d')
+      expect(await hasShadow()).toBe(false)
       await page.mouse.move(5, 5)
       await expect.poll(corner).toBe('204060')
 
@@ -1105,6 +1110,28 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
       await editMenu('<meta name="color-scheme" content="dark">')
       await menu.waitForSelector('meta[name="color-scheme"]')
       await expect.poll(corner).toBe('204060')
+
+      /* Transparent pixels in a dark document must not pick up a dark canvas. */
+      await editMenu(`<style>
+        html { color-scheme: dark }
+        body:hover { background: linear-gradient(transparent, transparent) }
+      </style>`)
+      await page.mouse.move(left + 30, top + 30)
+      await menu.waitForFunction(() => getComputedStyle(document.body).backgroundImage !== 'none')
+      await frameBarrier(page, '[data-proto-overlay] iframe')
+      expect(await corner()).toBe('204060')
+      expect(await hasShadow()).toBe(false)
+
+      /* When html paints an image, an opaque body only fills its own rounded box. */
+      const image = encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>')
+      await editMenu(`<style>
+        html { color-scheme: dark; background: url("data:image/svg+xml,${image}") }
+        body { background: white; border-radius: 24px }
+      </style>`)
+      await menu.waitForFunction(() => getComputedStyle(document.documentElement).backgroundImage.startsWith('url('))
+      await frameBarrier(page, '[data-proto-overlay] iframe')
+      expect(await corner()).toBe('204060')
+      expect(await hasShadow()).toBe(false)
     })
 
     it('updates the overlay shadow when a root gains or loses a background', async () => {
@@ -1136,7 +1163,10 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
       await frameBarrier(page, '[data-proto-overlay] iframe')
       await expect.poll(hasShadow).toBe(false)
 
-      await editMenu('<style>html{background:linear-gradient(red,blue)} html:focus-within{background:none}</style>')
+      await editMenu(`<style>
+        html { background: linear-gradient(red, blue) white }
+        html:focus-within { background: none }
+      </style>`)
       await expect.poll(hasShadow).toBe(true)
       await menu.focus('button')
       await expect.poll(hasShadow).toBe(false)

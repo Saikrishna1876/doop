@@ -106,10 +106,11 @@ shrunk to fit but never enlarged past its design size, and stays live (each scre
   overlay that closed while it held the focus.
 - For a rounded popover, put the fill and shadow on the popover and style each menu item's
   hover state on the item. A `body:hover` fill colors the whole overlay. Transparent and
-  translucent fills show the screen underneath. An opaque color, image or gradient on `html`
-  or `body` keeps the default rectangular shadow. The player checks again on live edits,
-  focus and hover changes, and as a background starts and finishes fading. The backdrop
-  is independent.
+  translucent fills show the screen underneath. Images and gradients may have transparent
+  areas, so only an opaque canvas background color keeps the default rectangular shadow.
+  The canvas uses the background of `html`, falling back to `body` when `html` paints nothing.
+  The player checks again on live edits, focus and hover changes, and as a background
+  starts and finishes fading. The backdrop is independent.
 - `press` reverts (closes the overlay, swapped ones included, or goes back) on the next pointer release in any screen,
   while what it opened is still on top. The pressed screen reports that release even after the
   navigation has switched it off.
