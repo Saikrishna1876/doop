@@ -33,7 +33,7 @@ import {
 } from './hit'
 import { setCropEditing } from './cropVisibility'
 import { imageCropTarget, replaceImage } from './images'
-import { inspect, rootFill } from './inspect'
+import { inspect, rootFill, transparentOverlayScheme } from './inspect'
 import { render } from './morph'
 import { editGeometry } from './move'
 import { pathInfo, setMovingDrawing, setPathEditing } from './paths'
@@ -54,9 +54,14 @@ import { firstTextRun, formatLayers, formatText, runDecoration } from './text'
 import type { Rect } from './types'
 import { DOOP_ATTR } from '../../shared/doopAttrs'
 
-/** the document's look changed outside a render: the editor refreshes what it measured */
+/* Only overlays need a background check on render or when a linked stylesheet loads. */
+let overlay = false
+
 function notifyFrameUpdated(): void {
-  postToEditor({ type: 'doop:frame-updated' })
+  postToEditor({
+    type: 'doop:frame-updated',
+    transparentOverlayScheme: overlay ? transparentOverlayScheme() : undefined,
+  })
 }
 
 export function installFrameUpdates(): void {
@@ -321,7 +326,16 @@ const handlers: { [T in CommandType]: (d: EditorMessageOf<T>, ev: MessageEvent) 
       if (d.reqId) answer('doop:html-result', d.reqId, { outdated: true })
       return
     }
+    overlay = d.overlay === true
     render(d.html)
+    /* A :hover rule can paint the canvas. Listen on the roots, so moving between menu items
+       does no work. Reusing the listener also keeps a live edit from installing it twice. */
+    if (overlay) {
+      for (const root of [document.documentElement, document.body]) {
+        root?.addEventListener('pointerenter', notifyFrameUpdated)
+        root?.addEventListener('pointerleave', notifyFrameUpdated)
+      }
+    }
     notifyFrameUpdated()
     protoHtmlChanged()
     if (d.reqId) answer('doop:html-result', d.reqId, {})

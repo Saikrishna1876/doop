@@ -199,6 +199,17 @@ function painted(el: Element): boolean {
   return colorAlphaOf(cs.backgroundColor) > 0 || cs.backgroundImage !== 'none'
 }
 
+/** A browser paints a solid canvas if the iframe and its document disagree on color-scheme.
+ *  Match the document's scheme when neither html nor body paints the overlay background. */
+export function transparentOverlayScheme(): string | undefined {
+  const root = document.documentElement
+  if (painted(root) || (document.body && painted(document.body))) return
+  const scheme = getComputedStyle(root).colorScheme
+  if (scheme && scheme !== 'normal') return scheme
+  /* A meta tag can select a dark canvas while the computed property still reads "normal". */
+  return document.querySelector<HTMLMetaElement>('meta[name="color-scheme" i]')?.content || 'normal'
+}
+
 function coversFrame(el: Element): boolean {
   const r = el.getBoundingClientRect()
   const w = document.documentElement.clientWidth

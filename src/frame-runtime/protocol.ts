@@ -78,7 +78,7 @@ export interface FrameRequests {
     reply: { info: ElementInfo | null }
   }
   /** show this document; `basis` is the edit a document built from one of the runtime's own was made from */
-  'doop:html': { send: { html: string; basis?: number }; reply: { outdated?: true } }
+  'doop:html': { send: { html: string; basis?: number; overlay?: boolean }; reply: { outdated?: true } }
   /** with `selectors`, whole layers (answered with their selectors afterwards); without, the edited text's selection */
   'doop:text-format': {
     send: { command: TextFormatCommand; selectors?: string[] }
@@ -170,8 +170,8 @@ interface FrameCommands {
 interface FrameEvents {
   /** the runtime runs; the editor answers with the private port */
   'doop:frame-ready': NoFields
-  /** the document's look changed outside a render: what was measured is stale */
-  'doop:frame-updated': NoFields
+  /** Only a transparent prototype overlay reports its document's color-scheme. */
+  'doop:frame-updated': { transparentOverlayScheme?: string }
   /** the document animates: a zoom holds it still (hold.ts) */
   'doop:animates': NoFields
   /** the selected run inside an edited element changed */

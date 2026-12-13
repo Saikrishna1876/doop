@@ -935,7 +935,7 @@ export function PrototypePlayer({
                     if (el) wrappers.current.set(entry.key, el)
                     else wrappers.current.delete(entry.key)
                   }}
-                  className={cn(place ? 'absolute' : 'relative', 'shadow-pop')}
+                  className={place ? 'absolute' : 'relative'}
                   data-proto-overlay={entry.frameId}
                   data-proto-position={settings.position}
                   style={{
@@ -1235,6 +1235,8 @@ function ProtoScreen({
 }) {
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const [booted, setBooted] = useState(false)
+  const overlay = !!entry.overlay
+  const [transparentScheme, setTransparentScheme] = useState<string>()
   /* each document the runtime has shown: comment pins are located again */
   const [rendered, setRendered] = useState(0)
   const [shown, setShown] = useState(false)
@@ -1275,6 +1277,9 @@ function ProtoScreen({
         }
         latest.current.register(key, win)
         setBooted(true)
+      } else if (overlay && data.type === 'doop:frame-updated') {
+        const scheme = data.transparentOverlayScheme
+        setTransparentScheme(typeof scheme === 'string' ? scheme : undefined)
       } else if (data.type === 'doop:html-result') {
         setRendered((n) => n + 1)
         if (!first) return
@@ -1293,7 +1298,7 @@ function ProtoScreen({
       port?.close()
       latest.current.register(key, null)
     }
-  }, [entry.key])
+  }, [entry.key, overlay])
 
   /* a screen on a page this browser has not read waits for that page, so it
      never shows a blank or old copy of the frame; the page is kept here and in
@@ -1305,8 +1310,9 @@ function ProtoScreen({
   const { html } = useComposedFrame(frame?.html ?? '')
   useEffect(() => {
     /* every answer counts (see `rendered`), so this one is heard as a message, not awaited */
-    if (booted && ready) postToFrame(iframeRef.current?.contentWindow, { type: 'doop:html', html, reqId: 'proto' })
-  }, [booted, ready, html])
+    if (booted && ready)
+      postToFrame(iframeRef.current?.contentWindow, { type: 'doop:html', html, overlay, reqId: 'proto' })
+  }, [booted, ready, html, overlay])
 
   useEffect(() => {
     const iframe = iframeRef.current
@@ -1330,15 +1336,22 @@ function ProtoScreen({
   const { width, height, scale } = layout
   const box: CSSProperties = { width: Math.round(width * scale), height: Math.round(height * scale) }
   return (
-    <div className="relative overflow-hidden bg-white" style={box}>
+    <div
+      className={cn(
+        'relative overflow-hidden',
+        !transparentScheme && 'bg-white',
+        overlay && !transparentScheme && 'shadow-pop',
+      )}
+      style={box}
+    >
       <iframe
         ref={iframeRef}
-        className="block border-none bg-white"
+        className={cn('block border-none', !transparentScheme && 'bg-white')}
         title={frame.name}
         {...{ [DOOP_ATTR.protoFrame]: frame.id }}
         sandbox="allow-scripts"
         srcDoc={FRAME_BOOTSTRAP}
-        style={{ width, height, transform: `scale(${scale})`, transformOrigin: '0 0' }}
+        style={{ width, height, colorScheme: transparentScheme, transform: `scale(${scale})`, transformOrigin: '0 0' }}
       />
       <PrototypeComments
         frame={frame}
