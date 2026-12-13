@@ -14,6 +14,7 @@ import './styles.css'
 installTranslateGuard()
 initDesktopShell()
 initTheme()
+void initLocale()
 
 /* `bun run local`'s sign-in link (src/lib/localSignIn.ts), redeemed before the app asks who is signed in. Only a
    dev server or a build made with VITE_LOCAL_SIGN_IN=true (`bun run local up --prod`) has it: in any other build
@@ -26,8 +27,7 @@ const localSignIn =
         .catch(() => undefined)
     : undefined
 
-/* the language is settled first, so the first paint already speaks it */
-void Promise.all([initLocale(), localSignIn]).then(() =>
+void Promise.resolve(localSignIn).then(() =>
   ReactDOM.createRoot(document.getElementById('root')!).render(
     <React.StrictMode>
       <TooltipProvider>

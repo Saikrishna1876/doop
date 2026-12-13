@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useState } from 'react'
 import { authClient } from '../lib/auth'
-import { authErrorCode, authErrorMessage } from '../lib/authError'
+import { authErrorCode, authErrorMessage, type AuthClientError } from '../lib/authError'
 import { BrandMark } from '../components/ui/brand-mark'
 import { setName } from '../lib/identity'
 import { beginBrowserSignIn, supportsBrowserSignIn } from '../lib/desktop'
@@ -19,7 +19,7 @@ import { ArrowRightIcon } from '../components/ui/icons'
 import { Input } from '../components/ui/input'
 import { Field } from '../components/ui/field'
 import { Callout } from '../components/ui/callout'
-import { useT, type PlainMessageKey, type Translate } from '../lib/i18n'
+import { useT, type PlainMessageKey } from '../lib/i18n'
 import { emailChangeAwaitsSignIn, landingMessage, readEmailChangeLanding } from '../lib/emailChange'
 import type { LoginPolicy } from '../../shared/instanceSettings'
 import { authorizeResumePath, SIGN_IN_PATH, withoutSignInError } from '../../shared/signInPath'
@@ -136,18 +136,22 @@ const SSO_ERROR_MESSAGES: Record<string, PlainMessageKey> = {
    server/auth.ts) as ?error=<its code>&error_description=<its message>, and
    the message is what is shown. */
 
-/** What to show for a provider failure: the server's own words when it sent
- *  any (`text`), else the message key for the code (`key`). */
-type SsoError = { text: string } | { key: PlainMessageKey }
+/** Keep literal server errors and translate message keys when the form renders. */
+type AuthError = string | { key: PlainMessageKey }
+type AuthNotice = PlainMessageKey | { email: string }
 
-function ssoErrorFromUrl(): SsoError | null {
+function authFailure(error: AuthClientError, fallback: PlainMessageKey): AuthError {
+  return authErrorMessage(error, { key: fallback }, { key: 'auth.unreachable' })
+}
+
+function ssoErrorFromUrl(): AuthError | null {
   const params = new URLSearchParams(location.search)
   const code = params.get('error')
   /* an email-change link's error is its own, and stays for Settings to show
      after sign-in (emailChangeLine) */
   if (!code || readEmailChangeLanding(location.search)) return null
   const description = params.get('error_description')
-  if (description) return { text: description }
+  if (description) return description
   return { key: (Object.hasOwn(SSO_ERROR_MESSAGES, code) && SSO_ERROR_MESSAGES[code]) || 'auth.ssoFailed' }
 }
 
@@ -232,17 +236,14 @@ function shouldAutoRedirect(config: OidcClientConfig, cardWanted: boolean): bool
    the auth client re-check the session, App swaps in its pending screen for
    a moment, and this form remounts with fresh state — the notice would be
    gone before anyone read it. A page load (the sign-in landing) resets it. */
-let browserSignInNotice: string | null = null
+let browserSignInNotice: PlainMessageKey | null = null
 
 /* An email-change link opened signed out (server/emailChange.ts): the link
    held until this sign-in, or, when it did not work, why. */
-function emailChangeLine(t: Translate): { text: string; failed: boolean } | null {
+function emailChangeLine(): { key: PlainMessageKey; failed: boolean } | null {
   const landing = readEmailChangeLanding(location.search)
-  if (landing) {
-    const { key, failed } = landingMessage(landing)
-    return { text: t(key), failed }
-  }
-  if (emailChangeAwaitsSignIn(location.search)) return { text: t('account.emailChangeSignIn'), failed: false }
+  if (landing) return landingMessage(landing)
+  if (emailChangeAwaitsSignIn(location.search)) return { key: 'account.emailChangeSignIn', failed: false }
   return null
 }
 
@@ -261,16 +262,13 @@ export function AuthPage({
   const [name, setNameField] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
-  const [emailChange] = useState(() => emailChangeLine(t))
-  const [error, setError] = useState<string | null>(() => {
-    if (emailChange?.failed) return emailChange.text
-    const sso = ssoErrorFromUrl()
-    if (!sso) return null
-    return 'key' in sso ? t(sso.key) : sso.text
-  })
+  const [emailChange] = useState(emailChangeLine)
+  const [error, setError] = useState<AuthError | null>(() =>
+    emailChange?.failed ? { key: emailChange.key } : ssoErrorFromUrl(),
+  )
   /* informational state (not an error): "check your email" and friends */
-  const [notice, setNotice] = useState<string | null>(
-    () => browserSignInNotice ?? (emailChange && !emailChange.failed ? emailChange.text : null),
+  const [notice, setNotice] = useState<AuthNotice | null>(
+    () => browserSignInNotice ?? (emailChange && !emailChange.failed ? emailChange.key : null),
   )
   /* signin failed on an unverified email — offer a resend */
   const [unverified, setUnverified] = useState(false)
@@ -302,7 +300,6 @@ export function AuthPage({
     // oxlint-disable-next-line react/set-state-in-effect -- marks the round trip to the provider, an external system, as started
     setRedirecting(true)
     void ssoSignIn()
-    // oxlint-disable-next-line react/exhaustive-deps -- the start is a one-off per page load, not a reaction to ssoSignIn changing
   }, [autoRedirect, redirecting])
 
   /* Both providers leave for the IdP and come back with a session (or an
@@ -316,7 +313,6 @@ export function AuthPage({
     setError(null)
     setNotice(null)
     setBusy(true)
-    const startFailed = t('auth.startFailed')
     try {
       if (isDesktopShell() && supportsBrowserSignIn()) {
         /* Identity providers refuse embedded webviews, so the desktop shell
@@ -324,10 +320,10 @@ export function AuthPage({
            back over a doop:// link (src/lib/desktopAuth.ts). The browser
            starts the provider round trip itself, from a doop page. */
         if (!(await beginBrowserSignIn(provider, ssoRedirects(provider)))) {
-          setError(startFailed)
+          setError({ key: 'auth.startFailed' })
           return
         }
-        browserSignInNotice = t('auth.browserSignInNotice')
+        browserSignInNotice = 'auth.browserSignInNotice'
         setNotice(browserSignInNotice)
         return
       }
@@ -335,9 +331,9 @@ export function AuthPage({
         ...ssoRedirects(provider),
         errorCallbackURL: SIGN_IN_PATH + withoutSignInError(location.search),
       })
-      if (res.error) setError(authErrorMessage(res.error, startFailed, t('auth.unreachable')))
+      if (res.error) setError(authFailure(res.error, 'auth.startFailed'))
     } catch {
-      setError(t(NETWORK_ERROR))
+      setError({ key: NETWORK_ERROR })
     } finally {
       setBusy(false)
     }
@@ -357,9 +353,9 @@ export function AuthPage({
       await authClient.sendVerificationEmail({ email, callbackURL: verifiedLanding() })
       setError(null)
       setUnverified(false)
-      setNotice(t('auth.verificationSent'))
+      setNotice('auth.verificationSent')
     } catch {
-      setError(t(NETWORK_ERROR))
+      setError({ key: NETWORK_ERROR })
     } finally {
       setBusy(false)
     }
@@ -376,18 +372,18 @@ export function AuthPage({
       if (mode === 'forgot') {
         await authClient.requestPasswordReset({ email, redirectTo: '/auth/reset' })
         /* same response either way — this must not confirm account existence */
-        setNotice(t('auth.resetLinkSent'))
+        setNotice('auth.resetLinkSent')
         return
       }
       if (mode === 'reset') {
         const res = await authClient.resetPassword({ newPassword: password, token: resetToken ?? '' })
         if (res.error) {
           /* a platform error must not be reported as an expired link */
-          setError(authErrorMessage(res.error, t('auth.resetLinkInvalid'), t('auth.unreachable')))
+          setError(authFailure(res.error, 'auth.resetLinkInvalid'))
         } else {
           history.replaceState(null, '', SIGN_IN_PATH)
           switchMode('signin')
-          setNotice(t('auth.passwordUpdated'))
+          setNotice('auth.passwordUpdated')
         }
         return
       }
@@ -406,27 +402,27 @@ export function AuthPage({
            throw in here — see src/lib/authError.ts */
         const code = authErrorCode(res.error)
         if (mode === 'signin' && code === 'EMAIL_NOT_VERIFIED') {
-          setError(t('auth.emailNotVerified'))
+          setError({ key: 'auth.emailNotVerified' })
           setUnverified(true)
         } else if (mode === 'signin' && !(await accountExists(email))) {
-          setError(t('auth.noAccountFound'))
+          setError({ key: 'auth.noAccountFound' })
           if (oidc.emailPasswordSignup) setSuggestMode('signup')
           posthog.capture('login_no_account_found')
         } else if (mode === 'signup' && code.startsWith('USER_ALREADY_EXISTS')) {
-          setError(t('auth.accountExists'))
+          setError({ key: 'auth.accountExists' })
           setSuggestMode('signin')
         } else if (mode === 'signup' && code === 'SIGNUP_DISABLED') {
-          setError(t('auth.signupDisabled'))
+          setError({ key: 'auth.signupDisabled' })
           setSuggestMode('signin')
         } else {
-          setError(authErrorMessage(res.error, t('auth.somethingWentWrong'), t('auth.unreachable')))
+          setError(authFailure(res.error, 'auth.somethingWentWrong'))
         }
       } else if (res.data?.user) {
         /* signup with verification required: the account exists but there is
            no session yet — better-auth returns a null token in that case */
         if (mode === 'signup' && !res.data.token) {
           posthog.capture('account_signed_up', { method: 'email' })
-          setNotice(t('auth.verifyEmailSent', { email }))
+          setNotice({ email })
           return
         }
         if (mode === 'signup') posthog.capture('account_signed_up', { method: 'email' })
@@ -438,7 +434,7 @@ export function AuthPage({
         if (!resumeOAuthFlow() && mode === 'signup') location.href = verifiedLanding()
       }
     } catch {
-      setError(t(NETWORK_ERROR))
+      setError({ key: NETWORK_ERROR })
     } finally {
       setBusy(false)
     }
@@ -617,10 +613,10 @@ export function AuthPage({
             {t('auth.forgotPassword')}
           </Button>
         )}
-        {notice && <Callout>{notice}</Callout>}
+        {notice && <Callout>{typeof notice === 'string' ? t(notice) : t('auth.verifyEmailSent', notice)}</Callout>}
         {error && (
           <Callout tone="error">
-            {error}
+            {typeof error === 'string' ? error : t(error.key)}
             {suggestMode && (
               <Button
                 variant="link"

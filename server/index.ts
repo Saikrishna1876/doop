@@ -559,8 +559,7 @@ app.get('/api/oidc-config', (req, res) => {
   res.json({ ...providers, ...loginPolicy(providers.enabled) })
 })
 
-/* Public: the interface language for visitors who have not picked one. The
-   client asks before its first render, so sign-in already speaks it. */
+/* Static builds use this when their HTML has no server default. */
 app.get('/api/locale-config', (_req, res) => {
   const config: LocaleConfig = { defaultLocale: env.DEFAULT_LOCALE }
   res.json(config)
