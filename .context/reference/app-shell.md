@@ -49,10 +49,13 @@ page: [INDEX.md](INDEX.md).
   placeholders are type-checked. `Intl.PluralRules` selects `one`, `few`, `many` or `other` by
   `{count}`. Missing plural forms use `other`. A key kept
   in a table is a `PlainMessageKey` translated at render. The active language is this browser's pick
-  (`doop-locale` in `localStorage`, Settings -> General), else the server's
-  `DEFAULT_LOCALE` (`GET /api/locale-config`, asked once before React mounts), else `en`; the list
-  lives in `shared/locales.ts`. `tests/i18n.test.ts` checks every catalog against English. Screens
-  not yet converted still render English. Integrations can extend the tools catalog in each language.
+  (`doop-locale` in `localStorage`, Settings -> General), followed by the server's `DEFAULT_LOCALE`
+  in the initial HTML. The server reads `dist/index.html` on each page request so a replaced build
+  takes effect without a restart. Static builds without a saved choice start in English and apply
+  the default when `GET /api/locale-config` returns in the background. The list lives in
+  `shared/locales.ts`. `tests/i18n.test.ts` checks the catalogs and locale precedence.
+  `tests/authStartup.browser.test.ts` checks that sign-in works while the locale request is pending
+  and that a language change preserves input and focus. Screens without translations still render English. Integrations can extend the tools catalog in each language.
 - Canvas previews (`shared/canvasPreview.ts`): the frame dashboards, ⌘K, Automations and Admin show for a
   canvas is the one picked with "Set as thumbnail" (frame menu, `PUT /api/canvases/:id/thumbnail`, MCP and
   resident `set_canvas_thumbnail`; `canvases.thumbnail_frame_id`), else the first frame of the first page in

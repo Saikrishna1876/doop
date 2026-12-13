@@ -1,5 +1,5 @@
 import { env } from '../env.ts'
-import { readFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import express from 'express'
 import { canvasAppBanner } from '../../shared/iosApp.ts'
@@ -22,6 +22,16 @@ export function mountStaticRoutes(app: express.Express): void {
   /* production: serve the built client */
   if (env.isProduction) {
     const dist = path.join(process.cwd(), 'dist')
+    async function clientIndex(): Promise<string> {
+      const html = await readFile(path.join(dist, 'index.html'), 'utf8')
+      const locale = env.DEFAULT_LOCALE
+      return html.replace('<html lang="en">', `<html lang="${locale}" data-default-locale="${locale}">`)
+    }
+    async function sendClientIndex(_req: express.Request, res: express.Response) {
+      const html = await clientIndex()
+      res.set('Cache-Control', 'public, max-age=0').type('html').send(html)
+    }
+    app.get(['/', '/index.html'], sendClientIndex)
     /* Vite gives every asset a content hash. Keep the rest of dist revalidated. */
     app.use('/assets', express.static(path.join(dist, 'assets'), { immutable: true, maxAge: '1y' }))
     app.use(express.static(dist))
@@ -30,15 +40,11 @@ export function mountStaticRoutes(app: express.Express): void {
     app.get('/assets/{*splat}', (_req, res) => res.sendStatus(404))
     /* Safari reads Smart App Banners from the initial document, before React
        mounts. The native app checks the canvas link against its signed-in server. */
-    let canvasIndex: string | undefined
-    app.get('/c/:canvasId', (req, res) => {
-      canvasIndex ??= readFileSync(path.join(dist, 'index.html'), 'utf8')
+    app.get('/c/:canvasId', async (req, res) => {
+      const html = await clientIndex()
       const content = canvasAppBanner(req.params.canvasId, new URL(env.BETTER_AUTH_URL).origin)
-      res
-        .type('html')
-        .send(canvasIndex.replace('</head>', `<meta name="apple-itunes-app" content="${content}"></head>`))
+      res.type('html').send(html.replace('</head>', `<meta name="apple-itunes-app" content="${content}"></head>`))
     })
-    /* `root`: Express 5 refuses a file under a dot folder, and only the part below the root is checked */
-    app.get('/{*splat}', (_req, res) => res.sendFile('index.html', { root: dist }))
+    app.get('/{*splat}', sendClientIndex)
   }
 }

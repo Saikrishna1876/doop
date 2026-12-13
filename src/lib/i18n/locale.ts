@@ -6,7 +6,6 @@ export { LOCALES, LOCALE_NAMES, isLocale, type Locale } from '../../../shared/lo
 /* Per browser, not per account, like the theme: it is how this device reads. */
 const LOCALE_STORAGE_KEY = 'doop-locale'
 
-/* A slow or unreachable server must not hold the first paint for long. */
 const CONFIG_TIMEOUT_MS = 1500
 
 /* The language picked in this browser, if any, and the one the server shows
@@ -83,18 +82,24 @@ async function fetchServerDefault(): Promise<Locale | null> {
   }
 }
 
-/** Settles the language before React mounts: the browser's own pick when it
- *  has one, otherwise the server's default (one short request), otherwise
- *  English. Then follows picks made in other tabs. */
+/** Applies the browser's choice or the HTML default before React mounts.
+ *  Static builds start in English and fetch the server default in the background. */
 export async function initLocale(): Promise<void> {
   window.addEventListener('storage', (event) => {
     if (event.key !== null && event.key !== LOCALE_STORAGE_KEY) return
     picked = undefined
     notify()
   })
-  if (!getPicked()) serverDefault = (await fetchServerDefault()) ?? FALLBACK_LOCALE
-  snapshot = null
-  mark()
+  const htmlDefault = document.documentElement.dataset.defaultLocale
+  if (isLocale(htmlDefault)) serverDefault = htmlDefault
+  notify()
+
+  if (isLocale(htmlDefault) || getPicked()) return
+  const locale = await fetchServerDefault()
+  if (locale && locale !== serverDefault) {
+    serverDefault = locale
+    notify()
+  }
 }
 
 /** The active language, whether this browser picked it (rather than taking
