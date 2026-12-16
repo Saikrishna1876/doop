@@ -1,3 +1,4 @@
+import { isApproved } from '../shared/frameStatuses.ts'
 import type { Canvas, Frame } from '../shared/types.ts'
 import { DOOP_ATTR } from '../shared/doopAttrs.ts'
 
@@ -93,7 +94,7 @@ export function usageByComponent(canvas: Canvas): Map<string, ComponentUsage> {
         id: frame.id,
         name: frame.name,
         instances,
-        approved: frame.approval?.status === 'ready_for_dev',
+        approved: isApproved(frame.approval),
       })
     }
   }

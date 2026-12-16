@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { findBrowserPath } from '../server/screenshot'
+import { MAX_ZOOM } from '../src/lib/layoutZoom'
 import {
   commentMoves,
   drag,
@@ -124,7 +125,7 @@ describe.skipIf(!findBrowserPath())('drawing on the canvas', { timeout: 30_000 }
     },
   )
 
-  it('measures drawing geometry consistently once the world settles at the zoom', async () => {
+  it('measures drawing geometry consistently once the frame settles at the zoom', async () => {
     await page.click('[aria-label="Frame"]')
     await drag([200, 200], [600, 600])
     await waitForFrames(1)
@@ -135,14 +136,48 @@ describe.skipIf(!findBrowserPath())('drawing on the canvas', { timeout: 30_000 }
     const initial = await visibleDrawing('Frame')
     const iframe = (await (await page.$('iframe[title="Frame"]'))!.contentFrame())!
     await page.evaluate(() => window.drawingHarness.viewport({ x: 40, y: 20, zoom: 3 }))
-    // the settled zoom is the world's CSS zoom, which the iframe element undoes;
-    // the document inside keeps its design viewport, so nothing in there changes
-    await page.waitForFunction(() => (document.querySelector('.world') as HTMLElement).style.zoom === '3')
+    // The document gets sharper while keeping its design viewport.
+    await iframe.waitForFunction(() => devicePixelRatio === 3)
     const designWidth = await page.evaluate(() => window.drawingHarness.state().frames[0]!.width)
     expect(await iframe.evaluate(() => [innerWidth, document.documentElement.style.zoom])).toEqual([designWidth, ''])
     const zoomed = await visibleDrawing('Frame')
     expect(zoomed.width).toBeCloseTo(initial.width * 1.5, 1)
     expect(zoomed.height).toBeCloseTo(initial.height * 1.5, 1)
+  })
+
+  it('sharpens at maximum zoom without waiting seconds for a stalled frame', async (ctx) => {
+    if (!(await page.evaluate(() => 'startViewTransition' in document.body))) ctx.skip()
+    await page.click('[aria-label="Frame"]')
+    await drag([200, 200], [600, 600])
+    const [frame] = await waitForFrames(1)
+    const iframe = (await (await page.waitForSelector('iframe[title="Frame"]'))!.contentFrame())!
+    await iframe.waitForFunction(() => devicePixelRatio === 2)
+    await holdReplies('doop:zoom-ready-result')
+    await page.evaluate(
+      ({ x, y, zoom }) => window.drawingHarness.viewport({ x: 40 - x * zoom, y: 20 - y * zoom, zoom }),
+      { x: frame!.x, y: frame!.y, zoom: MAX_ZOOM },
+    )
+    await iframe.waitForFunction((zoom) => devicePixelRatio === zoom, { timeout: 3000 }, MAX_ZOOM)
+    expect(await iframe.evaluate(() => innerWidth)).toBe(frame!.width)
+  })
+
+  it('discards a late readiness reply after zooming back out', async (ctx) => {
+    if (!(await page.evaluate(() => 'startViewTransition' in document.body))) ctx.skip()
+    await holdReplies('doop:zoom-ready-result')
+    await page.click('[aria-label="Frame"]')
+    await drag([200, 200], [600, 600])
+    await waitForFrames(1)
+    await page.waitForFunction(() => window.heldReplies?.events.length)
+    const density = () => page.$eval('iframe[title="Frame"]', (el) => Number((el as HTMLIFrameElement).style.zoom || 1))
+    expect(await density()).toBe(1)
+    await page.evaluate(() => {
+      window.drawingHarness.viewport({ x: 40, y: 20, zoom: 1 })
+      window.releaseReplies()
+    })
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
+    expect(await density()).toBe(1)
+    await page.evaluate(() => window.drawingHarness.viewport({ x: 40, y: 20, zoom: 2 }))
+    await expect.poll(density).toBe(2)
   })
 
   it('lays the drag preview out at design px while the world is zoomed', async () => {
@@ -161,11 +196,10 @@ describe.skipIf(!findBrowserPath())('drawing on the canvas', { timeout: 30_000 }
       html: '<div data-doop-drawing="rectangle" data-name="Rectangle" style="position:absolute;left:40px;top:40px;width:60px;height:40px;background:red"></div>',
     }
     await seedFrames([source])
-    await page.evaluate(async () => {
-      window.drawingHarness.viewport({ x: 0, y: 0, zoom: 2 })
-      const world = document.querySelector<HTMLElement>('.world')!
-      while (world.style.zoom !== '2') await new Promise((r) => requestAnimationFrame(r))
-    })
+    await page.evaluate(() => window.drawingHarness.viewport({ x: 0, y: 0, zoom: 2 }))
+    await page.waitForFunction(
+      () => document.querySelector<HTMLIFrameElement>('iframe[title="Source"]')?.style.zoom === '2',
+    )
     const drawing = await visibleDrawing('Source')
     await page.mouse.move(drawing.x + drawing.width / 2, drawing.y + drawing.height / 2)
     await page.mouse.down()
@@ -183,8 +217,7 @@ describe.skipIf(!findBrowserPath())('drawing on the canvas', { timeout: 30_000 }
     await page.keyboard.press('Escape')
     await page.mouse.up()
     await expect.poll(visibility).toBe('visible')
-    // Chromium takes the world's 2x layout zoom as the preview's pixel density,
-    // as it does for frames, so the drawing keeps its design width and sharpness
+    // The copy gets the same density as the source and keeps its design width.
     expect(inside).toEqual({ width: 60, dpr: 2 })
     expect(moving.width).toBeCloseTo(drawing.width, 1)
   })
@@ -314,12 +347,16 @@ describe.skipIf(!findBrowserPath())('drawing on the canvas', { timeout: 30_000 }
     )
   })
 
-  it('keeps a peer cursor on its spot while the world switches layout zoom', async () => {
+  it('keeps a peer cursor on its spot while a frame switches density', async () => {
+    await page.click('[aria-label="Frame"]')
+    await drag([200, 200], [600, 600])
+    await waitForFrames(1)
     await page.evaluate(() => {
       window.drawingHarness.peer({ x: 200, y: 150 })
       window.drawingHarness.viewport({ x: 0, y: 0, zoom: 1 })
     })
-    await page.waitForFunction(() => (document.querySelector('.world') as HTMLElement).style.zoom === '1')
+    const documentFrame = (await (await page.waitForSelector('iframe[title="Frame"]'))!.contentFrame())!
+    await documentFrame.waitForFunction(() => devicePixelRatio === 1)
     // sample every frame across the switch: the cursor's transition used to
     // replay its translate from the old zoom while the world snapped
     const maxError = await page.evaluate(async () => {
@@ -336,8 +373,8 @@ describe.skipIf(!findBrowserPath())('drawing on the canvas', { timeout: 30_000 }
       }
       tick()
       window.drawingHarness.viewport({ x: -50, y: 0, zoom: 2.4 })
-      // Chromium lays the world out at the whole zoom above the camera's
-      while (world.style.zoom !== '3') await new Promise((r) => requestAnimationFrame(r))
+      const frame = world.querySelector<HTMLIFrameElement>('iframe[title="Frame"]')!
+      while (frame.style.zoom !== '3') await new Promise((r) => requestAnimationFrame(r))
       await new Promise((r) => setTimeout(r, 150))
       sampling = false
       return worst

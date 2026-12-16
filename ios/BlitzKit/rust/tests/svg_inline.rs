@@ -60,7 +60,7 @@ fn custom_properties_resolve_in_inline_style() {
 
 #[test]
 fn stroke_properties_from_css_reach_the_path() {
-    // A 30px current-colour stroke along y=50; without the CSS it is a 1px black line.
+    // A 30px current-color stroke along y=50; without the CSS it is a 1px black line.
     let html = "<style>.l{fill:none;stroke:currentColor;stroke-width:30}</style>\
         <svg width='100' height='100' viewBox='0 0 100 100' style='color:red'><path class='l' d='M0 50H100'/></svg>";
     assert_eq!(pixel(html, 50, 40), RED);

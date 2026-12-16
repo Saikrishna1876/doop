@@ -9,10 +9,12 @@ import {
 } from 'react'
 import type { Frame } from '../../shared/types'
 import { useStore } from '../lib/store'
+import { useCamera } from '../lib/camera'
 import { currentPageCanvas } from '../lib/pages'
 import { commentsVerdict, htmlVerdict, shapesInside } from '../lib/canvasGroups'
 import { isDrawingTool, resolvePointerAction, type DrawingTool } from '../lib/tools'
 import { gesture } from '../lib/gesture'
+import { endOpenTextEdit, textEditUnder } from '../lib/textToolTarget'
 import { visibleGuides } from '../lib/guides'
 import { snapPointToGuides } from '../lib/snap'
 import { isTypingTarget } from '../lib/keys'
@@ -52,12 +54,15 @@ export function useCanvasDrawing(stage: RefObject<HTMLDivElement | null>) {
   const draftRef = useRef<Draft | null>(null)
   const cleanup = useRef<(() => void) | null>(null)
   const lastPathPress = useRef(0)
+  /* the press a Text tool click's question to its frame belongs to */
+  const textPress = useRef(0)
   const [hover, setHover] = useState<(Point & { unsnapped?: boolean }) | null>(null)
   const setDraft = useCallback((value: Draft | null) => {
     draftRef.current = value
     renderDraft(value)
   }, [])
   const cancel = useCallback(() => {
+    textPress.current += 1
     cleanup.current?.()
     cleanup.current = null
     lastPathPress.current = 0
@@ -137,14 +142,14 @@ export function useCanvasDrawing(stage: RefObject<HTMLDivElement | null>) {
 
   function toWorld(clientX: number, clientY: number): Point {
     const rect = stage.current!.getBoundingClientRect()
-    const vp = useStore.getState().viewport
+    const vp = useCamera.getState().viewport
     return { x: (clientX - rect.left - vp.x) / vp.zoom, y: (clientY - rect.top - vp.y) / vp.zoom }
   }
   /** The world point under the pointer, pulled onto the ruler guides unless
    *  Alt is held — the same bypass as the pen's anchor snapping. */
   function snappedWorld(ev: { clientX: number; clientY: number; altKey: boolean }): Point {
     const at = toWorld(ev.clientX, ev.clientY)
-    return ev.altKey ? at : snapPointToGuides(at, visibleGuides(), useStore.getState().viewport.zoom)
+    return ev.altKey ? at : snapPointToGuides(at, visibleGuides(), useCamera.getState().viewport.zoom)
   }
 
   function onPointerDown(e: ReactPointerEvent<HTMLDivElement>) {
@@ -177,13 +182,15 @@ export function useCanvasDrawing(stage: RefObject<HTMLDivElement | null>) {
       finish()
       return
     }
+    /* a press outside the text being edited ends the edit, and nothing more */
+    if (tool === 'text' && endOpenTextEdit()) return
     const start = snappedWorld(e)
     const target = draftRef.current?.target ?? drawingTarget(start, tool)
     if (!target) return
     s.setFollowing(null)
     if (tool === 'path') {
       const points = draftRef.current?.drawing.points ?? []
-      const zoom = s.viewport.zoom
+      const zoom = useCamera.getState().viewport.zoom
       /* the path's own anchors pull harder than the guides do */
       const snapped = e.altKey ? null : nearestPathAnchor(points, toWorld(e.clientX, e.clientY), zoom)
       const placed = snapped === null ? start : { x: points[snapped]!.x, y: points[snapped]!.y }
@@ -212,7 +219,7 @@ export function useCanvasDrawing(stage: RefObject<HTMLDivElement | null>) {
         const at = toWorld(ev.clientX, ev.clientY)
         let dx = at.x - start.x
         let dy = at.y - start.y
-        if (Math.hypot(dx, dy) * useStore.getState().viewport.zoom < 3) return
+        if (Math.hypot(dx, dy) * useCamera.getState().viewport.zoom < 3) return
         if (ev.shiftKey) {
           const angle = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4)
           const length = Math.hypot(dx, dy)
@@ -248,6 +255,12 @@ export function useCanvasDrawing(stage: RefObject<HTMLDivElement | null>) {
     }
     cancel()
     const drawTool: DrawingTool = tool
+    /* the Text tool on a text layer edits it rather than drawing a new text
+       over it: the frame under the press is asked what is there now (the
+       hover's outline may be from another spot, or there may be none yet, as
+       on a first tap), and a click waits on its answer before drawing */
+    const press = textPress.current
+    const textUnder = tool === 'text' ? textEditUnder(e.clientX, e.clientY).catch(() => null) : Promise.resolve(null)
     setDraft({
       target,
       drawing: drawingBounds(tool, start, start),
@@ -269,11 +282,20 @@ export function useCanvasDrawing(stage: RefObject<HTMLDivElement | null>) {
       if (ev.pointerId !== pointerId) return
       if (gesture.pinching) return cancel()
       const end = snappedWorld(ev)
-      const clicked = Math.hypot(end.x - start.x, end.y - start.y) * useStore.getState().viewport.zoom < 3
+      const clicked = Math.hypot(end.x - start.x, end.y - start.y) * useCamera.getState().viewport.zoom < 3
       const drawing = clicked ? defaultDrawing(drawTool, start) : drawingBounds(drawTool, start, end, ev.shiftKey)
       cleanup.current?.()
       cleanup.current = null
       if (drawing.width < 1 || drawing.height < 1) return cancel()
+      if (drawTool === 'text' && clicked) {
+        void textUnder.then((editText) => {
+          if (textPress.current !== press) return
+          if (!editText) return setDraft({ target: target!, drawing, typing: true, wrap: false })
+          cancel()
+          editText()
+        })
+        return
+      }
       setDraft({ target: target!, drawing, typing: tool === 'text', wrap: !clicked })
       if (tool !== 'text') finish()
     }
@@ -327,15 +349,18 @@ export function useCanvasDrawing(stage: RefObject<HTMLDivElement | null>) {
       ))}
     </>
   )
-  const penZoom = useStore((s) => s.viewport.zoom)
   /* what the pen's badge says a press would do: close the path, land on an
-     anchor it already placed, or just add the next point */
-  const penCursor = (() => {
-    const points = draft?.drawing.tool === 'path' ? (draft.drawing.points ?? []) : []
-    const snapped = hover && !hover.unsnapped && points.length ? nearestPathAnchor(points, hover, penZoom) : null
+     anchor it already placed, or just add the next point. The answer depends
+     on the zoom, so it is worked out inside the selector: the Stage, which
+     calls this hook, renders again only when the badge changes, never on a
+     zoom step alone */
+  const penPoints = draft?.drawing.tool === 'path' ? (draft.drawing.points ?? []) : []
+  const penCursor = useCamera((s) => {
+    const snapped =
+      hover && !hover.unsnapped && penPoints.length ? nearestPathAnchor(penPoints, hover, s.viewport.zoom) : null
     if (snapped === null) return 'pen' as const
-    return snapped === 0 && points.length >= 2 ? ('pen-close' as const) : ('pen-anchor' as const)
-  })()
+    return snapped === 0 && penPoints.length >= 2 ? ('pen-close' as const) : ('pen-anchor' as const)
+  })
   return {
     preview,
     penCursor,
@@ -371,10 +396,14 @@ function DrawingPreview({
   onText: (text: string, height: number) => void
   onFinish: () => void
 }) {
-  const zoom = useStore((s) => s.viewport.zoom)
+  const d = draft.drawing
+  /* the anchor the pointer snaps to depends on the zoom, so it is worked out
+     inside the selector: a zoom step renders this only when the anchor changes */
+  const snapped = useCamera((s) =>
+    d.tool === 'path' && hover && !hover.unsnapped ? nearestPathAnchor(d.points ?? [], hover, s.viewport.zoom) : null,
+  )
   const t = useT()
   const paper = usePaper()
-  const d = draft.drawing
   const ink = drawingInk(draft.target, paper.tone)
   if (draft.typing)
     return (
@@ -403,7 +432,6 @@ function DrawingPreview({
     )
   if (d.tool === 'path') {
     const points = d.points ?? []
-    const snapped = hover && !hover.unsnapped ? nearestPathAnchor(points, hover, zoom) : null
     const closing = snapped === 0 && points.length >= 2
     const at = snapped === null ? hover : { x: points[snapped]!.x, y: points[snapped]!.y }
     const preview = pathDrawing(at && !d.closed && !closing ? [...points, at] : points, d.closed || closing)

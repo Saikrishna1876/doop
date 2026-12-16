@@ -1,7 +1,7 @@
 import { placeInHead } from './htmlSlots.ts'
 
 /**
- * Design tokens: a canvas's named design values (colours, spacing, radii,
+ * Design tokens: a canvas's named design values (colors, spacing, radii,
  * type), each a CSS custom property a frame uses by writing `var(--name)`.
  * The vocabulary is Paper's eleven token types, so an agent that knows
  * Paper's tools can call ours with the same payload, and the names follow
@@ -115,7 +115,8 @@ export interface TokenEdit {
 
 /** What one entry of a create or set batch came to; errors ride in-band. */
 export type TokenResult =
-  { name: string; result: 'created' | 'updated' | 'deleted' } | { name: string; result: 'error'; message: string }
+  | { name: string; result: 'created' | 'updated' | 'deleted' }
+  | { name: string; result: 'error'; message: string }
 
 export const MAX_TOKENS = 500
 const MAX_TOKEN_VALUE = 512
@@ -226,7 +227,7 @@ export function tokensUsedBy(html: string, tokens: readonly DesignToken[]): Desi
     wanted.add(name)
     const token = tokens.find((t) => t.name === name)
     /* every var() inside a value counts, not only a whole-value alias: a
-       colour such as color-mix(in srgb, var(--ink) 50%, white) needs --ink */
+       color such as color-mix(in srgb, var(--ink) 50%, white) needs --ink */
     for (const value of [token?.value ?? '', ...Object.values(token?.themes ?? {})]) {
       for (const ref of referencedTokens(value)) queue.push(ref)
     }
@@ -346,7 +347,7 @@ export function withFrameTheme(html: string, theme: string | null): string {
   return `${html.slice(0, root.index)}${tag}${html.slice(root.index + root[0].length)}`
 }
 
-/** A name under its type's Tailwind namespace: `--primary` as a colour is
+/** A name under its type's Tailwind namespace: `--primary` as a color is
  *  `--color-primary`; a name already there is kept. */
 export function tailwindName(token: Pick<DesignToken, 'name' | 'type'>): string {
   const prefix = TOKEN_NAMESPACE[token.type]
@@ -391,7 +392,7 @@ export function tokensTailwind(tokens: readonly DesignToken[], themeOrder: reado
 }
 
 const TYPE_LABEL: Record<TokenType, string> = {
-  color: 'Colour',
+  color: 'Color',
   opacity: 'Opacity',
   radius: 'Radius',
   spacing: 'Spacing',

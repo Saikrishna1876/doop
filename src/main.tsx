@@ -15,8 +15,19 @@ installTranslateGuard()
 initDesktopShell()
 initTheme()
 
+/* `bun run local`'s sign-in link (src/lib/localSignIn.ts), redeemed before the app asks who is signed in. Only a
+   dev server or a build made with VITE_LOCAL_SIGN_IN=true (`bun run local up --prod`) has it: in any other build
+   the condition is false at build time, and the module is left out of the bundle. */
+const localSignIn =
+  import.meta.env.DEV || import.meta.env.VITE_LOCAL_SIGN_IN === 'true'
+    ? import('./lib/localSignIn')
+        .then((module) => module.redeemLocalSignIn())
+        /* the app opens whatever came of it, signed out at worst */
+        .catch(() => undefined)
+    : undefined
+
 /* the language is settled first, so the first paint already speaks it */
-void initLocale().then(() =>
+void Promise.all([initLocale(), localSignIn]).then(() =>
   ReactDOM.createRoot(document.getElementById('root')!).render(
     <React.StrictMode>
       <TooltipProvider>

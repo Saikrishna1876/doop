@@ -10,6 +10,8 @@ vi.mock('../server/db/persist.ts', () => ({
   saveTask: () => {},
   saveFeedback: () => {},
   saveComment: () => {},
+  readComments: async () => [],
+  hasOpenAgentComments: async () => false,
   saveActivity: () => {},
   saveDecision: () => {},
   saveProposal: () => {},
@@ -22,6 +24,7 @@ vi.mock('../server/db/persist.ts', () => ({
   saveCanvasCopy: async () => {},
   saveFrameVersion: () => {},
   frameWritePending: () => false,
+  componentWritePending: () => false,
 }))
 vi.mock('../server/fonts.ts', () => ({ fontsForCanvas: () => [] }))
 

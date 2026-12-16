@@ -14,6 +14,7 @@ import {
 import { measurePointer, useMeasureKey, type MeasurePointer } from '@/lib/measureKey'
 import { boundsOf } from '@/lib/rulers'
 import { pickedSelectors, useStore } from '@/lib/store'
+import { useCamera } from '@/lib/camera'
 
 /* how far past its frame's edge a picked element's grips can be pointed at, in screen px */
 const GRIP_REACH = 12
@@ -39,7 +40,7 @@ async function measureElementAt(world: { x: number; y: number }): Promise<Shown 
   const frame = picked && s.canvas?.frames.find((f) => f.id === picked.frameId)
   if (!picked || !frame) return null
   const at = frameDesignPoint(world, frame)
-  const reach = GRIP_REACH / s.viewport.zoom
+  const reach = GRIP_REACH / useCamera.getState().viewport.zoom
   if (at.x < -reach || at.y < -reach || at.x > frame.width + reach || at.y > frame.height + reach)
     return measureFramesAt(world)
   const reply = await measureElement(frame.id, picked.selector, at, pickedSelectors(s))
@@ -126,19 +127,20 @@ function Measuring() {
     const unsubscribe = useStore.subscribe((s, was) => {
       if (
         s.canvas !== was.canvas ||
-        s.viewport !== was.viewport ||
         s.selectedIds !== was.selectedIds ||
         s.selectedElement !== was.selectedElement ||
         s.selectedElements !== was.selectedElements
       )
         queue()
     })
+    const unsubscribeCamera = useCamera.subscribe(queue)
     return () => {
       request += 1
       cancelAnimationFrame(queued)
       for (const type of pointerEvents) window.removeEventListener(type, queue, { capture: true })
       document.documentElement.removeEventListener('pointerleave', queue)
       unsubscribe()
+      unsubscribeCamera()
     }
   }, [])
 

@@ -216,8 +216,83 @@ function layerChildren(el: Element): LayerNode[] {
 /** The frame's layer tree: the body's children, in document order. */
 export function buildLayerTree(html: string): LayerNode[] {
   if (!html) return []
-  const doc = new DOMParser().parseFromString(html, 'text/html')
-  return layerChildren(doc.body)
+  return layerChildren(readDocument(html).body)
+}
+
+/* Every view of one frame's layers (the Layers panel, the element panel, the
+   composer's chip) reads the same tree, built once per change of the frame's
+   HTML. One tree per frame, its current HTML's. The trees a view holds (the
+   Layers panel: the frames its last walk read, open or searched) stay, since its
+   rows keep them alive anyway; the others go, least recently read first, once
+   the HTML they were built from passes the budget: a tree weighs about twice
+   that HTML, so trees no view holds weigh some 8 MB at most however many frames
+   a canvas has. A walk drops nothing until it ends, and a read drops only after
+   building a tree: a hit costs no scan of the others. Nothing changes a tree
+   once built. */
+const TREE_HTML_BUDGET = 4 * 1024 * 1024
+const trees = new Map<string, { html: string; tree: LayerNode[] }>()
+const holds = new Map<string, Set<string>>()
+let holding: Set<string> | null = null
+
+/** `buildLayerTree` of the frame's HTML, shared with every other reader of it. */
+export function layerTreeOf(frame: { id: string; html: string }): LayerNode[] {
+  const hit = trees.get(frame.id)
+  trees.delete(frame.id)
+  holding?.add(frame.id)
+  if (hit?.html === frame.html) {
+    trees.set(frame.id, hit)
+    return hit.tree
+  }
+  const tree = buildLayerTree(frame.html)
+  trees.set(frame.id, { html: frame.html, tree })
+  if (!holding) dropUnheldTrees(frame.id)
+  return tree
+}
+
+/** Runs `read`, then holds the trees it read for `holder` in place of what it held before. */
+export function holdingLayerTrees<T>(holder: string, read: () => T): T {
+  const ids = new Set<string>()
+  holding = ids
+  try {
+    return read()
+  } finally {
+    holding = null
+    holds.set(holder, ids)
+    dropUnheldTrees()
+  }
+}
+
+export function releaseLayerTrees(holder: string) {
+  holds.delete(holder)
+  dropUnheldTrees()
+}
+
+/** Drops the least recently read trees no view holds until their HTML is within the budget. */
+function dropUnheldTrees(justRead?: string) {
+  const held = new Set<string>()
+  for (const ids of holds.values()) for (const id of ids) held.add(id)
+  const unheld = [...trees].filter(([id]) => !held.has(id))
+  let over = unheld.reduce((sum, [, entry]) => sum + entry.html.length, -TREE_HTML_BUDGET)
+  for (const [id, entry] of unheld) {
+    if (over <= 0) break
+    if (id === justRead) continue
+    trees.delete(id)
+    over -= entry.html.length
+  }
+}
+
+/* The last document parsed for reading, so the questions a panel or a menu asks
+   about one frame (hidden? locked? holds text?) and the tree built from it share
+   one parse. One document only: it weighs about four times its HTML. */
+let lastRead: { html: string; doc: Document } | null = null
+
+/** A parsed document of `html` to read from, shared with every other reader:
+ *  never change it. A change goes through `parse`, which gives its own. */
+export function readDocument(html: string): Document {
+  if (lastRead?.html === html) return lastRead.doc
+  const doc = parse(html)
+  lastRead = { html, doc }
+  return doc
 }
 
 /** Keep the nodes whose label or detail matches `query`, plus their ancestors. */
@@ -252,11 +327,11 @@ function find(doc: Document, selector: string): Element | null {
 }
 
 export function elementHtml(html: string, selector: string): string | null {
-  return find(parse(html), selector)?.outerHTML ?? null
+  return find(readDocument(html), selector)?.outerHTML ?? null
 }
 
 export function elementName(html: string, selector: string): string | null {
-  return find(parse(html), selector)?.getAttribute(DOOP_ATTR.name) ?? null
+  return find(readDocument(html), selector)?.getAttribute(DOOP_ATTR.name) ?? null
 }
 
 /** Compare a queued rename's document while allowing earlier renames to
@@ -271,7 +346,7 @@ export function htmlWithoutLayerNames(html: string): string {
 
 /** The `data-doop-id` the element at `selector` carries, or null. */
 export function elementIdAt(html: string, selector: string): string | null {
-  return find(parse(html), selector)?.getAttribute(DOOP_ATTR.id) ?? null
+  return find(readDocument(html), selector)?.getAttribute(DOOP_ATTR.id) ?? null
 }
 
 /** An element id no element in `html` carries yet. */
@@ -309,7 +384,7 @@ export function setElementName(html: string, selector: string, name: string | nu
  *  element's own attribute only (what a toggle flips). A selector that no
  *  longer resolves is not locked (there is nothing to protect). */
 export function isElementLocked(html: string, selector: string, own = false): boolean {
-  const el = find(parse(html), selector)
+  const el = find(readDocument(html), selector)
   if (!el) return false
   return own ? el.hasAttribute(DOOP_ATTR.locked) : !!el.closest(`[${DOOP_ATTR.locked}]`)
 }
@@ -424,7 +499,7 @@ export function replaceElement(html: string, selector: string, outerHtml: string
 
 /** Whether the element is hidden; null when the selector no longer resolves. */
 export function isElementHidden(html: string, selector: string): boolean | null {
-  const el = find(parse(html), selector)
+  const el = find(readDocument(html), selector)
   return el ? el.hasAttribute(DOOP_ATTR.hidden) : null
 }
 

@@ -1,11 +1,13 @@
 import { AppIcon } from './ui/brand-mark'
 import { LocalClaudeRow } from './LocalClaude'
+import { CliAgentRow, useCliAgentConnected } from './CliAgentRow'
 import { isDesktopShell } from '../lib/shell'
 import { Fragment, useCallback, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import { api } from '../lib/api'
 import type { AgentModelCatalog, AgentModelOption, DeviceFlow, ModelAccountKind, ModelAccounts } from '../lib/api'
 import type { RunnerProvider } from '../../shared/agentRunner'
+import { isLocalProvider } from '../../shared/localAgent'
 import { AvailableRow, ConnectionRow, FieldError, ConnectionSection, ModelSelect } from './ConnectionTable'
 import { CustomProviderForm } from './CustomProviderForm'
 import { drawsOnly, isCustomProviderKind, type CustomProviderKind } from '../../shared/customProvider'
@@ -202,6 +204,7 @@ export function ModelAccountPanel({ onChange }: { onChange?: () => void }) {
   const desktop = isDesktopShell()
   const { view, refresh, set } = useModelAccounts()
   const localState = useLocalAgent()
+  const openCodeConnected = useCliAgentConnected('opencode')
   const [showKey, setShowKey] = useState<false | Exclude<ModelAccountKind, 'chatgpt'>>(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -437,7 +440,7 @@ export function ModelAccountPanel({ onChange }: { onChange?: () => void }) {
     )
   const makeDefault = (provider: RunnerProvider) =>
     act(
-      provider === 'claude-local' ? null : provider,
+      isLocalProvider(provider) ? null : provider,
       () => api.setDefaultRunner(provider),
       () => posthog.capture('agent_default_changed', { provider }),
     )
@@ -1062,6 +1065,18 @@ export function ModelAccountPanel({ onChange }: { onChange?: () => void }) {
     /* the Plan's row decides for itself whether it is a row or a card; the
        pane only needs to know which part it belongs in */
     { connected: planConnected, node: <LocalClaudeRow key="claude-local" {...planRowProps} /> },
+    {
+      connected: openCodeConnected,
+      node: (
+        <CliAgentRow
+          key="opencode-local"
+          agent="opencode"
+          isDefault={view.default === 'opencode-local'}
+          onMakeDefault={() => void makeDefault('opencode-local')}
+          onChange={refresh}
+        />
+      ),
+    },
     keyRow({
       kind: 'anthropic-key',
       title: t('models.claudeKeyTitle'),

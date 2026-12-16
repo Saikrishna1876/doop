@@ -114,31 +114,6 @@ describe('a hollow component', () => {
   })
 })
 
-describe('healing hollow components after boot', () => {
-  it('gives each its markup back from its main and leaves its instances as they are', async () => {
-    const { canvas, def, main, page } = setup()
-    const pageBefore = html(page.id)
-    const mainBefore = html(main.id)
-    const { healed, failed } = await actions.healHollowComponents()
-    expect(healed).toBeGreaterThanOrEqual(1)
-    expect(failed).toBe(0)
-    const now = store.getComponents(canvas.id).find((d) => d.id === def.id)!
-    expect(now.template).toContain('Buy')
-    expect(now.css).toContain('teal')
-    expect(now.mainFrameId).toBe(main.id)
-    expect(html(page.id)).toBe(pageBefore)
-    expect(html(main.id)).toBe(mainBefore)
-  })
-
-  it('counts one whose main is gone, and leaves it be', async () => {
-    const { canvas, def, main } = setup()
-    actions.updateFrame(main.id, { html: doc('<p>no main any more</p>') }, actor)
-    const result = await actions.healHollowComponents()
-    expect(result.noMain).toBeGreaterThanOrEqual(1)
-    expect(store.getComponents(canvas.id).find((d) => d.id === def.id)!.template).toBe('')
-  })
-})
-
 /** A Card whose main nests a Button, a page using the Card, and a frame holding another
  *  component's main beside a Card. Then the Button and the Badge lose their markup. */
 function nested() {
@@ -201,31 +176,5 @@ describe('an instance holding one of a hollow component', () => {
     const { mixed } = nested()
     actions.updateFrame(mixed.id, { html: html(mixed.id).replace('<p>text</p>', '<p>moved</p>') }, actor)
     expect(html(mixed.id)).toContain('Inside')
-  })
-
-  it('is left as it is when the frame it shares with a hollow main is healed', async () => {
-    const { canvas, badge, mixed } = nested()
-    const before = html(mixed.id)
-    await actions.healHollowComponents()
-    expect(store.getComponents(canvas.id).find((d) => d.id === badge.id)!.template).toContain('New')
-    expect(html(mixed.id)).toBe(before)
-  })
-})
-
-describe('healing, when a canvas does not load', () => {
-  it('counts its definitions as failed and goes on with the other canvases', async () => {
-    const broken = setup()
-    const fine = setup()
-    const load = store.withCanvas.bind(store)
-    const spy = vi
-      .spyOn(store, 'withCanvas')
-      .mockImplementation((id, work) =>
-        id === broken.canvas.id ? Promise.reject(new Error('read failed')) : load(id, work),
-      )
-    vi.spyOn(console, 'error').mockImplementation(() => {})
-    const result = await actions.healHollowComponents()
-    expect(result.failed).toBeGreaterThanOrEqual(1)
-    expect(store.getComponents(fine.canvas.id).find((d) => d.id === fine.def.id)!.template).toContain('Buy')
-    spy.mockRestore()
   })
 })

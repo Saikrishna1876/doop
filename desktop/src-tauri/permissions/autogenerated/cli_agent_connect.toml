@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cli-agent-connect"
+description = "Enables the cli_agent_connect command without any pre-configured scope."
+commands.allow = ["cli_agent_connect"]
+
+[[permission]]
+identifier = "deny-cli-agent-connect"
+description = "Denies the cli_agent_connect command without any pre-configured scope."
+commands.deny = ["cli_agent_connect"]

@@ -22,7 +22,7 @@ export const MIN_FRAME_SIZE = 1
 /** The rect a drag on `handle` asks for, in whole world px: the size grows
  *  along the handle's axes (Shift keeps the aspect ratio), and a west or
  *  north edge moves so the opposite edge stays where it was. From the centre
- *  (⌥, as in Figma) the opposite edges move as far the other way, so the
+ *  (⌥) the opposite edges move as far the other way, so the
  *  centre stays where it was. */
 export function resizeFrameRect(
   handle: ResizeHandle,
@@ -51,7 +51,7 @@ export function resizeFrameRect(
 
 /** Where a resized box sits: a west or north pull keeps the opposite edge
  *  still. An edge grip with the ratio kept also changes the other axis, which
- *  then grows or shrinks about the opposite edge's centre, as in Figma. */
+ *  then grows or shrinks about the opposite edge's centre. */
 function anchored(
   handle: ResizeHandle,
   orig: FrameRect,

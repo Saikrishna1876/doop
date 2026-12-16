@@ -290,6 +290,7 @@ describe.skipIf(!findBrowserPath())('drawing on the canvas', { timeout: 30_000 }
         const before = await visibleDrawing('Layers', '#rect')
         const iframe = (await (await page.$('iframe[title="Layers"]'))!.contentFrame())!
         await iframe.evaluate((message) => {
+          delete document.body.dataset.held
           delete document.body.dataset.replied
           window.addEventListener(
             'message',
@@ -298,6 +299,7 @@ describe.skipIf(!findBrowserPath())('drawing on the canvas', { timeout: 30_000 }
                 return
               event.stopImmediatePropagation()
               window.removeEventListener('message', delay, true)
+              document.body.dataset.held = 'true'
               setTimeout(() => {
                 window.dispatchEvent(new MessageEvent('message', { data: event.data, source: event.source }))
                 document.body.dataset.replied = 'true'
@@ -310,7 +312,14 @@ describe.skipIf(!findBrowserPath())('drawing on the canvas', { timeout: 30_000 }
         await page.mouse.move(before.x + 40, before.y + 40)
         await page.mouse.down()
         await page.mouse.move(before.x + 100, before.y + 70, { steps: 3 })
-        if (cancel) await page.keyboard.press('Escape')
+        if (cancel) {
+          /* Escape while the message is held, as the test means: on a busy
+             runner the drag can still be waiting for the reseeded document
+             when the keys arrive, and an Escape then ends it before the
+             message is ever sent, leaving no reply to wait for */
+          await iframe.waitForFunction(() => document.body.dataset.held === 'true')
+          await page.keyboard.press('Escape')
+        }
         await page.mouse.up()
         await iframe.waitForFunction(() => document.body.dataset.replied === 'true')
         await expect

@@ -404,7 +404,7 @@ describe('scopeMarkup and renameInCss', () => {
     )
   })
 
-  it('leaves colours alone when an id looks like one', () => {
+  it('leaves colors alone when an id looks like one', () => {
     expect(
       renameInCss('#abc { --ink: #abc; color: #abc; } @media (x) { #abc { fill: url(#abc) } }', { abc: 'abc-copy' }),
     ).toBe('#abc-copy { --ink: #abc; color: #abc; } @media (x) { #abc-copy { fill: url(#abc-copy) } }')

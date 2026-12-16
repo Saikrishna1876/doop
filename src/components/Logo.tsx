@@ -24,7 +24,7 @@ const HOP_HEADROOM = 12
 
 /** The bare Disc-D, no tile: the glyph that stands for a Doop agent inline
  *  next to text (presence chips, cursor pills, activity rows). Inherits the
- *  text colour unless a fill is given. The viewBox crops to the mark itself
+ *  text color unless a fill is given. The viewBox crops to the mark itself
  *  so it sits on the text baseline like a letter.
  *
  *  `animated` makes the dot hop (the loading mark, as the home greeting wears

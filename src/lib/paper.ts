@@ -4,7 +4,7 @@ import type { ClientCanvas } from '../../shared/types'
 import { useStore } from './store'
 import { getTheme, resolveTheme, useTheme, type ResolvedTheme } from './theme'
 
-/** What the canvas behind a page's frames looks like: its own colour when
+/** What the canvas behind a page's frames looks like: its own color when
  *  the page has one, else the theme paper; and whether light or dark ink
  *  reads on it. */
 export interface Paper {

@@ -159,7 +159,7 @@ private struct SignInView: View {
                         }
                     } label: {
                         // The app tints with .primary, which is white in dark mode, so the label
-                        // takes the background colour rather than the prominent style's white.
+                        // takes the background color rather than the prominent style's white.
                         HStack { Spacer(); if submitting { ProgressView().tint(Color(uiColor: .systemBackground)) }; Text(registering ? "Create account" : "Sign in").bold(); Spacer() }.padding(.vertical, 8)
                             .foregroundStyle(Color(uiColor: .systemBackground))
                     }
@@ -438,7 +438,7 @@ private struct CanvasCard: View {
                         AsyncImage(url: origin.appendingPathComponent("i/\(frameID).jpg").appending(queryItems: [URLQueryItem(name: "preview", value: "")])) { image in
                             // `clipped()` hides the overflow but does not shrink the hit area: a tall
                             // page filled to the card's width reached over the cards above it.
-                            image.resizable().scaledToFill()
+                            image.resizable().aspectRatio(contentMode: canvas.fitPreview == true ? .fit : .fill)
                                 .frame(width: geometry.size.width, height: geometry.size.height).clipped()
                                 .allowsHitTesting(false)
                         } placeholder: {

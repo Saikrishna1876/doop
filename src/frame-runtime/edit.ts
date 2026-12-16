@@ -1,10 +1,11 @@
 import { bleed, viewX } from './bleed'
 import { postToEditor, sendToEditor, runtimePort } from './channel'
-import { isLocked, LOCKED } from './dom'
+import { candidate } from './textCandidate'
 import { hitInfo, type HitInfo } from './hit'
 import { serialize } from './serialize'
 import { applyCursor } from './sheets'
-import { forgetTextRange, normalizeTextParagraph, paragraphStyleDiff, postTextState, prepareText } from './text'
+import { normalizeTextParagraph, paragraphStyleDiff, prepareText } from './paragraphs'
+import { activeEl, editing, forgetTextRange, postTextState, setActiveElement, setEditing } from './textSelection'
 import { clearTimeout, setTimeout, wakePreviewAnimation } from './timers'
 import { DOOP_ATTR } from '../../shared/doopAttrs'
 
@@ -15,9 +16,6 @@ import { DOOP_ATTR } from '../../shared/doopAttrs'
    debounce-serialize back to the parent, which saves them through the
    normal frame-update path. */
 
-export let editing = false
-/** the element being typed in */
-export let activeEl: HTMLElement | null = null
 /** a typed edit's save, waiting for the typing to pause */
 export let editTimer: number | null = null
 
@@ -40,42 +38,6 @@ const EDIT_CSS =
   '[data-v-hover] a[href],[data-v-hover] a[href] *,[data-v-active] a[href],[data-v-active] a[href] *{cursor:text}' +
   '[data-v-active]:focus{outline:none!important}'
 
-export function hasOwnText(el: Element): boolean {
-  for (let n = el.firstChild; n; n = n.nextSibling) {
-    if (n.nodeType === 3 && n.nodeValue!.replace(/[\s ]+/g, '')) return true
-  }
-  return false
-}
-
-/* nearest ancestor (incl. self) that directly contains visible text */
-export function candidate(start: EventTarget | Node | null): HTMLElement | null {
-  const node = start as Node | null
-  let el = (node && node.nodeType === 3 ? node.parentElement : node) as HTMLElement | null
-  if (isLocked(el)) return null
-  if (activeEl && activeEl.contains(el)) return activeEl
-  const root = el && el.closest<HTMLElement>(`[${DOOP_ATTR.text}],[${DOOP_ATTR.drawing}="text"]`)
-  if (root && !root.querySelector(LOCKED)) return root
-  while (el && el !== document.body && el !== document.documentElement) {
-    if (hasOwnText(el)) {
-      // Inline formatting belongs to its surrounding text block on re-entry.
-      while (
-        el.parentElement &&
-        el.parentElement !== document.body &&
-        getComputedStyle(el).display === 'inline' &&
-        !el.parentElement.querySelector(LOCKED)
-      )
-        el = el.parentElement
-      if (el.tagName === 'LI') {
-        const list = el.closest<HTMLElement>('ul,ol')
-        return list && !list.querySelector(LOCKED) ? list : el
-      }
-      return el
-    }
-    el = el.parentElement
-  }
-  return null
-}
-
 function clearHover(): void {
   const h = document.querySelector('[data-v-hover]')
   if (h) h.removeAttribute('data-v-hover')
@@ -85,12 +47,12 @@ export function deactivate(): void {
   if (!activeEl) return
   const normalized = normalizeTextParagraph(activeEl, paragraphStyleDiff(activeEl))
   if (normalized !== activeEl) {
-    activeEl = normalized
+    setActiveElement(normalized)
     postActive() // keep the selected layer's selector in sync with its new tag
   }
   activeEl.removeAttribute('contenteditable')
   activeEl.removeAttribute('data-v-active')
-  activeEl = null
+  setActiveElement(null)
   forgetTextRange()
   /* the edit's highlight goes with it: a click outside the frame (or
      Escape) ends the edit, and the text must not stay selected */
@@ -110,7 +72,7 @@ function postActive(): void {
   postTextState()
 }
 
-function placeCaret(x: number, y: number): void {
+export function placeCaret(x: number, y: number): void {
   let r: Range | null = null
   if (document.caretRangeFromPoint) {
     r = document.caretRangeFromPoint(viewX(x), viewX(y))
@@ -132,7 +94,7 @@ function placeCaret(x: number, y: number): void {
 export function activate(el: HTMLElement, x: number, y: number, keepSelection: boolean): void {
   if (activeEl !== el) {
     deactivate()
-    activeEl = el
+    setActiveElement(el)
     el.removeAttribute('data-v-hover')
     el.setAttribute('data-v-active', '1')
     prepareText(el)
@@ -177,7 +139,7 @@ export function postEdited(discrete?: boolean): void {
 
 export function setEdit(on: boolean): void {
   if (on === editing) return
-  editing = on
+  setEditing(on)
   applyCursor()
   if (on) {
     wakePreviewAnimation()
@@ -224,8 +186,7 @@ export function installEdit(): void {
       ev.stopPropagation()
       const el = candidate(ev.target)
       if (el) activate(el, ev.clientX - bleed, ev.clientY - bleed, ev.detail > 1)
-      else if (pressedEditable)
-        return // the end of a text drag: keep the selection
+      else if (pressedEditable) return // the end of a text drag: keep the selection
       else {
         /* a click on nothing editable ends the edit, as a click outside a text
            box does in Figma. Only deactivating looked the same (no caret, no

@@ -1,5 +1,5 @@
 import { px } from './cssValues'
-import { patchStyle } from './styles'
+import { patchStyle } from './inlineStyle'
 import type { StylePatch } from './types'
 import { DOOP_ATTR } from '../../shared/doopAttrs'
 

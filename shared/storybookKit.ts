@@ -295,7 +295,7 @@ const attrSelector = (prop: string, values: string[]) =>
 
 /** For a class some renders have and others not, the prop whose values say where: present in
  *  exactly the renders showing some of its values. Fewest values first (an outline button's
- *  colours, not every size). */
+ *  colors, not every size). */
 function ownerOf(has: boolean[], renders: Render[], props: CapturedProp[]): { prop: string; values: string[] } | null {
   const fits: { prop: string; values: string[] }[] = []
   for (const prop of props) {

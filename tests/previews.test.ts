@@ -70,14 +70,24 @@ describe('getImage', () => {
     expect(mocks.putObject).not.toHaveBeenCalled()
   })
 
+  it.each([
+    [4520, 120, 1200 / 4520],
+    [400, 900, 2],
+    [200, 200, 3],
+  ])('bounds preview density for %i × %i', async (width, height, scale) => {
+    const f = frame({ width, height })
+    await getImage(f, req({ preview: true, isAuthenticated: authed }))
+    expect(mocks.renderFrame).toHaveBeenCalledWith(expect.anything(), scale, expect.anything())
+  })
+
   it('jpg?preview renders card-size and persists the thumb', async () => {
     const f = frame()
     const r = await getImage(f, req({ preview: true }))
     expect(r.status).toBe('ok')
     expect(mocks.renderFrame).toHaveBeenCalledWith(
       expect.anything(),
-      0.5, // 640 / 1280
-      expect.objectContaining({ type: 'jpeg', quality: 70, maxHeight: 1200 }),
+      1200 / 1280,
+      expect.objectContaining({ type: 'jpeg', quality: 85, maxHeight: 1200 }),
     )
     /* the thumb is persisted before the image is answered */
     expect(mocks.putObject).toHaveBeenCalledWith(`thumb/${f.id}.jpg`, expect.anything(), 'image/jpeg')

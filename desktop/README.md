@@ -23,8 +23,8 @@ You can also build a shell that opens your instance by default, without
 patching anything:
 
 ```sh
-DOOP_APP_URL=https://doop.example.com bun run build            # Windows, Linux
-DOOP_APP_URL=https://doop.example.com bun run build:chromium   # macOS
+DOOP_APP_URL=https://doop.example.com bun run build            # Windows
+DOOP_APP_URL=https://doop.example.com bun run build:chromium   # macOS, Linux
 ```
 
 The URL is baked in at compile time (`src-tauri/src/main.rs`); the in-shell
@@ -61,14 +61,12 @@ server).
 
 The feed and its packages are produced by `desktop-release.yml`:
 
-- Both builds pass `scripts/updater-config.sh`'s override, which turns on
-  `createUpdaterArtifacts` when the `TAURI_SIGNING_PRIVATE_KEY` /
-  `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secrets are set: macOS adds a signed
-  `doop.app.tar.gz`, Windows signs the NSIS installer itself (`.exe.sig`) and
-  Linux signs the AppImage, .deb and .rpm (`.sig` next to each). An installed
-  Linux app updates in the format it was installed from: an AppImage rewrites
-  itself, a .deb or .rpm reinstalls through `pkexec`. A
-  `desktop-v*` tag fails without the key; other builds skip the packages.
+- With `TAURI_SIGNING_PRIVATE_KEY` and its password configured, macOS signs
+  `doop.app.tar.gz` and Windows signs the NSIS installer for the updater.
+  The `sign-linux` job signs the finished AppImage, .deb and .rpm on a separate
+  runner. A Linux app updates in its original format. An AppImage rewrites
+  itself and a .deb or .rpm reinstalls through `pkexec`. A `desktop-v*` tag
+  fails without the key. Other builds can produce unsigned installers.
 - The release job renames the macOS package to `doop_X.Y.Z_universal.app.tar.gz`,
   writes `latest.json` (the platform entries point at the tag's assets),
   attaches everything to the release and then copies `latest.json` onto the
@@ -95,23 +93,22 @@ bun run dev    # opens the shell against the local vite server (localhost:4300)
 
 `bun run dev` expects the dev server in the repo root to be running.
 
-On macOS, use `bun run dev:chromium` and `bun run build:chromium` instead
-(see [Chromium shell](#chromium-shell-the-macos-app)). `dev` and `build` run the
-Tauri 2 shell in `src-tauri/`, which ships only on Windows and Linux and quits
+On macOS and Linux, use `bun run dev:chromium` and `bun run build:chromium` instead
+(see [Chromium shell](#chromium-shell-the-macos-and-linux-apps)). `dev` and `build` run the
+Tauri 2 shell in `src-tauri/`, which ships only on Windows and quits
 at launch on macOS.
 
-On Linux, also install the WebKitGTK build dependencies from
-[Tauri's prerequisites](https://v2.tauri.app/start/prerequisites/#linux), e.g. on
-Debian/Ubuntu:
+On Linux, the Chromium shell needs GTK 4.14 or newer and the tools that build
+CEF's C++ wrapper, e.g. on Debian/Ubuntu:
 
 ```sh
-sudo apt install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev patchelf file
+sudo apt install libgtk-4-dev cmake ninja-build libssl-dev libxdo-dev patchelf file rpm libnss3 libasound2t64 libcups2t64 libgbm1
 ```
 
 or on Fedora:
 
 ```sh
-sudo dnf install webkit2gtk4.1-devel libappindicator-gtk3-devel librsvg2-devel openssl-devel libxdo-devel
+sudo dnf install gtk4-devel cmake ninja-build openssl-devel libxdo-devel patchelf file rpm nss alsa-lib cups-libs mesa-libgbm
 ```
 
 ## Add to Claude
@@ -257,14 +254,8 @@ policy; an existing CLI login is not a promise of unlimited usage.
 ## Build
 
 ```sh
-bun run build  # Windows: NSIS .exe; Linux: AppImage, .deb, .rpm (in src-tauri/target/release/bundle/); macOS: use build:chromium
+bun run build  # Windows: NSIS .exe; macOS and Linux: use build:chromium
 ```
-
-On Linux, finish the AppImage with
-`bash scripts/appimage-drop-wayland.sh src-tauri/target/release/bundle/appimage/*.AppImage`,
-as CI does: it repacks the AppImage without the `libwayland-*` copied from the build
-machine, which are older than the Mesa on current distros and make WebKitGTK abort
-with `EGL_BAD_PARAMETER` (an empty window).
 
 An AppImage started from a download folder has no installed `.desktop` file, so
 GNOME and KDE would show its window as "doop-desktop" with a generic icon. On
@@ -273,24 +264,19 @@ launch it writes `~/.local/share/applications/doop-desktop-appimage.desktop`
 data dir (`src-tauri/src/appimage.rs`); the .deb and .rpm install their own
 `doop-desktop.desktop` and remove the AppImage's entry when they launch.
 
-The AppImage's launcher puts the bundle first on `PATH` and `LD_LIBRARY_PATH` and
-points GTK and GIO at its own modules. A host program that inherits that loads the
-build machine's older glib and libsystemd and fails on a current distro, so the
-browser never opened for Google sign-in and links did nothing. Every program the
-shell starts on the host (`xdg-open` for links, `xdg-mime` for doop:// links, Claude
-Code and the login shell it is found through) goes through `src-tauri/src/host_env.rs`,
-which takes the bundle back out of that environment. To see the failure, extract the
-AppImage (`--appimage-extract`) and run `LD_LIBRARY_PATH=squashfs-root/usr/lib gio --version`.
+The shell starts host programs such as `xdg-open`, `xdg-mime` and Claude Code
+through `src-tauri/src/host_env.rs` to keep bundled libraries out of their
+search paths.
 
-## Chromium shell (the macOS app)
+## Chromium shell (the macOS and Linux apps)
 
 `src-tauri-chromium/` builds the same shell on Chromium instead of the system
 WebKit, through Tauri 3's CEF runtime (`tauri-runtime-cef`). The canvas runs
 every frame in a sandboxed iframe: WKWebView renders all of them in the
 editor's process, Chromium in a renderer process of their own, which is the
 difference between ~14 and ~58 fps when panning a 49-frame canvas (headless
-WebKit and Chromium under Playwright). On macOS it is the app that ships;
-Windows and Linux stay on the WebKit build in `src-tauri/`.
+WebKit and Chromium under Playwright). On macOS and Linux it is the app that ships;
+Windows stays on the system-webview build in `src-tauri/`.
 
 There is no second copy of the code: the crate's `[[bin]]` and build script
 are `src-tauri/src/main.rs` and `src-tauri/build.rs`, and it reads the
@@ -300,14 +286,28 @@ Everything else (menus, View-menu events, downloads, deep links, the desktop
 markers, the Claude / Codex / fonts commands, self-update) is shared.
 
 ```sh
-brew install cmake ninja   # cef-dll-sys builds CEF's C++ wrapper
+brew install cmake ninja   # cef-dll-sys builds CEF's C++ wrapper (Linux: cmake, ninja-build, libgtk-4-dev 4.14+)
 bun run dev:chromium       # against localhost:4300
-bun run build:chromium     # src-tauri-chromium/target/release/bundle/{macos,dmg}
+bun run build:chromium     # src-tauri-chromium/target/release/bundle/{macos,dmg}; Linux: --bundles deb,rpm,appimage
 ```
 
-The first build downloads the CEF binary distribution (Chromium 154, about
-300 MB) into `~/Library/Caches/tauri-cef`. Both scripts run the Tauri 3 CLI
-(`@tauri-apps/cli@3.0.0-alpha.6`), which compiles the five helper apps and
+The first build downloads CEF (Chromium 156, about 300 MB) into
+`~/.cache/tauri-cef` on Linux or `~/Library/Caches/tauri-cef` on macOS.
+Both scripts use `@tauri-apps/cli@3.0.0-alpha.7`.
+
+### Linux packages
+
+Run `bun run build:chromium --bundles deb,rpm,appimage` followed by
+`bash scripts/check-linux-packages.sh` on an x86-64 build host with
+`jq`, `dpkg-deb` and `rpm`. The .deb and .rpm require GTK 4.14 or later.
+CEF needs X11 or XWayland. Linux uses a new Chromium profile under
+`$XDG_DATA_HOME/design.doop.desktop/cef` (defaulting to
+`~/.local/share/design.doop.desktop/cef`). Users switching from WebKitGTK
+will need to sign in again.
+
+### macOS builds
+
+On macOS the CLI compiles the five helper apps and
 puts them, with `Chromium Embedded Framework.framework`, in
 `Contents/Frameworks`; `tauri dev` runs from that bundle too, since CEF finds
 its helpers by bundle path. Without `--target` the build is for the machine's
@@ -317,7 +317,7 @@ both architectures built unsigned, merged with `@electron/universal`
 (`scripts/universal-app.mjs`), then signed with the CEF entitlements,
 notarized and packed (`brew install create-dmg` to run it locally).
 
-### Replacing the WebKit app
+### Replacing the macOS WebKit app
 
 The Chromium app is `doop` (`design.doop.desktop`) with the executable
 `doop-desktop`, exactly as the WebKit app was: the updater swaps the bundle in

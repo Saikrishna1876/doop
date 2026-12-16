@@ -7,11 +7,11 @@
  *  its root, so a `.card` rule carried in cannot restyle the destination's
  *  own cards. Group rules (@media and the like) stay around what they
  *  enclosed. It travels as one `<style data-doop-carried>` in the
- *  destination head, deduplicated by content. External stylesheets are not
- *  carried: nothing can say which of their rules the layer needs. */
+ *  destination head, deduplicated by content. Uploaded capture sheets participate in the same selection as inline sheets. */
 
 import { componentsUsedBy, syncComponentHead } from '../../shared/frameCompose'
 import { useStore } from './store'
+import { captureSheet } from './captureStyleAssets'
 import { DOOP_ATTR } from '../../shared/doopAttrs'
 
 const GENERIC_FONTS = new Set([
@@ -685,7 +685,7 @@ export function scopeMarkup(outerHtml: string, scope: string): string {
 
 /** The carried sheet with every `#id` selector and `url(#id)` reference
  *  following the ids the destination renamed on insertion. A `#abc` inside
- *  a declaration is a colour, not an id, and stays. */
+ *  a declaration is a color, not an id, and stays. */
 export function renameInCss(css: string, renamed: Record<string, string> | undefined): string {
   if (!renamed || !Object.keys(renamed).length) return css
   const rename = (id: string) => renamed[id] ?? id
@@ -699,6 +699,58 @@ export function renameInCss(css: string, renamed: Record<string, string> | undef
           (_, q: string, id: string) => `url(${q}#${rename(id)}${q})`,
         ),
   )
+}
+
+/* The capture reset records exactly which properties rely on inheritance.
+ * Recover those values down the source ancestry, including indexed styles
+ * and a root previously carried into this frame. Geometry never inherits. */
+function captureInheritance(root: Element, ancestors: Element[], sheets: CSSStyleSheet[], scope: string): string {
+  if (!root.hasAttribute('data-capture-style')) return ''
+  const properties = new Set<string>()
+  const indexed = new Map<string, CSSStyleDeclaration>()
+  const scoped = new Map<string, { mark: string; style: CSSStyleDeclaration }[]>()
+  const previous = new Map<string, CSSStyleDeclaration>()
+  for (const sheet of sheets) {
+    for (const rule of sheet.cssRules) {
+      if (!('selectorText' in rule) || !('style' in rule)) continue
+      const styleRule = rule as CSSStyleRule
+      const { selectorText, style } = styleRule
+      if (selectorText.includes(':where([data-capture-style])')) {
+        for (let i = 0; i < style.length; i++) {
+          const prop = style.item(i)
+          if (style.getPropertyValue(prop) === 'inherit') properties.add(prop)
+        }
+      }
+      const carried = SCOPED.exec(selectorText)
+      const id = /^\[data-capture-style="([a-z0-9]+)"\]$/.exec(carried?.[1] ?? selectorText)?.[1]
+      if (id && carried) {
+        const rules = scoped.get(id) ?? []
+        rules.push({ mark: SCOPE_VALUE.exec(selectorText)![1]!, style })
+        scoped.set(id, rules)
+      } else if (id) indexed.set(id, style)
+      else if (SCOPE_MARK.test(selectorText)) previous.set(SCOPE_VALUE.exec(selectorText)![1]!, style)
+    }
+  }
+  const inherited = document.createElement('span').style
+  const activeScopes = new Set<string>()
+  for (const el of [...ancestors].reverse().concat(root)) {
+    const mark = el.getAttribute(DOOP_ATTR.carriedScope)
+    if (mark) activeScopes.add(mark)
+    const id = el.getAttribute('data-capture-style') ?? ''
+    const chain = [indexed.get(id), previous.get(mark ?? '')]
+    for (const rule of scoped.get(id) ?? []) if (activeScopes.has(rule.mark)) chain.push(rule.style)
+    chain.push((el as HTMLElement | SVGElement).style)
+    for (const prop of properties) {
+      // Only a declaration on this element wins over inheritance. An explicit
+      // 'inherit' overrides a lower-priority declaration on the same element.
+      let value = ''
+      for (const style of chain) value = style?.getPropertyValue(prop) || value
+      if (value && value !== 'inherit' && value !== 'unset') inherited.setProperty(prop, value)
+    }
+  }
+  return inherited.length
+    ? `[${DOOP_ATTR.carriedScope}="${scope}"] { ${inherited.cssText.replaceAll('<', '\\3c ')} }`
+    : ''
 }
 
 /** The CSS a subtree of `sourceHtml` relies on, scoped to `scope`; empty
@@ -745,15 +797,28 @@ export function carriedCss(sourceHtml: string, selector: string, scope: string):
   /* every sheet of the frame, sheets carried in earlier included (they are
      scoped again for this subtree); one inside the subtree travels with the
      markup already */
-  for (const style of doc.querySelectorAll('style')) {
-    if (root.contains(style)) continue
-    const sheet = new CSSStyleSheet()
-    try {
-      sheet.replaceSync(style.textContent ?? '')
-    } catch {
-      continue
+  const sheets: CSSStyleSheet[] = []
+  for (const node of doc.querySelectorAll('style, head link[rel~="stylesheet"]')) {
+    if (root.contains(node)) continue
+    let sheet
+    if (node.localName === 'link') {
+      sheet = captureSheet(node)
+      if (!sheet) continue
+    } else {
+      sheet = new CSSStyleSheet()
+      try {
+        sheet.replaceSync(node.textContent ?? '')
+      } catch {
+        continue
+      }
     }
+    sheets.push(sheet)
     out.push(...keepRules(sheet.cssRules, els, localEls, ancestors, marks, scope, uses, deferred, []))
+  }
+  const inherited = captureInheritance(root, ancestors, sheets, scope)
+  if (inherited) {
+    out.push(inherited)
+    noteUses(uses, inherited)
   }
   /* custom properties: what the kept rules and inline styles read, plus
      what those values read in turn; every definition is kept in its own
@@ -1000,7 +1065,7 @@ export function withCarriedCss(destHtml: string, css: string, scopes?: string | 
         }
   const style = doc.createElement('style')
   style.setAttribute(DOOP_ATTR.carried, '')
-  style.textContent = sheet
+  style.textContent = sheet.replaceAll('<', '\\3c ')
   doc.head.append(style)
   return serialize(doc)
 }

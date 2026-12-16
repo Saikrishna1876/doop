@@ -30,13 +30,13 @@ export interface AvatarProps extends Omit<React.ComponentProps<'span'>, 'color' 
   /** the person's profile photo, filling the disc in place of the initials;
    *  one that fails to load falls back to them */
   image?: string
-  /** the person's presence colour; their disc is a 22% tint of it */
+  /** the person's presence color; their disc is a 22% tint of it */
   color?: string
   kind?: 'user' | 'agent'
   /** an agent's brand, from its presence (shared/agentBrand.ts); its name decides when unset */
   brand?: AgentBrand
   /** `ink`: the account's own face on the dashboard, initials on an ink disc
-   *  with no collar, instead of the tint of a presence colour */
+   *  with no collar, instead of the tint of a presence color */
   tone?: 'tint' | 'ink'
   /** the disc's diameter in px: 24 in the presence pill, 18 on a canvas card, 28–32 in menus and rows */
   size?: number
@@ -51,7 +51,7 @@ export interface AvatarProps extends Omit<React.ComponentProps<'span'>, 'color' 
 }
 
 /** Who is here, as one face: a disc on a 2px surface collar. A person is
- *  their initials on a tint of their colour, or the photo they uploaded; an
+ *  their initials on a tint of their color, or the photo they uploaded; an
  *  agent is its brand mark on the surface. The same face everywhere — the
  *  canvas's presence pill, the account menu, a card's people row, the share
  *  list. */

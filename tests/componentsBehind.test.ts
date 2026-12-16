@@ -110,10 +110,10 @@ describe('components with instances behind', () => {
       { rev: 29, template: '<i></i>', rawCss: '', head: [], props: [], savedAt: 1, savedBy: 'Ada' },
     ]
     await db.insert(t.canvases).values({ id: 'c5', name: 'Loaded', createdAt: 1, updatedAt: 1 })
-    persist.saveComponent('c5', { ...def('spans', 31), renderRev: 30, history })
+    persist.saveComponent('c5', { ...def('spans', 31), renderRev: 30, history }, true)
     await persist.pendingComponentWrites()
     const loaded = (await persist.hydrate()).canvases.find((canvas) => canvas.id === 'c5')!.components![0]!
     expect(loaded.renderRev).toBe(30)
-    expect(loaded.history).toEqual(history)
+    expect((await persist.readComponentRevisions('c5')).get('spans')).toEqual(history)
   })
 })

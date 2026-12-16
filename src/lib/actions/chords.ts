@@ -7,7 +7,8 @@
 import { pressedKey } from '../keys'
 
 export interface Chord {
-  /** `KeyboardEvent.key`, compared case-insensitively */
+  /** `KeyboardEvent.key`, compared case-insensitively as `pressedKey` reads it
+   *  (the physical key's Latin label on a non-Latin layout) */
   key?: string
   /** `KeyboardEvent.code`, the physical key */
   code?: string

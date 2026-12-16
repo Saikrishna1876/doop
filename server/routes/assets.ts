@@ -1,0 +1,208 @@
+import { env } from '../env.ts'
+import express from 'express'
+import { fromNodeHeaders } from 'better-auth/node'
+import { store } from '../store.ts'
+import { cachedCapture, getImage } from '../previews.ts'
+import { LayerNotFoundError, layerRefFromQuery, layerSelector } from '../layerExport.ts'
+import { addCanvasFont, uploadedFontResult } from '../canvasFontUpload.ts'
+import { MAX_FONT_BYTES } from '../../shared/fonts.ts'
+import { auth } from '../auth.ts'
+import { uploadCap } from '../entitlements.ts'
+import { reportError } from '../errorReports.ts'
+import { getAsset, beginTicketUpload, endTicketUpload, createAsset } from '../assets.ts'
+import * as backgrounds from '../backgrounds.ts'
+import { serveIcon } from '../iconProxy.ts'
+import { servePhoto } from '../photoProxy.ts'
+import * as storage from '../storage.ts'
+import { exportScaleSuffix, fitExportScale, fullFrameRenderScale, parseExportScale } from '../../shared/exportScale.ts'
+import { sendRenderFailure } from '../middleware/renderFailure.ts'
+
+export function mountAssetsRoutes(app: express.Express) {
+  app.get('/i/:id.:ext', async (req, res) => {
+    const { id, ext } = req.params as { id: string; ext: string }
+    if (ext !== 'png' && ext !== 'jpg') return res.status(404).end()
+    /* metadata only: a cached image needs no html, and a render reads the
+     one frame's html when it starts (store.renderableFrame) */
+    const frame = store.getFrame(id)
+    if (!frame) return res.status(404).end()
+    if (ext === 'png' && typeof req.query.capture === 'string') {
+      const png = await cachedCapture(frame, req.query.capture)
+      if (!png) return res.status(404).end()
+      return res.type('png').set('Cache-Control', 'public, max-age=60').send(png)
+    }
+
+    /* ?element=<data-doop-id> or ?selector=<css>: one layer, cut from the render */
+    const layer = layerRefFromQuery(req.query)
+    if (layer === null)
+      return res.status(400).json({ error: 'element must be a data-doop-id; selector a CSS selector' })
+    /* any multiplier the export picker offers; a missing or unreadable one
+     is 1x, as before there was a picker */
+    const requested = fitExportScale(frame, parseExportScale(req.query.scale) ?? 1)
+    const preview = !layer && ext === 'jpg' && req.query.preview !== undefined
+    const scale = layer || preview ? requested : fullFrameRenderScale(frame, requested)
+    let result: Awaited<ReturnType<typeof getImage>>
+    try {
+      result = await getImage(frame, {
+        ext,
+        scale,
+        quality: Math.min(100, Math.max(1, Number(req.query.quality) || 90)),
+        /* ?preview — the dashboard-card variant; see previews.ts */
+        preview,
+        layer: layer ? layerSelector(layer) : undefined,
+        ip: req.ip ?? 'unknown',
+        /* the render limit targets anonymous hotlink abuse — a logged-in user
+         loading a dashboard of many canvases shouldn't hit it (and behind
+         the Railway proxy many users can share one req.ip). Only called
+         when the budget is exhausted, so cached serves stay auth-free. */
+        isAuthenticated: async () =>
+          !!(await auth.api.getSession({ headers: fromNodeHeaders(req.headers) }).catch(() => null)),
+      })
+    } catch (e) {
+      if (e instanceof LayerNotFoundError) return res.status(404).json({ error: e.message })
+      return sendRenderFailure(res, e)
+    }
+    if (result.status === 'rate-limited') {
+      res.set('Retry-After', '60')
+      return res.status(429).json({ error: 'render rate limit — cached URLs are unaffected' })
+    }
+    const { buf } = result
+
+    res.set('Content-Type', ext === 'jpg' ? 'image/jpeg' : 'image/png')
+    res.set('Cache-Control', 'public, max-age=60')
+    if (req.query.download !== undefined) {
+      const safe = frame.name.replace(/[^\w\- ]+/g, '').trim() || 'frame'
+      const part = layer ? ` ${'elementId' in layer ? layer.elementId : 'layer'}` : ''
+      res.set('Content-Disposition', `attachment; filename="${safe}${part}${exportScaleSuffix(scale)}.${ext}"`)
+    }
+    res.send(buf)
+  })
+
+  /* ------------------------------------------------------------------ */
+  /* Uploaded assets: /a/<assetId>.<ext> — written once by the upload_asset */
+  /* MCP tool, immutable thereafter, so far-future caching is safe. Public  */
+  /* by the same unguessable-id logic as /i/ (frame HTML embedding these    */
+  /* URLs renders for anyone who can see the canvas).                       */
+  /* ------------------------------------------------------------------ */
+
+  app.get('/a/:id.:ext', async (req, res) => {
+    const { id, ext } = req.params as { id: string; ext: string }
+    try {
+      const found = await getAsset(id)
+      if (!found || found.meta.ext !== ext) return res.status(404).end()
+      res.set('Content-Type', found.meta.mime)
+      res.set('Cache-Control', 'public, max-age=31536000, immutable')
+      res.set('X-Content-Type-Options', 'nosniff')
+      /* Fonts load with CORS from sandboxed frames with opaque origins.
+       Assets are public by unguessable id. */
+      res.set('Access-Control-Allow-Origin', '*')
+      /* Apply the response policy to uploaded SVG and capture stylesheets. */
+      if (found.meta.mime === 'image/svg+xml' || found.meta.mime === 'text/css')
+        res.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'")
+      if (req.query.download !== undefined) res.set('Content-Disposition', `attachment; filename="${id}.${ext}"`)
+      res.send(found.buf)
+    } catch (e) {
+      reportError(e, { where: 'assets.read', req })
+      res.status(500).json({ error: e instanceof Error ? e.message : 'asset fetch failed' })
+    }
+  })
+
+  /* Curated background library (server/backgrounds.ts): /bg/<id>.webp and  */
+  /* /bg/<id>-t.webp straight from object storage. Public and immutable —  */
+  /* the catalog is checked in, the bytes are put there by the import      */
+  /* script and never rewritten under the same id.                         */
+  app.get('/bg/:file', async (req, res) => {
+    const key = backgrounds.keyForFile(req.params.file)
+    if (!key) return res.status(404).end()
+    try {
+      const buf = await storage.getObject(key)
+      if (!buf) return res.status(404).end()
+      res.set('Content-Type', 'image/webp')
+      res.set('Cache-Control', 'public, max-age=31536000, immutable')
+      res.set('X-Content-Type-Options', 'nosniff')
+      res.send(buf)
+    } catch (e) {
+      reportError(e, { where: 'backgrounds.read', req })
+      res.status(500).json({ error: e instanceof Error ? e.message : 'background fetch failed' })
+    }
+  })
+
+  /* search_icons' icons from Doop's origin (server/iconProxy.ts) */
+  app.get('/icons/iconify/:prefix/:file', (req, res) => void serveIcon(req, res))
+
+  /* search_images' photos from Doop's origin (server/photoProxy.ts) */
+  app.get('/photos/pexels/:file', (req, res) => void servePhoto(req, res))
+
+  /* ------------------------------------------------------------------ */
+  /* One-time asset uploads: the upload_asset MCP tool mints a ticket and */
+  /* the agent curls the file here (curl -T file /u/<token>), so bytes    */
+  /* go disk -> doop without ever passing through the model. Mounted      */
+  /* before express.json — the body IS the file. The token is the         */
+  /* capability: unguessable, single-use, 15-minute TTL.                  */
+  /* ------------------------------------------------------------------ */
+
+  /* A font ticket's command ends the URL with a slash, so curl appends the
+   local file name (/u/<token>/Oxanium-Light.ttf) and the library keeps it. */
+  app.put<{ token: string; name?: string }>(['/u/:token', '/u/:token/:name'], async (req, res) => {
+    const token = req.params.token ?? ''
+    const ticket = beginTicketUpload(token)
+    if (!ticket)
+      return res
+        .status(410)
+        .json({ error: 'invalid, expired or already-used upload ticket — request a new one via the upload_asset tool' })
+    let success = false
+    try {
+      /* on any early rejection, destroy the request stream — otherwise curl
+       keeps sending a body nobody reads and the connection deadlocks */
+      const font = ticket.kind === 'font'
+      const imageCap = uploadCap({ canvasId: ticket.canvasId, userId: ticket.ownerId })
+      const cap = font ? MAX_FONT_BYTES : imageCap.bytes
+      const tooBig = font ? `file exceeds the ${cap / 1024 / 1024} MB limit` : imageCap.exceeded
+      if (Number(req.headers['content-length'] || 0) > cap) {
+        res.status(413).json({ error: tooBig })
+        req.destroy()
+        return
+      }
+      const chunks: Buffer[] = []
+      let total = 0
+      for await (const chunk of req) {
+        total += (chunk as Buffer).length
+        if (total > cap) {
+          res.status(413).json({ error: tooBig })
+          req.destroy()
+          return
+        }
+        chunks.push(chunk as Buffer)
+      }
+      if (font) {
+        if (!ticket.ownerId) return res.status(400).json({ error: 'fonts are added by a signed-in account' })
+        const added = await addCanvasFont(
+          ticket.canvasId,
+          { id: ticket.ownerId, name: ticket.uploadedBy },
+          Buffer.concat(chunks),
+          req.params.name ?? 'font',
+        )
+        success = true
+        return res.json(uploadedFontResult(added))
+      }
+      const asset = await createAsset(
+        Buffer.concat(chunks),
+        { canvasId: ticket.canvasId, ownerId: ticket.ownerId, uploadedBy: ticket.uploadedBy },
+        imageCap,
+      )
+      success = true
+      const url = `${env.BETTER_AUTH_URL}/a/${asset.id}.${asset.ext}`
+      res.json({
+        ok: true,
+        url,
+        mime: asset.mime,
+        size_bytes: asset.size,
+        usage: `<img src="${url}" alt="">`,
+        note: 'Permanent public URL — reference it in frame HTML.',
+      })
+    } catch (e) {
+      res.status(400).json({ error: e instanceof Error ? e.message : 'upload failed' })
+    } finally {
+      endTicketUpload(token, success)
+    }
+  })
+}

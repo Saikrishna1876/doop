@@ -103,6 +103,57 @@ describe.skipIf(!findBrowserPath())('frame resize handles', () => {
     expect(errors).toEqual([])
   })
 
+  it.each(['Escape', 'pointercancel', 'page change', 'peer move', 'deletion'])(
+    'reverts a resize on %s and ignores the late release',
+    async (reason) => {
+      const read = () => page.evaluate(() => window.commentPositionStore.getState().canvas?.frames[0])
+      const from = await handle('nw')
+      await page.mouse.move(from.x, from.y)
+      await page.mouse.down()
+      await page.mouse.move(from.x + 60, from.y + 30)
+      await expect.poll(async () => (await read())?.width).toBe(540)
+      if (reason === 'Escape') await page.keyboard.press('Escape')
+      else if (reason === 'pointercancel')
+        await page.evaluate(() => window.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 1 })))
+      else if (reason === 'peer move')
+        await page.evaluate(() => window.commentPositionStore.getState().patchFrameLocal('f', { pageId: 'other' }))
+      else if (reason === 'deletion') await page.evaluate(() => window.commentPositionStore.getState().removeFrame('f'))
+      else await page.evaluate(() => window.commentPositionStore.setState({ activePageId: 'other' }))
+      await page.mouse.move(from.x + 80, from.y + 40)
+      await page.mouse.up()
+      if (reason === 'deletion') expect(await read()).toBeUndefined()
+      else expect(await read()).toMatchObject(rect())
+      expect(saves).toBe(0)
+    },
+  )
+
+  it('ignores another pointer ending and removes the temporary image on cancel', async () => {
+    const image =
+      '<body data-doop-canvas-element="true"><img data-doop-drawing="image" src="data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=" style="position:absolute;left:0;top:0;width:100%;height:100%;object-fit:contain"></body>'
+    await page.evaluate((frame) => window.elementPanelHarness.remote(frame), { ...saved, html: image })
+    const from = await handle('se')
+    await page.mouse.move(from.x, from.y)
+    await page.mouse.down()
+    await page.mouse.move(from.x + 60, from.y + 50)
+    const preview = '[data-frame-surface] > img'
+    await page.waitForSelector(preview)
+    await page.evaluate(() => {
+      window.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 2 }))
+      window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 2 }))
+    })
+    await page.mouse.move(from.x + 120, from.y + 100)
+    expect(await page.evaluate(() => window.commentPositionStore.getState().canvas?.frames[0]?.width)).toBe(720)
+    await page.keyboard.press('Escape')
+    await page.mouse.move(from.x + 140, from.y + 130)
+    await page.mouse.up()
+    await page.waitForSelector(preview, { hidden: true })
+    expect(await page.evaluate(() => window.commentPositionStore.getState().canvas?.frames[0])).toMatchObject({
+      ...rect(),
+      html: image,
+    })
+    expect(saves).toBe(0)
+  })
+
   it('wears a grip in each corner and an edge on each side, with the size underneath', async () => {
     expect(
       await page.$$eval('[data-frame-resize-handle]', (els) =>

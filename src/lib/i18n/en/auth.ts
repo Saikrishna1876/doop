@@ -14,7 +14,7 @@ export const auth = {
   forgotBlurb: 'Enter your account email and we’ll send you a reset link.',
   resetBlurb: 'Choose a new password for your account.',
   /* "A shared canvas for humans & agents. Sign in to your canvases." —
-     "& agents" is set in the brand colour */
+     "& agents" is set in the brand color */
   taglineBefore: 'A shared canvas for humans',
   taglineEmphasis: '& agents',
   taglineAfter: '.',

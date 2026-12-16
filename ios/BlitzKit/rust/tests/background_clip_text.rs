@@ -65,7 +65,7 @@ fn gradient_shows_through_an_inline_span_with_text_fill_color() {
 }
 
 #[test]
-fn opaque_text_keeps_its_colour() {
+fn opaque_text_keeps_its_color() {
     let (painted, red, blue) = census(&render("<div class='g' style='color:#000'>MMMM</div>"));
     assert!(
         painted > 1000 && painted < 20_000,

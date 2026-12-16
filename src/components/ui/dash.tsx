@@ -4,9 +4,11 @@ import { cva, type VariantProps } from 'class-variance-authority'
 import { cn } from '@/lib/utils'
 import { navigate } from '@/lib/navigate'
 import { useRailDrawer } from '@/lib/railDrawer'
+import { useRailSections } from '@/lib/railSections'
 import { useT } from '@/lib/i18n'
 import { Logo } from '../Logo'
 import { IconButton } from './icon-button'
+import { Pressable } from './pressable'
 import { ChevronDownIcon, PanelLeftIcon } from './icons'
 import { Wordmark } from './wordmark'
 
@@ -83,11 +85,10 @@ function DashSidebarBrand({
 type DashDensity = 'default' | 'rail'
 
 /** The caption over a group in the rail: sentence case, a quiet grey. The
- *  rail density sits it tighter over the 31px rows and adds the chevron. */
+ *  rail density sits it tighter over the 31px rows. */
 function DashSectionLabel({
   density = 'default',
   className,
-  children,
   ...props
 }: React.ComponentProps<'div'> & { density?: DashDensity }) {
   return (
@@ -95,14 +96,44 @@ function DashSectionLabel({
       data-slot="dash-section-label"
       className={cn(
         'text-caption text-ink-faint [[data-rail=narrow]_&]:hidden',
-        density === 'rail' ? 'flex items-center gap-[5px] px-[11px] pb-1.5 pt-3.5' : 'px-2.5 pb-2 pt-[22px]',
+        density === 'rail' ? 'px-[11px] pb-1.5 pt-3.5' : 'px-2.5 pb-2 pt-[22px]',
         className,
       )}
       {...props}
-    >
-      {children}
-      {density === 'rail' ? <ChevronDownIcon width={11} height={11} className="text-ink-ghost" aria-hidden /> : null}
-    </div>
+    />
+  )
+}
+
+/** A group of the rail that folds away under its caption: the caption is the
+ *  toggle, its chevron turning aside while the rows are hidden. Which groups
+ *  are folded is remembered per browser by `id` (lib/railSections). */
+function DashSection({ id, label, children }: { id: string; label: React.ReactNode; children: React.ReactNode }) {
+  const open = useRailSections((s) => !s.folded.includes(id))
+  const toggle = useRailSections((s) => s.toggle)
+  return (
+    <>
+      <div data-slot="dash-section-label" className="flex px-[5px] pb-0.5 pt-2.5">
+        <Pressable
+          layout="inline"
+          focus="ring"
+          aria-expanded={open}
+          className="gap-[5px] rounded-tag px-1.5 py-1 text-caption text-ink-faint transition-colors hover:text-ink-soft"
+          onClick={() => toggle(id)}
+        >
+          {label}
+          <ChevronDownIcon
+            width={11}
+            height={11}
+            className={cn(
+              'text-ink-ghost transition-transform duration-fast motion-reduce:transition-none',
+              !open && '-rotate-90',
+            )}
+            aria-hidden
+          />
+        </Pressable>
+      </div>
+      {open ? children : null}
+    </>
   )
 }
 
@@ -315,6 +346,7 @@ export {
   DashSidebar,
   DashSidebarBrand,
   DashSectionLabel,
+  DashSection,
   DashNavItem,
   DashMain,
   DashHeader,

@@ -5,7 +5,7 @@
    MuPDF (WebAssembly) reads the file. Each page is rendered twice: once
    into SVG, which carries the paths, gradients, clips and images, with the
    text stripped out, and once as structured text, which carries every
-   glyph with its font, size, colour and box. The embedded font programs
+   glyph with its font, size, color and box. The embedded font programs
    come out of the page's font resources, are completed into web-loadable
    OpenType files (`sfnt.ts`: a PDF subset lacks the tables a browser
    insists on, and a bare CFF program has no wrapper at all) and ride in
@@ -432,7 +432,7 @@ function union(a: Rect, b: Rect): Rect {
   return [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])]
 }
 
-/** Every line's runs: one run per stretch of one font, size and colour. */
+/** Every line's runs: one run per stretch of one font, size and color. */
 function textRuns(stext: import('mupdf').StructuredText): TextRun[] {
   const runs: TextRun[] = []
   let current: TextRun | null = null
@@ -540,7 +540,7 @@ function artworkSvg(mupdf: typeof import('mupdf'), page: PDFPage, bounds: Rect):
   )
 }
 
-/** Whether a JPEG has four colour components: a CMYK picture, which
+/** Whether a JPEG has four color components: a CMYK picture, which
  *  browsers show inverted or not at all. */
 function isCmykJpeg(bytes: Uint8Array): boolean {
   let at = 2

@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import WebSocket from 'ws'
 import { Client, startServer, type Server } from './harness.ts'
 
 /**
  * Shared workspaces on a self-hosted instance (no Stripe): every workspace
- * is active, membership grants access to every canvas inside, and the
- * per-canvas rules keep working around it. Real server, real database.
+ * is active, membership grants access to every canvas on its top level, and
+ * the per-canvas rules keep working around it. Real server, real database.
+ * Folders and groups: folders.test.ts.
  */
 
 let server: Server
@@ -200,8 +202,9 @@ describe('workspaces (self-hosted, billing off)', () => {
   it('removing a member revokes their access; leaving works; the owner cannot leave', async () => {
     expect((await owner.delete(`/api/workspaces/${workspaceId}/members/${teammateId}`)).status).toBe(200)
     expect((await teammate.get(`/api/canvases/${canvasId}`)).status).toBe(403)
-    /* they keep their own canvas, which stays filed in the workspace */
-    expect((await teammate.get(`/api/canvases/${personalId}`)).status).toBe(200)
+    /* the canvas they made in the workspace stays the workspace's: they lose it too */
+    expect((await teammate.get(`/api/canvases/${personalId}`)).status).toBe(403)
+    expect((await owner.get(`/api/canvases/${personalId}`)).status).toBe(200)
     expect((await teammate.get(`/api/workspaces/${workspaceId}`)).status).toBe(404)
 
     await owner.post(`/api/workspaces/${workspaceId}/members`, { email: 'ws-mate@test.dev' })
@@ -221,8 +224,28 @@ describe('workspaces (self-hosted, billing off)', () => {
   }, 70_000)
 
   it('deleting the workspace returns its canvases to their owners', async () => {
-    expect((await teammate.delete(`/api/workspaces/${workspaceId}`)).status).toBe(404)
+    /* a member with the owner's canvas open, never invited to it */
+    expect((await owner.post(`/api/workspaces/${workspaceId}/members`, { email: 'ws-mate@test.dev' })).status).toBe(200)
+    const room = new WebSocket(`ws://localhost:${server.port}/ws`, { headers: { Cookie: teammate.header() } })
+    const closed = new Promise<number>((done) => room.on('close', (code) => done(code)))
+    const heard: string[] = []
+    await new Promise<void>((joined) => {
+      room.on('open', () =>
+        room.send(JSON.stringify({ type: 'join', canvasId, clientId: 'mate', name: 'Mate', kind: 'user' })),
+      )
+      room.on('message', (data) => {
+        const type = (JSON.parse(String(data)) as { type: string }).type
+        if (type === 'init') joined()
+        else heard.push(type)
+      })
+    })
+
+    /* a member who is not its owner may not delete it */
+    expect((await teammate.delete(`/api/workspaces/${workspaceId}`)).status).toBe(403)
     expect((await owner.delete(`/api/workspaces/${workspaceId}`)).status).toBe(200)
+    /* the room keeps nobody the canvas is no longer shared with, and tells them nothing of its owner's team */
+    expect(await closed).toBe(4403)
+    expect(heard).not.toContain('team')
     expect((await owner.get(`/api/workspaces/${workspaceId}`)).status).toBe(404)
     const canvas = await (await owner.get(`/api/canvases/${canvasId}`)).json()
     expect(canvas.workspaceId).toBeUndefined()

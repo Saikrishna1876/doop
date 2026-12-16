@@ -112,6 +112,18 @@ export const models: Catalog['models'] = {
   planDesktopOnline: 'Roda no seu app desktop · online',
   planDesktopOffline: 'Roda no seu app desktop · offline — as tarefas esperam até ele voltar',
   planModelOnDesktop: 'Troque o modelo no app desktop',
+  cliAgentShort: '{agent} neste computador, com os provedores que ele já usa',
+  cliAgentOnlyDoopTools:
+    'As tarefas recebem só as ferramentas de canvas do Doop: o {agent} não tem acesso aos seus arquivos nem ao terminal. Os provedores e logins dele ficam neste computador.',
+  cliAgentUpdateDoop: 'Atualize o app desktop do Doop para conectar o {agent}.',
+  cliAgentNotFound: 'O {agent} não foi encontrado neste computador. Instale e clique em Atualizar.',
+  cliAgentOutdated:
+    'O {agent} {version} é mais antigo que a versão {min} de que o Doop precisa. Atualize-o em um terminal e clique em Atualizar.',
+  cliAgentVersion: '{agent} {version}',
+  cliAgentDefaultModel: 'Padrão do {agent}',
+  cliAgentDefaultModelBlurb: 'O modelo que estiver configurado no seu {agent}.',
+  cliAgentInstallToConnect: 'Instale o {agent} neste computador primeiro.',
+  cliAgentUpdateToConnect: 'Atualize o {agent} neste computador primeiro.',
   claudeDefaultModel: 'Padrão do Claude Code',
   claudeFableBlurb: 'O Fable mais recente que o seu Claude Code conhece — para as tarefas mais difíceis e longas.',
   claudeOpusBlurb: 'O Opus mais recente — para layouts complexos e trabalho exigente de design ou código.',

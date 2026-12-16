@@ -1,9 +1,9 @@
 # Builds the distributable desktop installers: a universal macOS DMG (Apple
 # Silicon + Intel), a Windows NSIS setup .exe and x64 Linux packages
-# (AppImage, .deb, .rpm). The macOS app is the Chromium build
+# (AppImage, .deb, .rpm). The macOS and Linux apps are the Chromium build
 # (desktop/src-tauri-chromium, Tauri 3's CEF runtime) under the same name and
-# bundle id as the WebKit build it replaced, so installed WebKit apps update
-# into it; Windows and Linux stay on the WebKit build (desktop/src-tauri).
+# identifier as the WebKit builds they replaced, so installed WebKit apps
+# update into them; Windows stays on the system-webview build (desktop/src-tauri).
 # - Tag `desktop-v*` → builds all three, then one release job attaches them to
 #   a GitHub Release. The release is only created once every build succeeded,
 #   so a tag never ends up published with an installer missing. Merging the
@@ -192,43 +192,67 @@ jobs:
           if-no-files-found: error
 
   linux:
-    # the oldest supported runner, so the AppImage's glibc floor stays low
-    runs-on: blacksmith-4vcpu-ubuntu-2204
+    # the oldest runner with the GTK 4.14 the Chromium runtime needs: the
+    # .deb and .rpm run on distros from Ubuntu 24.04's generation on
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-desktop
-      - name: Build Linux packages
+        with:
+          workspace: desktop/src-tauri-chromium
+      - run: bun run build:chromium --bundles deb,rpm,appimage
+        working-directory: desktop
+      - run: bash scripts/check-linux-packages.sh
+        working-directory: desktop
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: doop-linux
+          path: |
+            desktop/src-tauri-chromium/target/release/bundle/appimage/*.AppImage
+            desktop/src-tauri-chromium/target/release/bundle/deb/*.deb
+            desktop/src-tauri-chromium/target/release/bundle/rpm/*.rpm
+          if-no-files-found: error
+
+  # Bundle tooling runs third-party scripts. Sign the finished packages on
+  # a fresh runner so that tooling never has access to the updater key.
+  sign-linux:
+    needs: linux
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: bun install --frozen-lockfile
+        working-directory: desktop
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: doop-linux
+          path: desktop/packages
+      - name: Sign Linux updater packages
         working-directory: desktop
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          for v in TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD; do
-            if [ -z "${!v}" ]; then unset "$v"; fi
+          bash scripts/updater-config.sh >/dev/null
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then exit 0; fi
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ]; then unset TAURI_SIGNING_PRIVATE_KEY_PASSWORD; fi
+          for package in packages/appimage/*.AppImage packages/deb/*.deb packages/rpm/*.rpm; do
+            bunx tauri signer sign "$package"
+            test -s "$package.sig"
           done
-          updater=$(bash scripts/updater-config.sh)
-          bunx tauri build --bundles deb,rpm,appimage --config "$updater"
-          # re-signs the repacked AppImage when the updater key is set
-          bash scripts/appimage-drop-wayland.sh src-tauri/target/release/bundle/appimage/*.AppImage
-      # with the updater key, each package gets a .sig next to it: the updater
-      # installs whichever format the running app was installed from
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: doop-linux
-          path: |
-            desktop/src-tauri/target/release/bundle/appimage/*.AppImage
-            desktop/src-tauri/target/release/bundle/appimage/*.AppImage.sig
-            desktop/src-tauri/target/release/bundle/deb/*.deb
-            desktop/src-tauri/target/release/bundle/deb/*.deb.sig
-            desktop/src-tauri/target/release/bundle/rpm/*.rpm
-            desktop/src-tauri/target/release/bundle/rpm/*.rpm.sig
-          if-no-files-found: error
+          name: doop-linux-signatures
+          path: desktop/packages/**/*.sig
+          if-no-files-found: ignore
 
   release:
     if: startsWith(github.ref, 'refs/tags/desktop-v')
-    needs: [dmg-macos, nsis-windows, linux]
+    needs: [dmg-macos, nsis-windows, sign-linux]
     runs-on: ubuntu-latest
     # one feed write at a time, so the version check below cannot race
     concurrency:
@@ -284,7 +308,7 @@ jobs:
             }}' > latest.json
           cat latest.json
       - name: Attach installers to release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           files: |
             installers/*.dmg

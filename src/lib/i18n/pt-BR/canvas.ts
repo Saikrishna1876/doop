@@ -61,8 +61,8 @@ export const canvas: Catalog['canvas'] = {
     other: '{count} cards na fila — o Doop está cuidando disso',
   },
   cardsQueuedPlan: {
-    one: '{count} card na fila — o Claude do seu desktop está nisso',
-    other: '{count} cards na fila — o Claude do seu desktop está nisso',
+    one: '{count} card na fila — o seu app desktop está nisso',
+    other: '{count} cards na fila — o seu app desktop está nisso',
   },
   cardsQueuedPlanOffline: {
     one: '{count} card na fila — começa quando o seu app desktop voltar a ficar online',

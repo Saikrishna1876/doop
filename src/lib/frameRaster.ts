@@ -155,7 +155,7 @@ const MEDIA_RULE = 4
  *  viewport units become the frame's px, and `@media` rules are kept or
  *  dropped by what a window of the frame's size matches. A hidden iframe of
  *  that size answers the queries, so every feature (width, orientation,
- *  aspect ratio, the person's colour scheme) is judged as the canvas does. */
+ *  aspect ratio, the person's color scheme) is judged as the canvas does. */
 class FrameViewport {
   private frame: HTMLIFrameElement | null = null
   private readonly size: { width: number; height: number }

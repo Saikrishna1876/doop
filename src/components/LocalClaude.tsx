@@ -215,7 +215,11 @@ export function LocalClaudeRow({ isDefault = false, onMakeDefault, onChange }: P
   const modelName = useModelName()
   const { data: session } = authClient.useSession()
   const userId = session?.user.id
-  const { preference, native, running, progress, error: runnerError } = useLocalAgent()
+  const { preference, native, progress, ...runner } = useLocalAgent()
+  /* a task a CLI agent ran is shown on that agent's row */
+  const mine = runner.agent === null || runner.agent === 'claude'
+  const running = mine && runner.running
+  const runnerError = mine ? runner.error : ''
   const [busy, setBusy] = useState(false)
   const [installing, setInstalling] = useState(false)
   const [error, setError] = useState('')

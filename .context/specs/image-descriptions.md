@@ -9,8 +9,11 @@ needs a description so the agent knows what it shows and when to inspect the pix
   Browser paste/drop, MCP uploads and generated images share this pipeline. SVG, fonts and
   assets without a canvas are excluded. The upload never waits for analysis.
 - An in-memory FIFO runs at most `DESCRIBE_CONCURRENCY` (default 2) jobs at a time. The asset
-  row is the recovery record: startup requeues undescribed rows with fewer than three failed
-  attempts. There is no distributed claim or exactly-once guarantee across processes.
+  row is the recovery record: startup requeues undescribed PNG, JPEG, WebP and GIF rows with a
+  canvas, fewer than three failed attempts and no `describe_skipped`. Once that backlog has had a
+  first try, one log line counts what became of it (described, each skip reason, failed); a
+  single image is never logged on its own unless it fails. There is no distributed claim or
+  exactly-once guarantee across processes.
 - Images are resized to a maximum 1500px long edge and flattened to JPEG. A single model turn
   with no tools asks for under 120 words describing the content, layout, copy and palette.
   The request asks for 400 output tokens; the ChatGPT transport does not support that cap.
@@ -26,8 +29,11 @@ needs a description so the agent knows what it shows and when to inspect the pix
   that the database never saved. A deleted canvas is skipped, including after a pending read.
 - `DESCRIBE_PER_CANVAS_PER_DAY` defaults to 200 attempts per canvas per UTC day. It is an
   in-memory counter, reset on restart; failed storage/model work counts. An over-budget image
-  stays undescribed. No-model, disabled and budget-skipped images are not automatically
-  requeued by a settings change or the next day; startup can reconsider them.
+  stays undescribed and is said once per canvas per day; startup can reconsider it.
+- An image no model may describe is left undescribed for good: `describe_skipped` records why
+  (`off`, `no-model`, `text-only`, `no-canvas` for a deleted canvas, `missing` for bytes no
+  longer in storage) and startup never queues it again. Connecting a model or switching
+  descriptions back on describes new uploads only, never these.
 - Success stores `description`, `described_at` and `described_by` on the asset and broadcasts
   `asset:described`. Migration 0049 marks older assets out of attempts to avoid a historical
   backfill. It also adds the durable payer/provider selection for retries.
@@ -81,7 +87,7 @@ user without a specific canvas; another canvas owner's eligible account may prec
   already-running agent's context or show a description tooltip in the editor.
 
 Descriptions never modify frame HTML, alt text, versions or activity. Historical backfilling,
-frame summaries, human-facing descriptions and re-describing crops/recolours are out of scope.
+frame summaries, human-facing descriptions and re-describing crops/recolors are out of scope.
 
 ## Validation
 

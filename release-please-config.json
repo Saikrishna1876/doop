@@ -21,7 +21,7 @@
       "release-type": "node",
       "package-name": "doop",
       "include-component-in-tag": false,
-      "exclude-paths": ["desktop"]
+      "exclude-paths": ["desktop", "ios"]
     },
     "desktop": {
       "release-type": "node",
@@ -35,6 +35,14 @@
         { "type": "json", "path": "src-tauri-chromium/tauri.conf.json", "jsonpath": "$.version" },
         { "type": "toml", "path": "src-tauri-chromium/Cargo.toml", "jsonpath": "$.package.version" }
       ]
+    },
+    "ios": {
+      "release-type": "simple",
+      "component": "ios",
+      "package-name": "doop-ios",
+      "include-component-in-tag": true,
+      "skip-github-release": true,
+      "extra-files": ["Doop.xcodeproj/project.pbxproj"]
     }
   }
 }

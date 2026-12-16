@@ -50,7 +50,8 @@ export interface LayerExportRequest {
 }
 
 export type LayerExport =
-  { ok: true; image_url: string; download_url: string; scale: number; note: string } | { ok: false; error: string }
+  | { ok: true; image_url: string; download_url: string; scale: number; note: string }
+  | { ok: false; error: string }
 
 /** The URLs `export_layer` hands back, after checking the layer can be
  *  named: a stamped id must be in the frame's saved HTML; a selector is

@@ -18,7 +18,7 @@ const PROMPTS: AgentTask[] = Array.from({ length: 12 }, (_, i) => ({
   id: `card-${i}`,
   agentName: '',
   color: '#888',
-  status: `Prompt ${i + 1}: make the ticket card a deeper colour and tighten the spacing`,
+  status: `Prompt ${i + 1}: make the ticket card a deeper color and tighten the spacing`,
   startedAt: 1_000 + i,
   queuedBy: 'Tester',
   queuedByUserId: 'u',

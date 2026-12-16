@@ -1,7 +1,7 @@
 /**
  * Live design inspiration for agents (roadmap 20): search One Page Love's
  * hand-curated catalog of single-page sites and get back real, live pages WITH
- * visual thumbnails plus their taxonomy — style, colour, typefaces, genre and
+ * visual thumbnails plus their taxonomy — style, color, typefaces, genre and
  * the sections the page is built from.
  *
  * Powers the search_inspiration tool in mcp.ts and resident.ts. Needs
@@ -22,7 +22,7 @@ const CACHE_MAX = 500
 const FIELDS = 'title,slug,url,genre,color,style,typeface,sections,authors,screenshot,hero_copy'
 
 /** Taxonomies /v1/inspirations filters on, in the order a zero-result query
- *  gives them up: the broadest go first, the look itself (style, colour) last. */
+ *  gives them up: the broadest go first, the look itself (style, color) last. */
 const RELAX_ORDER = ['platform', 'tech', 'genre', 'sections', 'typeface', 'color', 'style'] as const
 type FilterTaxonomy = (typeof RELAX_ORDER)[number]
 
@@ -173,12 +173,12 @@ export const INSPIRATION_USAGE_NOTE =
   'Study these pages closely — ground and accent discipline, type contrast, density, mood, what carries the hero. Pick the ONE that fits your brief best and follow it; do not blend several into a composite. Name it in the brief. Read its palette from the thumbnail. Do not embed these screenshots in a frame. Data from One Page Love (onepagelove.com): when you name an exemplar to a human, credit it with its One Page Love link.'
 
 export const INSPIRATION_NO_MATCH_NOTE =
-  'try the words the catalog is tagged with: a style (minimal, typographic, editorial, illustrative, brutalism, retro, 3d, gradients, luxury, bold, corporate), a colour (dark, light, blue, colorful…), a genre (saas, finance, portfolio, app, e-commerce, startup, agency…) or a section (pricing, testimonials, faq, how it works…)'
+  'try the words the catalog is tagged with: a style (minimal, typographic, editorial, illustrative, brutalism, retro, 3d, gradients, luxury, bold, corporate), a color (dark, light, blue, colorful…), a genre (saas, finance, portfolio, app, e-commerce, startup, agency…) or a section (pricing, testimonials, faq, how it works…)'
 
 export function describeInspiration(r: InspirationResult, index: number): string {
   const facts = [
     r.style.length > 0 ? `style: ${r.style.join(', ')}` : null,
-    r.color.length > 0 ? `colour: ${r.color.join(', ')}` : null,
+    r.color.length > 0 ? `color: ${r.color.join(', ')}` : null,
     r.fonts.length > 0 ? `fonts: ${r.fonts.join(', ')}` : null,
     r.genre.length > 0 ? `genre: ${r.genre.join(', ')}` : null,
     r.sections.length > 0 ? `sections: ${r.sections.slice(0, 6).join(', ')}` : null,

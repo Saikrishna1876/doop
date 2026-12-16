@@ -3,7 +3,7 @@ import { cn } from '@/lib/utils'
 import { parseMarkdown, type Block, type Inline } from '@/lib/markdown'
 import { CodeBlock } from './ui/code-block'
 
-/* An agent's markdown answer, drawn in the surrounding text's size and colour. */
+/* An agent's markdown answer, drawn in the surrounding text's size and color. */
 export function Markdown({ source, className }: { source: string; className?: string }) {
   const blocks = useMemo(() => parseMarkdown(source), [source])
   return (

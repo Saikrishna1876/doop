@@ -416,18 +416,18 @@ describe('player helpers', () => {
   it('sizes a screen by the picked scaling', () => {
     const frame = { width: 400, height: 300 }
     const viewport = { w: 800, h: 300 }
-    expect(screenLayout(frame, viewport, 'actual')).toEqual({ width: 400, height: 300, scale: 1 })
-    expect(screenLayout(frame, viewport, 'responsive')).toEqual({ width: 800, height: 300, scale: 1 })
-    expect(screenLayout(frame, viewport, 'fit-width')).toEqual({ width: 400, height: 300, scale: 2 })
-    expect(screenLayout(frame, viewport, 'fit')).toEqual({ width: 400, height: 300, scale: 1 })
-    expect(screenLayout(frame, viewport, 'fill')).toEqual({ width: 400, height: 300, scale: 2 })
+    expect(screenLayout(frame, viewport, 'actual')).toEqual({ width: 400, height: 300, scale: 1, scrolls: true })
+    expect(screenLayout(frame, viewport, 'responsive')).toEqual({ width: 800, height: 300, scale: 1, scrolls: true })
+    expect(screenLayout(frame, viewport, 'fit-width')).toEqual({ width: 400, height: 300, scale: 2, scrolls: true })
+    expect(screenLayout(frame, viewport, 'fit')).toEqual({ width: 400, height: 300, scale: 1, scrolls: false })
+    expect(screenLayout(frame, viewport, 'fill')).toEqual({ width: 400, height: 300, scale: 2, scrolls: false })
     expect(screenLayout({ width: 0, height: 300 }, viewport, 'fill').scale).toBe(1)
   })
 
   it('fits a screen smaller than the player at its design size, never larger', () => {
     const phone = { width: 375, height: 812 }
     const monitor = { w: 2560, h: 1300 }
-    expect(screenLayout(phone, monitor, 'fit')).toEqual({ width: 375, height: 812, scale: 1 })
+    expect(screenLayout(phone, monitor, 'fit')).toEqual({ width: 375, height: 812, scale: 1, scrolls: false })
     /* Fit width still fills the width, as Figma's does */
     expect(screenLayout(phone, monitor, 'fit-width').scale).toBeCloseTo(2560 / 375)
   })
@@ -435,7 +435,46 @@ describe('player helpers', () => {
   it('shrinks a screen larger than the player to fit it whole', () => {
     const desktop = { width: 1440, height: 1024 }
     expect(screenLayout(desktop, { w: 720, h: 1024 }, 'fit').scale).toBe(0.5)
-    expect(screenLayout(desktop, { w: 1440, h: 512 }, 'fit').scale).toBe(0.5)
+    expect(screenLayout(desktop, { w: 1440, h: 800 }, 'fit')).toEqual({ ...desktop, scale: 800 / 1024, scrolls: false })
+  })
+
+  it('fits a long page to the width under Auto and scrolls it, never enlarged', () => {
+    const window = { w: 1440, h: 800 }
+    /* a landing page: whole, it would shrink to an eighth */
+    expect(screenLayout({ width: 1280, height: 6385 }, window, 'auto')).toEqual({
+      width: 1280,
+      height: 6385,
+      scale: 1,
+      scrolls: true,
+    })
+    /* a phone page: 1 / 19 whole, at its design width it scrolls */
+    expect(screenLayout({ width: 390, height: 14938 }, window, 'auto')).toMatchObject({ scale: 1, scrolls: true })
+    /* wider than the window: shrunk to the width the scrollbar leaves */
+    expect(screenLayout({ width: 1280, height: 6385 }, { w: 1000, h: 800 }, 'auto', 15)).toMatchObject({
+      scale: 985 / 1280,
+      scrolls: true,
+    })
+    expect(screenLayout({ width: 1280, height: 6385 }, window, 'fit')).toMatchObject({
+      scale: 800 / 6385,
+      scrolls: false,
+    })
+  })
+
+  it('keeps ordinary screens whole in Auto even when the viewport gets shorter', () => {
+    for (const frame of [
+      { width: 390, height: 844 },
+      { width: 360, height: 800 },
+      { width: 1440, height: 1024 },
+    ]) {
+      for (const h of [512, 632, 633, 800]) {
+        const stage = { w: 1440, h }
+        expect(screenLayout(frame, stage, 'auto')).toEqual(screenLayout(frame, stage, 'fit'))
+      }
+    }
+    expect(screenLayout({ width: 300, height: 900 }, { w: 600, h: 1000 }, 'auto')).toMatchObject({
+      scale: 1,
+      scrolls: false,
+    })
   })
 })
 

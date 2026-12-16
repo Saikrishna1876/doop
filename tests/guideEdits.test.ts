@@ -163,7 +163,7 @@ it('hides guides on a phone and lets go of the selection when guides are hidden'
 
 const background = (id: string) => useStore.getState().canvas?.pages?.find((p) => p.id === id)?.background
 
-it('paints a page at once, saves it, and takes the colour back and forth through undo and redo', async () => {
+it('paints a page at once, saves it, and takes the color back and forth through undo and redo', async () => {
   api.setPageBackground.mockImplementation(async () => [])
   await setPageBackground(useStore.getState().canvas!, 'first', '#1e1e1e')
   expect(api.setPageBackground).toHaveBeenCalledWith('c', 'first', '#1e1e1e')
@@ -173,12 +173,12 @@ it('paints a page at once, saves it, and takes the colour back and forth through
   expect(background('first')).toBeUndefined()
   await redo()
   expect(background('first')).toBe('#1e1e1e')
-  /* the same colour again is no edit and no undo step */
+  /* the same color again is no edit and no undo step */
   await setPageBackground(useStore.getState().canvas!, 'first', '#1e1e1e')
   expect(api.setPageBackground).toHaveBeenCalledTimes(3)
 })
 
-it('puts the previous colour back when the save fails', async () => {
+it('puts the previous color back when the save fails', async () => {
   api.setPageBackground.mockRejectedValue(new Error('offline'))
   await expect(setPageBackground(useStore.getState().canvas!, 'first', '#1e1e1e')).rejects.toThrow('offline')
   expect(background('first')).toBeUndefined()
@@ -186,14 +186,14 @@ it('puts the previous colour back when the save fails', async () => {
   expect(api.setPageBackground).toHaveBeenCalledTimes(1)
 })
 
-it('leaves a colour a teammate painted meanwhile when an undo fails', async () => {
+it('leaves a color a teammate painted meanwhile when an undo fails', async () => {
   api.setPageBackground.mockImplementation(async () => [])
   await setPageBackground(useStore.getState().canvas!, 'first', '#1e1e1e')
   const pending = deferred<never>()
   api.setPageBackground.mockReturnValue(pending.promise)
   const undone = undo()
   await vi.waitFor(() => expect(background('first')).toBeUndefined())
-  /* the room delivers someone else's colour while the undo is still in flight */
+  /* the room delivers someone else's color while the undo is still in flight */
   useStore.getState().setPageBackgroundLocal('first', '#ffd166')
   vi.spyOn(console, 'error').mockImplementation(() => {})
   pending.reject(new Error('offline'))
@@ -201,7 +201,7 @@ it('leaves a colour a teammate painted meanwhile when an undo fails', async () =
   expect(background('first')).toBe('#ffd166')
 })
 
-it('brings a deleted painted page back with its colour on undo, and a duplicated one on redo', async () => {
+it('brings a deleted painted page back with its color on undo, and a duplicated one on redo', async () => {
   api.setPageBackground.mockImplementation(async () => [])
   useStore.getState().setPageBackgroundLocal('second', '#1e1e1e')
   await savePages(useStore.getState().canvas!, [pages[0]!])
@@ -225,7 +225,7 @@ it('brings a deleted painted page back with its colour on undo, and a duplicated
   expect(background('twin')).toBe('#1e1e1e')
 })
 
-it('runs quick colour changes in order and keeps the newest when an older save fails', async () => {
+it('runs quick color changes in order and keeps the newest when an older save fails', async () => {
   const first = deferred<never>()
   api.setPageBackground.mockReturnValueOnce(first.promise).mockResolvedValue([])
   const canvas = useStore.getState().canvas!
@@ -239,13 +239,13 @@ it('runs quick colour changes in order and keeps the newest when an older save f
   await two
   expect(api.setPageBackground).toHaveBeenNthCalledWith(2, 'c', 'first', '#222222')
   expect(background('first')).toBe('#222222')
-  /* the one save that landed is the one undo step, back to the colour before both */
+  /* the one save that landed is the one undo step, back to the color before both */
   await undo()
   expect(api.setPageBackground).toHaveBeenLastCalledWith('c', 'first', null)
   expect(background('first')).toBeUndefined()
 })
 
-it('leaves a fresh visit alone when a colour save from before it finishes', async () => {
+it('leaves a fresh visit alone when a color save from before it finishes', async () => {
   const pending = deferred<never>()
   api.setPageBackground.mockReturnValueOnce(pending.promise)
   const task = setPageBackground(useStore.getState().canvas!, 'second', '#1e1e1e')
@@ -268,7 +268,7 @@ it('leaves a fresh visit alone when a colour save from before it finishes', asyn
   expect(api.setPageBackground).toHaveBeenCalledTimes(2)
 })
 
-it('brings a page back with the colour a teammate gave it after the step was recorded', async () => {
+it('brings a page back with the color a teammate gave it after the step was recorded', async () => {
   api.setPageBackground.mockImplementation(async () => [])
   api.duplicatePage.mockResolvedValue({
     page: { id: 'twin', name: 'Exploration copy', background: '#1e1e1e' },
@@ -297,26 +297,26 @@ it('paints a restored page at once and lets an edit made meanwhile stand', async
   expect(background('second')).toBe('#3e3e3e')
 })
 
-it('goes back to a teammate’s colour that arrived between two of its own edits', async () => {
+it('goes back to a teammate’s color that arrived between two of its own edits', async () => {
   const first = deferred<unknown[]>()
   api.setPageBackground.mockReturnValueOnce(first.promise).mockResolvedValue([])
   const one = setPageBackground(useStore.getState().canvas!, 'first', '#111111')
   await vi.waitFor(() => expect(api.setPageBackground).toHaveBeenCalledTimes(1))
-  /* the room delivers a teammate's colour while the first write is out */
+  /* the room delivers a teammate's color while the first write is out */
   useStore.getState().setPageBackgroundLocal('first', '#aaaaaa')
   const two = setPageBackground(useStore.getState().canvas!, 'first', '#222222')
   first.resolve([])
   await one
   await two
   /* undo walks back through this client's own edits, then reaches the
-     teammate's colour rather than the page's original one */
+     teammate's color rather than the page's original one */
   await undo()
   expect(background('first')).toBe('#111111')
   await undo()
   expect(background('first')).toBe('#aaaaaa')
 })
 
-it('does not roll back a failed save over a colour that arrived from elsewhere', async () => {
+it('does not roll back a failed save over a color that arrived from elsewhere', async () => {
   const pending = deferred<never>()
   api.setPageBackground.mockReturnValueOnce(pending.promise)
   const task = setPageBackground(useStore.getState().canvas!, 'first', '#111111')
@@ -327,7 +327,7 @@ it('does not roll back a failed save over a colour that arrived from elsewhere',
   expect(background('first')).toBe('#aaaaaa')
 })
 
-it('takes a restored colour off again when its save fails, unless a newer colour arrived', async () => {
+it('takes a restored color off again when its save fails, unless a newer color arrived', async () => {
   useStore.getState().setPageBackgroundLocal('second', '#1e1e1e')
   await savePages(useStore.getState().canvas!, [pages[0]!])
   api.setPageBackground.mockRejectedValueOnce(new Error('offline'))
@@ -335,7 +335,7 @@ it('takes a restored colour off again when its save fails, unless a newer colour
   expect(background('second')).toBeUndefined()
   expect(useStore.getState().notice?.text).toContain('could not be put back')
 
-  /* painted again and deleted again, the page remembers the colour it wears now */
+  /* painted again and deleted again, the page remembers the color it wears now */
   useStore.getState().setPageBackgroundLocal('second', '#1e1e1e')
   await redo()
   const restore = deferred<never>()
@@ -348,14 +348,14 @@ it('takes a restored colour off again when its save fails, unless a newer colour
   expect(background('second')).toBe('#3e3e3e')
 })
 
-it('leaves a colour saved on a fresh visit alone when an older restore fails', async () => {
+it('leaves a color saved on a fresh visit alone when an older restore fails', async () => {
   useStore.getState().setPageBackgroundLocal('second', '#1e1e1e')
   await savePages(useStore.getState().canvas!, [pages[0]!])
   const restore = deferred<never>()
   api.setPageBackground.mockReturnValueOnce(restore.promise).mockResolvedValue([])
   const task = undo()
   await vi.waitFor(() => expect(api.setPageBackground).toHaveBeenCalledTimes(1))
-  /* leave and come back; the page is painted the same colour on this visit */
+  /* leave and come back; the page is painted the same color on this visit */
   clearHistory()
   useStore.getState().setCanvas(structuredClone(canvas))
   await setPageBackground(useStore.getState().canvas!, 'second', '#1e1e1e')

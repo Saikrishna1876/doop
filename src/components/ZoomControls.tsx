@@ -1,5 +1,6 @@
 import { useState, type RefObject } from 'react'
 import { useStore } from '../lib/store'
+import { useCamera } from '../lib/camera'
 import { isDrawingTool } from '../lib/tools'
 import { useIsMobile } from '../hooks/use-mobile'
 import { ALT_KEY, MOD_KEY } from '../lib/keys'
@@ -53,7 +54,7 @@ export function ZoomControls({
   /* the typed level, seeded with the current one each time the menu opens */
   const [draft, setDraft] = useState('')
   function onOpenChange(next: boolean) {
-    if (next) setDraft(`${Math.round(useStore.getState().viewport.zoom * 100)}%`)
+    if (next) setDraft(`${Math.round(useCamera.getState().viewport.zoom * 100)}%`)
     setOpen(next)
   }
   function applyDraft() {

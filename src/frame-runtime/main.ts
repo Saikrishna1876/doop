@@ -1,13 +1,16 @@
 import { installBleed } from './bleed'
 import { postToEditor } from './channel'
 import { installCommands, installFrameUpdates } from './commands'
-import { editing, installEdit } from './edit'
+import { installEdit } from './edit'
+import { installHold } from './hold'
 import { installKeyRelay } from './keyRelay'
 import { installWheelRelay } from './wheelRelay'
 import { installProto } from './proto'
 import { installReplay } from './replay'
+import { installImageEvents } from './serialize'
 import { installSheets } from './sheets'
 import { installText } from './text'
+import { editing } from './textSelection'
 import { limitPreviewAnimation } from './timers'
 
 /* The frame runtime: the script FRAME_BOOTSTRAP runs in every frame iframe,
@@ -23,6 +26,8 @@ import { limitPreviewAnimation } from './timers'
 
 if (document.currentScript?.hasAttribute('data-v-preview')) limitPreviewAnimation(() => editing)
 installReplay()
+installHold()
+installImageEvents()
 installProto()
 installSheets()
 installBleed()

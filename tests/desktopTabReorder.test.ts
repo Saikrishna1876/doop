@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, expect, it, vi } from 'vitest'
 
-vi.mock('../src/App', () => ({ navigate: vi.fn() }))
+vi.mock('../src/lib/navigate', () => ({ navigate: vi.fn() }))
 vi.mock('../src/lib/auth', () => ({ authClient: {} }))
 vi.mock('../src/lib/shell', async (load) => ({ ...(await load<object>()), isDesktopShell: () => true }))
 import { moveTab, setTabsUser, tabShortcutTarget, useTabs } from '../src/lib/desktop'

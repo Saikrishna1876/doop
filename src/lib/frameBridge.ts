@@ -138,7 +138,7 @@ export interface ElementInfo {
   } | null
   /** top, right, bottom, left */
   borderWidths: [number | null, number | null, number | null, number | null]
-  /** style and colour of the first side that draws */
+  /** style and color of the first side that draws */
   borderStyle: string
   borderColor: string
   borderRadius: number | null
@@ -205,6 +205,9 @@ interface PendingAsk {
 const REPLY_TIMEOUT_MS = 2000
 
 const windows = new Map<string, Window>()
+/* the frames whose document animates (doop:animates): the only ones a zoom
+   holds. Heard whether or not the frame has registered yet. */
+const animating = new WeakSet<MessageEventSource>()
 /* ⌘Y outline mode, which a frame mounted later picks up when it registers */
 let outlines = false
 const changeListeners = new Map<string, Set<() => void>>()
@@ -217,7 +220,22 @@ interface FrameSubscription {
   handler: (message: FrameMessage) => void
 }
 const subscriptions = new Set<FrameSubscription>()
+/* the subscriptions by the window their `from()` gives, so a message reads
+   only its sender's: built again once one is added or dropped, and when a
+   window none gave posts (an iframe that has loaded since) */
+let routes: Map<MessageEventSource, FrameSubscription[]> | null = null
 let listening = false
+
+function subscribersOf(source: MessageEventSource): FrameSubscription[] {
+  if (!routes?.has(source)) {
+    routes = new Map()
+    for (const sub of subscriptions) {
+      const win = sub.from()
+      if (win) routes.set(win, [...(routes.get(win) ?? []), sub])
+    }
+  }
+  return routes.get(source) ?? []
+}
 
 /* The one window listener for every frame's runtime: a reply resolves the
    request it answers, and every message, replies too, reaches the
@@ -228,7 +246,9 @@ function listen() {
   window.addEventListener('message', (ev: MessageEvent) => {
     const message = frameMessage(ev.data)
     if (!message) return
-    if (message.type === 'doop:frame-updated' || message.type === 'doop:text-selection') {
+    if (message.type === 'doop:animates') {
+      if (ev.source) animating.add(ev.source)
+    } else if (message.type === 'doop:frame-updated' || message.type === 'doop:text-selection') {
       const listeners = message.type === 'doop:frame-updated' ? changeListeners : selectionListeners
       for (const [frameId, win] of windows) {
         if (ev.source === win) listeners.get(frameId)?.forEach((cb) => cb())
@@ -236,10 +256,10 @@ function listen() {
     } else if ('reqId' in message && typeof message.reqId === 'number' && message.type !== 'doop:settle-result') {
       finishRequest(ev.source, message.type, message.reqId, message)
     }
+    if (!ev.source) return
     /* a subscription dropped by an earlier handler hears nothing more */
-    for (const sub of [...subscriptions]) {
-      const from = subscriptions.has(sub) ? sub.from() : null
-      if (from && ev.source === from) sub.handler(message)
+    for (const sub of subscribersOf(ev.source)) {
+      if (subscriptions.has(sub) && sub.from() === ev.source) sub.handler(message)
     }
   })
 }
@@ -266,8 +286,9 @@ export function finishFrameSettle(win: Window, reqId: number) {
 }
 
 /** Hear what the runtime in `from()`'s window posts: its events, and the
- *  replies to requests whoever sent them. `from` is read for each message,
- *  so an iframe that has not loaded yet is heard once it has. */
+ *  replies to requests whoever sent them. `from` is read again when a window
+ *  no subscription gave posts, so an iframe that has not loaded yet is heard
+ *  once it has. */
 export function onFrameMessage(
   from: () => Window | null | undefined,
   handler: (message: FrameMessage) => void,
@@ -275,8 +296,10 @@ export function onFrameMessage(
   listen()
   const sub: FrameSubscription = { from, handler }
   subscriptions.add(sub)
+  routes = null
   return () => {
     subscriptions.delete(sub)
+    routes = null
   }
 }
 
@@ -297,6 +320,7 @@ export function registerFrameWindow(frameId: string, win: Window) {
 export function unregisterFrameWindow(frameId: string, win: Window) {
   if (windows.get(frameId) !== win) return
   windows.delete(frameId)
+  heldWindows.delete(win)
   shownDocuments.delete(frameId)
 }
 
@@ -459,7 +483,7 @@ export type PanelEditPhase = 'read' | 'apply' | 'begin' | 'preview' | 'commit' |
 
 export async function editPickedLayers(frameId: string, targets: PickedLayerEdit[], phase: PanelEditPhase) {
   const reply = await requestFrame(frameId, 'doop:design-selection', { targets, phase })
-  return Array.isArray(reply?.layers) ? (reply.layers as InspectedLayer[]) : undefined
+  return reply?.layers
 }
 
 /** Write inline styles onto the element. The runtime saves the edited
@@ -478,13 +502,13 @@ export async function styleElement(
 
 /** The frame's own fill, as Figma's frame Fill: the root element that paints
  *  the frame's background (`body`, or `html` when only the root is painted),
- *  its computed colour and the inline value the Fill field binds tokens on. */
+ *  its computed color and the inline value the Fill field binds tokens on. */
 export interface FrameFill {
   selector: 'body' | 'html'
   backgroundColor: string
   /** a single image fill, edited as an element's is */
   image: ElementInfo['image']
-  /** a gradient or layered image painted over the colour */
+  /** a gradient or layered image painted over the color */
   overlay: boolean
   inline: Record<string, string>
   /** the element's inline style uses the `background` shorthand */
@@ -562,9 +586,29 @@ export async function computedStyles(
   return reply && reply.values && typeof reply.values === 'object' ? reply.values : null
 }
 
-/** ⌘Y: draw every mounted frame (and any frame mounted later, through
- *  `outlinesOn`) as outlines. Nothing is saved. */
+/** ⌘Y: draw every mounted frame (and any frame mounted later) as outlines.
+ *  Nothing is saved. */
 export function setOutlines(on: boolean) {
   outlines = on
   for (const win of windows.values()) postToFrame(win, { type: 'doop:outlines', on })
+}
+
+/* the frames told to hold their animations while the canvas zooms (setFramesHeld) */
+const heldWindows = new Set<Window>()
+
+/** While the canvas zooms: hold the animations of every mounted frame that
+ *  animates (the frame runtime's hold.ts) still, or let them go on from where
+ *  they stopped. Called on every zoom step, so a frame mounted or animating
+ *  mid-zoom is held from the next one. Nothing is saved. */
+export function setFramesHeld(on: boolean) {
+  if (on) {
+    for (const win of windows.values()) {
+      if (!animating.has(win) || heldWindows.has(win)) continue
+      heldWindows.add(win)
+      postToFrame(win, { type: 'doop:hold', on: true })
+    }
+    return
+  }
+  for (const win of heldWindows) postToFrame(win, { type: 'doop:hold', on: false })
+  heldWindows.clear()
 }

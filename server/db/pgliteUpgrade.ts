@@ -166,6 +166,7 @@ async function copyDatabase(source: string, target: string, log: Log, pieceBytes
      identity differs from the current one's */
   const from = new LegacyPGlite(source) as unknown as PGlite
   let to: PGlite | undefined
+  let closeFailure: unknown
   try {
     await from.waitReady
     to = new CurrentPGlite(target)
@@ -199,9 +200,14 @@ async function copyDatabase(source: string, target: string, log: Log, pieceBytes
     await to.exec(after)
     log(`[db] upgrade: ${tables.length} tables, ${rows} rows copied`)
   } finally {
-    await to?.close().catch(() => undefined)
+    await to?.close().catch((error: unknown) => {
+      closeFailure = error ?? new Error('close failed')
+    })
     await from.close().catch(() => undefined)
   }
+  /* a new database that did not close may not be whole on disk: the copy has not succeeded, and
+     the caller leaves the old directory where it is */
+  if (closeFailure) throw new Error('the upgraded database did not close cleanly', { cause: closeFailure })
 }
 
 /**

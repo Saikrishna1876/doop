@@ -14,12 +14,16 @@ updates:
       - /desktop
     schedule:
       interval: weekly
-      day: monday
+      day: sunday
     open-pull-requests-limit: 10
     commit-message:
       prefix: chore
       include: scope
     groups:
+      # The framework and addons peer-depend on the same Storybook major.
+      storybook-major:
+        patterns: ['storybook', '@storybook/*']
+        update-types: [major]
       minor-and-patch:
         update-types: [minor, patch]
     ignore:
@@ -40,7 +44,7 @@ updates:
       - /ios/BlitzKit/rust
     schedule:
       interval: weekly
-      day: monday
+      day: sunday
     open-pull-requests-limit: 5
     commit-message:
       prefix: chore
@@ -55,7 +59,7 @@ updates:
     directory: /ios
     schedule:
       interval: weekly
-      day: monday
+      day: sunday
     open-pull-requests-limit: 5
     commit-message:
       prefix: chore
@@ -68,7 +72,7 @@ updates:
     directory: /android
     schedule:
       interval: weekly
-      day: monday
+      day: sunday
     open-pull-requests-limit: 5
     commit-message:
       prefix: chore
@@ -84,7 +88,7 @@ updates:
       - /.github/actions/setup-desktop
     schedule:
       interval: weekly
-      day: monday
+      day: sunday
     commit-message:
       prefix: ci
       include: scope

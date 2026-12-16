@@ -2,7 +2,7 @@ import type { Page } from 'puppeteer-core'
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { Frame } from '../shared/types'
 import { findBrowserPath } from '../server/screenshot'
-import { pagePerTest } from './browser'
+import { pagePerTest, waitForFrameZoom } from './browser'
 import { canvasFrame, openCanvasPage } from './canvasPageFixture'
 
 function captureFrameUpdates(page: Page) {
@@ -28,6 +28,7 @@ describe.skipIf(!findBrowserPath())('Design panel drafts', () => {
     board.html =
       '<body><div id="a" style="height:60px;background:red">A</div><div id="b" style="height:80px;background:blue">B</div></body>'
     await openCanvasPage(page, [board])
+    await waitForFrameZoom(page, 'iframe[title="Board"]')
     await page.click('[data-row-key="f"]')
     await page.click('[data-row-key="f|#a"]')
     const fill = 'input[aria-label="Fill color"]'
@@ -38,6 +39,8 @@ describe.skipIf(!findBrowserPath())('Design panel drafts', () => {
 
     if (route === 'canvas') {
       const frame = (await (await page.waitForSelector('iframe[title="Board"]'))!.contentFrame())!
+      await frame.waitForSelector('#b')
+      await page.waitForSelector('[data-element-outline]')
       await frame.click('#b')
     } else {
       await page.click('[data-row-key="f|#b"]')
@@ -55,21 +58,26 @@ describe.skipIf(!findBrowserPath())('Design panel drafts', () => {
     expect(colors).toEqual(['rgb(255, 255, 0)', 'blue'])
   })
 
-  it('saves a frame width to the original frame when picking another frame title', async () => {
+  it('keeps the inspector open and saves the width to the original frame when switching frames', async () => {
     const one = canvasFrame({ id: 'one', name: 'One', x: 0, y: 40, width: 200, height: 120 })
     const two = canvasFrame({ id: 'two', name: 'Two', x: 280, y: 40, width: 240, height: 120 })
     await openCanvasPage(page, [one, two])
     const title = (name: string) => `div:has(iframe[title="${name}"]) > [data-frame-title]`
     await page.click(title('One'))
     const width = 'input[aria-label="Width"]'
-    await page.waitForSelector(width)
+    const inspector = await page.waitForSelector(`[data-slot="panel"]:has(${width})`)
     const updates = captureFrameUpdates(page)
     await page.click(width, { count: 3 })
     await page.keyboard.sendCharacter('220')
 
     await page.click(title('Two'))
     await page.waitForFunction((field) => document.querySelector<HTMLInputElement>(field)?.value === '240', {}, width)
+    expect(await inspector!.evaluate((panel) => panel.isConnected)).toBe(true)
     await expect.poll(() => updates).toMatchObject([{ path: '/api/frames/one', patch: { width: 220 } }])
+
+    await page.click('[data-row-key="one"]')
+    await page.waitForFunction((field) => document.querySelector<HTMLInputElement>(field)?.value === '220', {}, width)
+    expect(await inspector!.evaluate((panel) => panel.isConnected)).toBe(true)
   })
 
   it.each(['title', 'surface'])(

@@ -287,13 +287,14 @@ function handle(msg: ServerMessage) {
         s.setCanvas(msg.canvas, msg.loadedPageIds ?? canvasPages(msg.canvas).map((page) => page.id))
         /* drops a tool the role does not allow, e.g. on a rejoin after the
          owner turned the link to view-only */
-        s.setRole(msg.canvas.role ?? 'edit')
+        s.setRole(msg.canvas.role ?? 'edit', msg.canvas.approver ?? true)
         /* someone who cannot edit came to look: they start on the Hand tool,
          the way Figma opens a file for a viewer. A reconnect keeps their pick. */
         if (firstJoin && !roleAllows(msg.canvas.role ?? 'edit', 'edit')) s.setTool('hand')
       }
       s.setPresences(msg.presences)
-      s.setActivity(msg.activity)
+      /* the Activity tab reads the lines when it is shown; the room sends the ones that follow */
+      s.resetActivity()
       s.setTasks(msg.tasks)
       s.setFeedback(msg.feedback)
       s.setComments(msg.comments)
@@ -317,7 +318,7 @@ function handle(msg: ServerMessage) {
       }, PAGE_RETRY_MS)
       break
     case 'role':
-      s.setRole(msg.role)
+      s.setRole(msg.role, msg.approver)
       break
     case 'presence:join':
       if (msg.presence.clientId !== me) s.upsertPresence(msg.presence)
@@ -357,12 +358,12 @@ function handle(msg: ServerMessage) {
       break
     case 'frame:created':
       s.upsertFrame(msg.frame)
-      if (msg.actor.clientId !== me) noteTheirSave(msg.frame.id, msg.frame.updatedAt)
+      if (msg.actor.clientId !== me) noteTheirSave(msg.frame)
       if (msg.actor.clientId !== me) s.flash(msg.frame.id, msg.actor.color)
       break
     case 'frame:updated':
       s.upsertFrame(msg.frame)
-      if (msg.actor.clientId !== me) noteTheirSave(msg.frame.id, msg.frame.updatedAt)
+      if (msg.actor.clientId !== me) noteTheirSave(msg.frame)
       /* during a live stream the marching border replaces per-chunk flashes */
       if (msg.actor.clientId !== me && !s.streams[msg.frame.id]) s.flash(msg.frame.id, msg.actor.color)
       break
@@ -381,6 +382,9 @@ function handle(msg: ServerMessage) {
     case 'canvas:renamed':
       s.renameCanvasLocal(msg.name)
       break
+    case 'canvas:thumbnail':
+      s.setThumbnailLocal(msg.frameId)
+      break
     case 'canvas:sharing-closed':
       s.closeSharingLocal()
       break
@@ -398,6 +402,9 @@ function handle(msg: ServerMessage) {
       break
     case 'team':
       s.setTeamLocal(msg.team)
+      break
+    case 'frame-statuses':
+      s.setFrameStatusesLocal(msg.statuses)
       break
     case 'reference':
       s.setReferenceLocal(msg.id, msg.reference)

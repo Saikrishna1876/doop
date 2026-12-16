@@ -4,7 +4,7 @@ import { colorFor } from '../../shared/types'
 import { canvasPages } from '../../shared/pages'
 import { isCanvasComment, type CanvasComment } from '../../shared/comments'
 import { useStore } from '../lib/store'
-import { api } from '../lib/api'
+import { api, noticeFailure } from '../lib/api'
 import { getIdentity } from '../lib/identity'
 import type { ComposerPlacement } from '../lib/composerPlacement'
 import { posthog } from '../lib/posthog'
@@ -60,10 +60,8 @@ export function CanvasComments({
   /* ⇧C hides the pins (an open thread stays); the Comment tool shows them */
   const pinsShown = useStore((s) => s.viewOptions.comments || s.tool === 'comment')
   const rootRef = useRef<HTMLDivElement>(null)
-  /* a pin being dragged, from this layer or out of a frame: its ghost rides
-     the pointer here, above every frame, where no frame surface clips it */
-  const drag = useStore((s) => s.commentDrag)
-  const dragRoot = drag ? all.find((c) => c.id === drag.id) : undefined
+  /* the pin being dragged, by id only: its position is the ghost's own read */
+  const draggedId = useStore((s) => s.commentDrag?.id)
 
   /* the Comments panel asked for one of these threads to open: the request
      is consumed once the thread is up, so a page switch back never reopens it */
@@ -131,7 +129,7 @@ export function CanvasComments({
         const thread: [ElementComment, ...ElementComment[]] = [c, ...replies]
         const open = openThread === c.id
         /* a pin being dragged stays mounted: its release listeners live on it */
-        if (!pinsShown && !open && drag?.id !== c.id) return null
+        if (!pinsShown && !open && draggedId !== c.id) return null
         return (
           <CommentPin
             key={c.id}
@@ -161,7 +159,7 @@ export function CanvasComments({
                 api
                   .resolveComment(c.id)
                   .then(() => posthog.capture('element_comment_resolved'))
-                  .catch(console.error)
+                  .catch(noticeFailure(t('stage.resolveFailed')))
                 setOpenThread(null)
               }}
               onRetry={(id) => api.retryComment(id).catch(reportLimit)}
@@ -170,18 +168,7 @@ export function CanvasComments({
         )
       })}
 
-      {drag && dragRoot && (
-        <div
-          data-comment-drag
-          className={cn(
-            'pointer-events-none absolute z-[8] grid h-[26px] w-[26px] place-items-center rounded-pin border-2 border-white text-body text-white shadow-pop',
-            PIN_SCALE,
-          )}
-          style={{ left: drag.x, top: drag.y, background: colorFor(dragRoot.from) }}
-        >
-          <CommentIcon size={14} />
-        </div>
-      )}
+      <CommentDragGhost />
 
       {composeAt && canvasId && (
         <div
@@ -204,6 +191,27 @@ export function CanvasComments({
           </div>
         </div>
       )}
+    </div>
+  )
+}
+
+/** The ghost of a pin being dragged, from this layer or out of a frame: it
+ *  rides the pointer here, above every frame, where no frame surface clips
+ *  it. It alone reads the drag's position, so a move renders nothing else. */
+function CommentDragGhost() {
+  const drag = useStore((s) => s.commentDrag)
+  const from = useStore((s) => (drag ? s.comments.find((c) => c.id === drag.id)?.from : undefined))
+  if (!drag || from === undefined) return null
+  return (
+    <div
+      data-comment-drag
+      className={cn(
+        'pointer-events-none absolute z-[8] grid h-[26px] w-[26px] place-items-center rounded-pin border-2 border-white text-body text-white shadow-pop',
+        PIN_SCALE,
+      )}
+      style={{ left: drag.x, top: drag.y, background: colorFor(from) }}
+    >
+      <CommentIcon size={14} />
     </div>
   )
 }

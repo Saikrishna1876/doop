@@ -19,7 +19,7 @@ const mocks = vi.hoisted(() => ({
   capture: vi.fn(),
 }))
 
-vi.mock('../src/App', () => ({ navigate: vi.fn() }))
+vi.mock('../src/lib/navigate', () => ({ navigate: vi.fn() }))
 vi.mock('../src/lib/posthog', () => ({ posthog: { capture: mocks.capture } }))
 vi.mock('../src/lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/lib/api')>()

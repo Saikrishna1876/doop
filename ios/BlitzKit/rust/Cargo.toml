@@ -13,16 +13,26 @@ crate-type = ["staticlib", "rlib"]
 # rendering fixes (inline SVG, web fonts, placeholders, filters, opt-in prefers-reduced-motion),
 # each also sent upstream, and a scale change that starts no CSS transitions (fork only for now).
 # Update by rebasing that branch and bumping the rev here.
-blitz-dom = { git = "https://github.com/kgoedecke/blitz", rev = "35a984ff9958ad24bd7ca4f7b0d03b8a8d16e0a9", default-features = false, features = ["default"] }
+blitz-dom = { git = "https://github.com/kgoedecke/blitz", rev = "35a984ff9958ad24bd7ca4f7b0d03b8a8d16e0a9", default-features = false, features = [
+  "default",
+] }
 # Same taffy as the pinned Blitz workspace: the bridge re-rounds layout on the device-pixel grid.
-taffy = { git = "https://github.com/DioxusLabs/taffy", rev = "49152ca29664f9687c714c7732d88ff07d62110a", default-features = false, features = ["std", "content_size"] }
+taffy = { git = "https://github.com/DioxusLabs/taffy", rev = "49152ca29664f9687c714c7732d88ff07d62110a", default-features = false, features = [
+  "std",
+  "content_size",
+] }
 blitz-html = { git = "https://github.com/kgoedecke/blitz", rev = "35a984ff9958ad24bd7ca4f7b0d03b8a8d16e0a9", default-features = false }
-blitz-paint = { git = "https://github.com/kgoedecke/blitz", rev = "35a984ff9958ad24bd7ca4f7b0d03b8a8d16e0a9", default-features = false, features = ["svg"] }
+blitz-paint = { git = "https://github.com/kgoedecke/blitz", rev = "35a984ff9958ad24bd7ca4f7b0d03b8a8d16e0a9", default-features = false, features = [
+  "svg",
+] }
 blitz-traits = { git = "https://github.com/kgoedecke/blitz", rev = "35a984ff9958ad24bd7ca4f7b0d03b8a8d16e0a9", default-features = false }
 # Same parley revision as the pinned Blitz commit, for one shared font context.
-parley = { git = "https://github.com/linebender/parley", rev = "718dcb721941fd8e72128833122d31f5a4e80504", default-features = false, features = ["std", "system"] }
+parley = { git = "https://github.com/linebender/parley", rev = "718dcb721941fd8e72128833122d31f5a4e80504", default-features = false, features = [
+  "std",
+  "system",
+] }
 anyrender = "0.14"
-anyrender_vello_cpu = { version = "0.19", features = ["multithreading"], optional = true }
+anyrender_vello_cpu = { version = "0.20", features = ["multithreading"], optional = true }
 # Skia paints filter, backdrop-filter and drop-shadow, which the Vello CPU backend skips.
 anyrender_skia = { version = "0.12", optional = true }
 skia-safe = { version = "0.153", optional = true }
@@ -39,7 +49,9 @@ url = "2"
 # panics there; documents still retain downloaded resources in memory. Keep the
 # existing disk cache on Apple targets, without changing their feature set.
 [target.'cfg(not(target_os = "android"))'.dependencies]
-blitz-net = { git = "https://github.com/kgoedecke/blitz", rev = "35a984ff9958ad24bd7ca4f7b0d03b8a8d16e0a9", default-features = false, features = ["cache"] }
+blitz-net = { git = "https://github.com/kgoedecke/blitz", rev = "35a984ff9958ad24bd7ca4f7b0d03b8a8d16e0a9", default-features = false, features = [
+  "cache",
+] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 blitz-net = { git = "https://github.com/kgoedecke/blitz", rev = "35a984ff9958ad24bd7ca4f7b0d03b8a8d16e0a9", default-features = false }
@@ -78,4 +90,3 @@ lto = "thin"
 codegen-units = 4
 panic = "abort"
 strip = true
-

@@ -1,6 +1,8 @@
 import { useEffect, useRef } from 'react'
 import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react'
-import { navigate } from '../App'
+import { navigate } from '../lib/navigate'
+import { useWorkingTabs } from '../hooks/use-working-tabs'
+import { DotMatrix } from './ui/dot-matrix'
 import { Logo } from './Logo'
 import { XIcon } from './ui/icons'
 import { Pressable } from './ui/pressable'
@@ -44,6 +46,7 @@ export function DesktopTabs({ path }: { path: string }) {
   const t = useT()
   const tabs = useTabs((s) => s.tabs)
   const activeId = path.match(/^\/c\/([^/]+)/)?.[1] ?? null
+  const isWorking = useWorkingTabs(tabs, activeId)
   const listRef = useRef<HTMLDivElement>(null)
   const cancelDrag = useRef<(() => void) | null>(null)
 
@@ -227,6 +230,8 @@ export function DesktopTabs({ path }: { path: string }) {
       >
         {tabs.map((tab, index) => {
           const on = tab.id === activeId
+          const working = isWorking(tab.id)
+          const label = working ? `${tab.name} · ${t('models.working')}` : tab.name
           return (
             <ContextMenu key={tab.id}>
               <ContextMenuTrigger asChild>
@@ -234,7 +239,8 @@ export function DesktopTabs({ path }: { path: string }) {
                   role="tab"
                   aria-selected={on}
                   tabIndex={0}
-                  title={withShortcut(tab.name, index + 1)}
+                  aria-label={label}
+                  title={withShortcut(label, index + 1)}
                   className={cn(
                     'group relative -mb-px flex h-[36px] min-w-[110px] max-w-[210px] flex-1 basis-[210px] cursor-default select-none items-center gap-1 rounded-t-control border border-b-0 border-transparent pb-[2px] pl-3 pr-1.5 text-body text-ink-soft',
                     on ? 'border-line bg-surface text-ink' : 'transition-colors hover:bg-ink/[0.04]',
@@ -244,6 +250,7 @@ export function DesktopTabs({ path }: { path: string }) {
                   onKeyDown={(e) => e.key === 'Enter' && navigate(`/c/${tab.id}`)}
                   onAuxClick={(e) => e.button === 1 && closeTab(tab.id, path)}
                 >
+                  {working && <DotMatrix className="mr-1 [&>i]:bg-brand" />}
                   <span className="min-w-0 flex-1 truncate">{tab.name}</span>
                   <Pressable
                     layout="inline"

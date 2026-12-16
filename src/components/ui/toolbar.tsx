@@ -73,7 +73,7 @@ function ToolbarControl({
 }
 
 /** The small live dot on a toolbar button's corner: an agent at work, a
- *  message waiting, a failed run. The colour comes in through `className`. */
+ *  message waiting, a failed run. The color comes in through `className`. */
 function ToolbarDot({ className }: { className: string }) {
   return (
     <span

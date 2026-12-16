@@ -41,7 +41,7 @@ your own tools, and images land on disk instead of in your context.
   page; \`doop expand <file>\` writes it with every component and token written out, to read or
   open (never edit or push that file). To implement approved designs as code:
   \`doop pull --ready --expand\`.
-- Colours, fonts and sizes are design tokens, written var(--name). \`doop tokens pull\` lists them;
+- Colors, fonts and sizes are design tokens, written var(--name). \`doop tokens pull\` lists them;
   \`doop tokens push tokens.json\` adds or changes them. Never a palette on a frame's :root.
 - Images: \`doop asset upload ./logo.svg\` prints a URL to reference. Never a base64 data: URI.
 - A line starting HUMAN FEEDBACK is a request from a person on the canvas: handle it before your plan.
@@ -57,7 +57,8 @@ edit_frame_html are pull, edit the file, push; get_frame_screenshot is \`doop sc
 inspect_frame is \`doop inspect\`; export_frame is \`doop export\`; get_feedback is \`doop wait\`;
 upload_asset is \`doop asset upload\`; get_component / create_component / update_component are the
 files in designs/components/ and get_component_preview is \`doop screenshot\` on one of them.
-Instance overrides, libraries, comments, prototypes, imports and searches go through \`doop call\`. Add --json to any command for one JSON document on stdout.
+Designs made in Paper, or static JSX files, become frames by rule with \`doop import\` (\`doop import --help\`; \`doop import paper list --file <file>\` shows a file's artboards, and each one imported is one of the few calls Paper allows a week, so import with --id, not --all).
+Instance overrides, libraries, comments, prototypes, other imports and searches go through \`doop call\`. Add --json to any command for one JSON document on stdout.
 `
 
 export const SKILL = `---

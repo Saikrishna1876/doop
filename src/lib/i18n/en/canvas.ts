@@ -60,8 +60,8 @@ export const canvas = {
   },
   cardsQueued: { one: '{count} card queued — Doop is on it', other: '{count} cards queued — Doop is on it' },
   cardsQueuedPlan: {
-    one: '{count} card queued — your desktop’s Claude is on it',
-    other: '{count} cards queued — your desktop’s Claude is on it',
+    one: '{count} card queued — your desktop app is on it',
+    other: '{count} cards queued — your desktop app is on it',
   },
   cardsQueuedPlanOffline: {
     one: '{count} card queued — it starts when your desktop app is back online',

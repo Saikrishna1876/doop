@@ -428,5 +428,5 @@ describe('streaming', () => {
 })
 
 beforeEach(() => {
-  for (const c of store.allCanvases()) store.canvases.delete(c.id)
+  for (const c of [...store.canvases.values()]) store.canvases.delete(c.id)
 })

@@ -4,7 +4,7 @@
  * turned into a CSS value the element can carry inline.
  */
 
-/** `rgb(…)` / `rgba(…)` as `#rrggbb`; null for a fully transparent colour
+/** `rgb(…)` / `rgba(…)` as `#rrggbb`; null for a fully transparent color
  *  or anything that is not an rgb triplet. */
 export function rgbToHex(color: string, includeTransparent = false): string | null {
   const m = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([\d.]+)\s*)?\)$/.exec(color.trim())

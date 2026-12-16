@@ -22,6 +22,8 @@ vi.mock('../src/lib/api', () => ({
     agentAllowance: mocks.agentAllowance,
     /* the composer's model picker lists the connections a task can run on */
     agentRunners: mocks.agentRunners,
+    /* the Activity tab reads its lines when shown */
+    canvasActivity: () => Promise.resolve([]),
   },
   ApiError: class ApiError extends Error {},
 }))

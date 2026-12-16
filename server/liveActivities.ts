@@ -4,8 +4,8 @@ import { z } from 'zod'
 import { db } from './db/index.ts'
 import { liveActivities, liveActivityStarters } from './db/schema.ts'
 import { store } from './store.ts'
-import { hasDurableCanvasAccess } from './access.ts'
-import { getTasks } from './actions.ts'
+import { canvasesHeld, hasDurableCanvasAccess } from './access.ts'
+import { canvasesWithOpenTasks, tasksOf } from './actions.ts'
 import { agentActivityState } from '../shared/agentActivity.ts'
 import { apnsConfigured, sendLiveActivityPush } from './apns.ts'
 
@@ -68,7 +68,7 @@ liveActivitiesRouter.put('/:id', async (req, res) => {
   if (!parsed.success || !/^[\w-]{1,100}$/.test(req.params.id))
     return res.status(400).json({ error: 'invalid activity registration' })
   const canvas = store.getCanvas(parsed.data.canvasId)
-  if (!canvas || !hasDurableCanvasAccess(req.user!.id, canvas))
+  if (!canvas || !(await hasDurableCanvasAccess(req.user!.id, canvas)))
     return res.status(403).json({ error: 'canvas membership required' })
   if (!apnsConfigured())
     return res.status(503).json({ error: 'Live Activity push delivery is not configured on this server' })
@@ -143,7 +143,8 @@ export function resetLiveActivityStarts() {
   announced.clear()
 }
 
-/** Polls the in-memory task log, not the model provider. Coalesces updates and survives app suspension. */
+/** Polls the canvases' tasks (memory for an open canvas, else the table), not the model provider.
+ *  Coalesces updates and survives app suspension. */
 export async function deliverLiveActivities(send = sendLiveActivityPush) {
   if (processing || !apnsConfigured()) return
   processing = true
@@ -154,8 +155,8 @@ export async function deliverLiveActivities(send = sendLiveActivityPush) {
     const rows = await db.select().from(liveActivities)
     await forEachBounded(rows, DELIVERY_CONCURRENCY, deadline, async (row) => {
       const canvas = store.getCanvas(row.canvasId)
-      const permitted = canvas && hasDurableCanvasAccess(row.userId, canvas)
-      const state = permitted ? agentActivityState(canvas.name, getTasks(canvas.id)) : null
+      const permitted = canvas && (await hasDurableCanvasAccess(row.userId, canvas))
+      const state = permitted ? agentActivityState(canvas.name, await tasksOf(canvas.id)) : null
       const ended = !state || (state.phase !== 'working' && state.phase !== 'queued')
       // Revocations send no private canvas/task content; then discard the token.
       const content = state ?? {
@@ -218,15 +219,31 @@ async function startLiveActivities(send: typeof sendLiveActivityPush, deadline: 
       (row) => `${row.userId}/${row.canvasId}`,
     ),
   )
-  const canvases = store.allCanvases()
+  /* only a canvas with an unfinished task can be working or queued; each is read once */
+  const open = await canvasesWithOpenTasks()
+  const canvases = [...open].flatMap((id) => store.getCanvas(id) ?? [])
+  const states = new Map<string, Promise<ReturnType<typeof agentActivityState>>>()
+  const stateOf = (canvas: { id: string; name: string }) => {
+    const read = states.get(canvas.id) ?? tasksOf(canvas.id).then((tasks) => agentActivityState(canvas.name, tasks))
+    states.set(canvas.id, read)
+    return read
+  }
   const now = Math.floor(Date.now() / 1000)
   await forEachBounded(starters, DELIVERY_CONCURRENCY, deadline, async (device) => {
+    /* the device's person's access to those canvases, read once for all of them */
+    const held = await canvasesHeld(
+      device.userId,
+      canvases.map((canvas) => canvas.id),
+    )
     for (const canvas of canvases) {
-      if (!hasDurableCanvasAccess(device.userId, canvas)) continue
-      const state = agentActivityState(canvas.name, getTasks(canvas.id))
+      if (!held.has(canvas.id)) continue
+      const state = await stateOf(canvas)
       if (!state || (state.phase !== 'working' && state.phase !== 'queued')) continue
       const key = `${device.userId}/${canvas.id}`
       if (covered.has(key) || announced.get(`${device.token}/${canvas.id}`) === state.startedAt) continue
+      /* the list above was read once; each push is checked again right before it goes, as an
+         earlier push may have taken long enough for access to change */
+      if (!(await hasDurableCanvasAccess(device.userId, canvas))) continue
       const aps = {
         timestamp: now,
         event: 'start',

@@ -11,13 +11,18 @@
       import { createRoot } from 'react-dom/client'
       import { Stage } from '/src/components/Stage.tsx'
       import { useStore } from '/src/lib/store.ts'
+      import { useCamera } from '/src/lib/camera.ts'
       import { clearHistory, undo, redo } from '/src/lib/history.ts'
       import { TooltipProvider } from '/src/components/ui/tooltip.tsx'
       import '/src/styles.css'
       import { installActionKeys } from '/tests/fixtures/actionKeys.ts'
       /* the canvas page dispatches the registry's chords (⇧R among them) */
       installActionKeys()
+      /* how many times the store has changed, for a test of how many updates one drag step makes */
+      let updates = 0
+      useStore.subscribe(() => updates++)
       window.rulersHarness = {
+        updates: () => updates,
         seed: (canvas) => {
           clearHistory()
           useStore.getState().setCanvas(canvas)
@@ -25,12 +30,20 @@
         viewport: (viewport) => useStore.getState().setViewport(viewport),
         comments: (comments) => useStore.getState().setComments(comments),
         select: (ids) => useStore.getState().selectMany(ids),
+        prototype: (on) => useStore.getState().setPrototypeMode(on),
+        /* a layer picked in the Layers panel */
+        pick: (frameId, selector) => {
+          useStore.getState().select(frameId)
+          useStore.getState().pickElement({ frameId, selector })
+        },
+        picked: () => useStore.getState().selectedElement,
+        page: (id) => useStore.getState().setActivePage(id),
         state: () => ({
           rulers: useStore.getState().rulers,
           frames: useStore.getState().canvas?.frames ?? [],
           guides: useStore.getState().canvas?.guides ?? [],
           selectedGuideId: useStore.getState().selectedGuideId,
-          viewport: useStore.getState().viewport,
+          viewport: useCamera.getState().viewport,
           snapGuides: useStore.getState().snapGuides,
         }),
         undo,

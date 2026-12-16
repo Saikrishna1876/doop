@@ -40,7 +40,9 @@ export function installFrameReplay(
   function send(frame: HTMLIFrameElement, snapshot = false) {
     postToFrame(frame.contentWindow, {
       type: 'doop:replay',
-      options,
+      /* a parked frame (useParkedFrames) is out of sight in the replay as on the canvas: it records nothing, so its
+         live changes cost nothing, and records itself afresh once it is back */
+      options: frame.closest(`[${DOOP_ATTR.park}]`) ? null : options,
       generation,
       snapshot,
       url: new URL(recorderUrl, location.href).href,
@@ -101,6 +103,15 @@ export function installFrameReplay(
             }
           }
           config.emit?.(event, checkout)
+          /* a frame moved in the page (into the park or back, useParkedFrames) is recorded as a new node with no
+             document, and its document, never reloaded, does not record itself again unasked: one parked stops
+             recording, one back starts again with a full snapshot */
+          if (event.type === 3 && event.data.source === 0) {
+            for (const { node } of event.data.adds) {
+              const element = original.mirror.getNode(node.id)
+              if (isFrameElement(element)) queueMicrotask(() => generation === current && send(element, true))
+            }
+          }
           if (event.type === 2) {
             // Run after rrweb has registered every iframe in its node mirror.
             queueMicrotask(() => {

@@ -88,10 +88,14 @@ shrunk to fit but never enlarged past its design size, and stays live (each scre
   part of the base screen in view, at the base screen's scale (`overlayPlacement`). `anchor` puts
   the overlay's top-left at the trigger's top-left plus the offset: the runtime sends the
   trigger's design-space rect with `doop:proto-action` (`rect`, re-checked by `sanitizeRect`),
-  and the player maps it through the sending screen's iframe (the base screen or an overlay)
-  into the base screen's design px, so the overlay keeps its place when the stage resizes and
-  may run past the screen's edges. Behind each overlay a layer covers the stage: the scrim when
-  the backdrop is on, else clear. A click on it closes the top overlay when close-outside is
+  and the player maps it through the sending screen's iframe (the base screen or an overlay).
+  The runtime reports position changes while the overlay is open, including while its screen is
+  covered. It follows the trigger's `data-doop-id` or HTML `id` through live reordering and keeps
+  the last position while the trigger is hidden. An overlay with an unkeyed trigger keeps its last
+  position after a live HTML edit, when the old DOM node may represent a different element. A swap retains its
+  opening position when it replaces the screen that sent it.
+  An anchored overlay may run past the screen's edges. Behind each overlay a layer covers the
+  stage: the scrim when the backdrop is on, else clear. A click on it closes the top overlay when close-outside is
   on and does nothing otherwise; either way it never reaches the covered screen. A
   `close-overlay` closes the top one; `swap-overlay` replaces the top one (opening one when none
   is up), and the focus the replaced overlay held moves into the new one; navigating closes
@@ -117,8 +121,11 @@ shrunk to fit but never enlarged past its design size, and stays live (each scre
 
 Entry points: the editor's Play button starts on the selected frame, or on the page's flow start
 with nothing selected. `/c/<canvasId>/proto[?frame=<id>|?page=<id>]` (`PrototypePage`) is the
-shareable full-page player. It joins the canvas room like the editor, so the server's
-`canAccessCanvas` gate decides who may open it, and each navigation is a browser history entry,
+shareable full-page player. Its bare URL opens the first page. Both agent surfaces return a
+`?page=` link in each `get_prototype` page and as the `prototype_url` of `set_prototype_start`,
+so the same link follows a later change of flow start. It joins the canvas room like the editor, so the server's
+`canAccessCanvas` gate decides who may open it (signed out, a canvas shared by link plays as a
+view-only guest, like the canvas itself; a private one shows the sign-in form), and each navigation is a browser history entry,
 so the browser's Back and Forward walk the flow. Each entry's state records its frame and depth
 (the opening entry included, whatever its URL), and `historyStep` turns a popstate into a reversed
 Back or a jump by depth, so a flow that repeats a screen walks back and forward correctly.

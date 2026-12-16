@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import type { Frame } from '../../shared/types'
 import { pointerAngle, rotatedBy } from '../../shared/frameRotation'
-import { useStore } from '../lib/store'
+import { useCamera } from '../lib/camera'
 import { gesture } from '../lib/gesture'
 import { visibleGuides } from '../lib/guides'
 import { guideDelta } from '../lib/snap'
@@ -182,7 +182,7 @@ export function ElementResizeHandles({
      *  gesture has travelled far enough to count as a drag */
     function patchFor(pos: { x: number; y: number; shift: boolean; alt: boolean }): StylePatch | null {
       if (!base || !moved) return null
-      const zoom = useStore.getState().viewport.zoom
+      const zoom = useCamera.getState().viewport.zoom
       /* the pointer's travel along the element's own axes; a turned element
          has no edge lying along a ruler guide, so it does not snap */
       const travel = derotateDelta({ dx: (pos.x - origin.x) / zoom, dy: (pos.y - origin.y) / zoom }, screenTurn)

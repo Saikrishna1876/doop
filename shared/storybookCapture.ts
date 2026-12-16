@@ -38,7 +38,7 @@ export interface StoryCapture {
   vars: Record<string, string>
   /** `@font-face` rules for the families it uses, URLs absolute (or data: from the CLI) */
   fontFaces: string[]
-  /** the text style it drew with, as computed on it (font, colour, size, line height) */
+  /** the text style it drew with, as computed on it (font, color, size, line height) */
   text: Record<string, string>
   width: number
   height: number

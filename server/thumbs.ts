@@ -55,9 +55,12 @@ async function render(frame: Frame, stamp: RenderStamp): Promise<Buffer> {
     /* the html is read when the render starts, not when it was queued */
     const source = await store.renderSource(frame)
     stampRender(stamp, source)
-    return await renderFrame(source, Math.min(1, 640 / frame.width), {
+    // Preserve the gallery's full width and top crop. Bound density on tiny
+    // frames and the pixel cost of tall phone screens.
+    const scale = Math.min(3, 1200 / source.width, 1800 / Math.min(source.height, PREVIEW_MAX_HEIGHT))
+    return await renderFrame(source, scale, {
       type: 'jpeg',
-      quality: 70,
+      quality: 85,
       maxHeight: PREVIEW_MAX_HEIGHT,
       /* a dashboard tile can wait; an agent's screenshot should not */
       priority: 'background',

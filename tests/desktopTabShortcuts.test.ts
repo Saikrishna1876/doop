@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { expect, it, vi } from 'vitest'
 
-vi.mock('../src/App', () => ({ navigate: vi.fn() }))
+vi.mock('../src/lib/navigate', () => ({ navigate: vi.fn() }))
 vi.mock('../src/lib/auth', () => ({ authClient: {} }))
 vi.mock('../src/lib/shell', async (load) => ({ ...(await load<object>()), isDesktopShell: () => true }))
 import { shellShortcutTarget, tabShortcutTarget } from '../src/lib/desktop'
@@ -51,7 +51,7 @@ it('opens Settings on ⌘, (Ctrl+, off a Mac) and leaves the tab chords alone', 
 
 it('hears the shortcuts from a field that stops its own keys', async () => {
   const { initDesktopShell, useTabs } = await import('../src/lib/desktop')
-  const { navigate } = await import('../src/App')
+  const { navigate } = await import('../src/lib/navigate')
   const listener = vi.spyOn(document, 'addEventListener')
   try {
     initDesktopShell()

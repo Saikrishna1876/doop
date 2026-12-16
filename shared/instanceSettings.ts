@@ -33,7 +33,10 @@ export type InstanceSettingsPatch = Partial<InstanceSettings>
 
 /** The strings PATCH /api/admin/instance-settings refuses with. */
 export type InstanceSettingsRefusal =
-  'sso_not_configured' | 'sso_no_admin_signed_in' | 'workspace_not_found' | 'invalid'
+  | 'sso_not_configured'
+  | 'sso_no_admin_signed_in'
+  | 'workspace_not_found'
+  | 'invalid'
 
 export function isInstanceSettingsPatch(value: unknown): value is InstanceSettingsPatch {
   if (!value || typeof value !== 'object') return false

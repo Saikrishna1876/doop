@@ -4,7 +4,7 @@ import { colorFor } from '../../shared/types'
 
 /**
  * Who is here, as one face: a disc on a 2px surface collar. A person is
- * their initials on a 22% tint of their colour; an agent is its brand mark
+ * their initials on a 22% tint of their color; an agent is its brand mark
  * on the surface, and wears the silver glaze while it works. The same face
  * sits in the canvas's presence pill (24px), on a canvas card (18px) and in
  * the account menu and member rows (28–32px).

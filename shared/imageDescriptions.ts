@@ -29,6 +29,6 @@ export interface ImageDescriptionPreference {
 /** One image a frame references, as agents see it in get_canvas / get_frame. */
 export interface FrameImage {
   src: string
-  /** null while the describer has not got to it, or gave up */
+  /** null while the describer has not got to it, gave up, or had no model to run */
   description: string | null
 }

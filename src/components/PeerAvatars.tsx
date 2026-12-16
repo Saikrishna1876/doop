@@ -87,7 +87,7 @@ function FollowAvatar({ presence: p, glazeDelay }: { presence: Presence; glazeDe
         brand={p.brand}
         glaze={active}
         glazeDelay={glazeDelay}
-        /* a halo in their colour marks who we are following */
+        /* a halo in their color marks who we are following */
         style={followed ? { boxShadow: `0 0 0 2px var(--surface), 0 0 0 3.5px ${p.color}` } : undefined}
       />
     </Pressable>

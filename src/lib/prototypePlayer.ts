@@ -136,14 +136,12 @@ export function fitScale(frame: { width: number; height: number }, viewport: { w
   return Math.min(viewport.w / frame.width, viewport.h / frame.height)
 }
 
-/** How the player sizes a screen against its viewport: at its design size,
- *  resized to the viewport (the document reflows), scaled to the width
- *  (scrolling down), shrunk to fit whole (letterboxed, never enlarged, as
- *  Figma's "Fit width and height") or scaled to cover (cropped). */
-const PROTO_SCALINGS = ['actual', 'responsive', 'fit-width', 'fit', 'fill'] as const
+/** Auto fits ordinary screens whole and lets long pages scroll at their design
+ *  width or narrower. The explicit modes always keep the viewer's choice. */
+const PROTO_SCALINGS = ['auto', 'actual', 'responsive', 'fit-width', 'fit', 'fill'] as const
 export type ProtoScaling = (typeof PROTO_SCALINGS)[number]
 
-const DEFAULT_PROTO_SCALING: ProtoScaling = 'fit'
+const DEFAULT_PROTO_SCALING: ProtoScaling = 'auto'
 
 export function isProtoScaling(value: unknown): value is ProtoScaling {
   return (PROTO_SCALINGS as readonly unknown[]).includes(value)
@@ -177,26 +175,47 @@ export interface ScreenLayout {
   scale: number
 }
 
+/** A screen as the stage lays it out: whether the box around it scrolls a
+ *  screen larger than the stage, or clips it (Fill's crop, Fit's letterbox). */
+export interface StageLayout extends ScreenLayout {
+  scrolls: boolean
+}
+
+/* Use the design's proportions so a window resize cannot switch modes.
+   A 20:9 phone still fits whole. Taller pages scroll if they need to. */
+const LONG_PAGE_ASPECT = 20 / 9
+
+/** `scrollbar`: the width a vertical scrollbar takes from a scrolling
+ *  stage, so a long page fitted to the width leaves it room. */
 export function screenLayout(
   frame: { width: number; height: number },
   viewport: { w: number; h: number },
   scaling: ProtoScaling,
-): ScreenLayout {
+  scrollbar = 0,
+): StageLayout {
   const size = { width: frame.width, height: frame.height }
-  if (frame.width <= 0 || frame.height <= 0) return { ...size, scale: 1 }
+  if (frame.width <= 0 || frame.height <= 0) return { ...size, scale: 1, scrolls: false }
   switch (scaling) {
     case 'actual':
-      return { ...size, scale: 1 }
+      return { ...size, scale: 1, scrolls: true }
     case 'responsive':
-      return { width: Math.max(1, viewport.w), height: Math.max(1, viewport.h), scale: 1 }
+      return { width: Math.max(1, viewport.w), height: Math.max(1, viewport.h), scale: 1, scrolls: true }
     case 'fit-width':
-      return { ...size, scale: viewport.w / frame.width }
+      return { ...size, scale: viewport.w / frame.width, scrolls: true }
     case 'fill':
-      return { ...size, scale: Math.max(viewport.w / frame.width, viewport.h / frame.height) }
+      return { ...size, scale: Math.max(viewport.w / frame.width, viewport.h / frame.height), scrolls: false }
+    case 'auto': {
+      if (frame.height / frame.width > LONG_PAGE_ASPECT) {
+        const widthScale = Math.min(1, viewport.w / frame.width)
+        if (frame.height * widthScale > viewport.h) {
+          const available = Math.max(1, viewport.w - scrollbar)
+          return { ...size, scale: Math.min(1, available / frame.width), scrolls: true }
+        }
+      }
+      return { ...size, scale: Math.min(1, fitScale(frame, viewport)), scrolls: false }
+    }
     case 'fit':
-      /* a screen smaller than the player stays at its design size: blown up,
-         a phone screen on a big monitor reads blurry and huge */
-      return { ...size, scale: Math.min(1, fitScale(frame, viewport)) }
+      return { ...size, scale: Math.min(1, fitScale(frame, viewport)), scrolls: false }
   }
 }
 

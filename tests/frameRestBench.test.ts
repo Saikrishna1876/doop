@@ -8,6 +8,7 @@ vi.mock('../server/db/persist.ts', () => ({
   saveFrameNow: async () => {},
   saveFrameVersion: () => {},
   frameWritePending: () => false,
+  componentWritePending: () => false,
   saveComponent: () => {},
   deleteComponent: () => {},
   saveActivity: () => {},

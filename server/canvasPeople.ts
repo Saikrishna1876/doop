@@ -2,21 +2,24 @@ import { and, eq, inArray, or, isNull } from 'drizzle-orm'
 import { db } from './db/index.ts'
 import * as authSchema from './db/auth-schema.ts'
 import { workspaceMemberIds } from './workspaces.ts'
+import { durableHolders } from './access.ts'
 import { avatarUrl } from '../shared/avatar.ts'
 import { resolvePersonMentions, type ResolvedMentions } from '../shared/personMentions.ts'
 import type { Canvas, ElementComment } from '../shared/types.ts'
 import { commentThread } from './actions.ts'
 
 /** The people a comment on this canvas may @mention: everyone who has it for
- *  good (the owner, invited members, the members of its workspace). Share-link
+ *  good (the owner, invited members, the members of its workspace its folder
+ *  lets in). Share-link
  *  visitors are not listed: a link is not a membership, and their names would
  *  reach everyone else holding it. */
-function mentionableIds(canvas: Canvas): string[] {
+async function mentionableIds(canvas: Canvas): Promise<string[]> {
   const ids = new Set<string>()
   if (canvas.ownerId) ids.add(canvas.ownerId)
   for (const id of canvas.memberIds ?? []) ids.add(id)
   if (canvas.workspaceId) for (const id of workspaceMemberIds(canvas.workspaceId)) ids.add(id)
-  return [...ids]
+  /* a workspace member outside the canvas's folder is not on it: one access read for them all */
+  return durableHolders([...ids], canvas, 'view')
 }
 
 export interface CanvasPerson {
@@ -26,8 +29,8 @@ export interface CanvasPerson {
 }
 
 /** Those people with their names and faces, banned accounts left out. */
-export function mentionablePeople(canvas: Canvas): Promise<CanvasPerson[]> {
-  return peopleByIds(mentionableIds(canvas))
+export async function mentionablePeople(canvas: Canvas): Promise<CanvasPerson[]> {
+  return peopleByIds(await mentionableIds(canvas))
 }
 
 async function peopleByIds(ids: string[]): Promise<CanvasPerson[]> {
@@ -59,7 +62,7 @@ export async function resolveCommentMentions(
 ): Promise<ResolvedMentions> {
   if (!text.includes('@')) return { ids: [], roleText: text }
   try {
-    const people = await peopleByIds([...new Set([...mentionableIds(canvas), ...authorIds])])
+    const people = await peopleByIds([...new Set([...(await mentionableIds(canvas)), ...authorIds])])
     return resolvePersonMentions(text, people, pickedIds(picked))
   } catch (err) {
     /* the comment still posts; nobody is emailed about a mention */
@@ -72,7 +75,7 @@ export async function resolveCommentMentions(
  *  included; none when they cannot be read (nobody is then emailed). */
 export async function commentPeople(canvas: Canvas, authorIds: readonly string[] = []): Promise<CanvasPerson[]> {
   try {
-    return await peopleByIds([...new Set([...mentionableIds(canvas), ...authorIds])])
+    return await peopleByIds([...new Set([...(await mentionableIds(canvas)), ...authorIds])])
   } catch (err) {
     console.error(`[comments] could not read the people on ${canvas.id}`, err)
     return []

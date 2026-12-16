@@ -7,7 +7,8 @@ import { nanoid } from 'nanoid'
 import { db } from './db/index.ts'
 import { webhooks as table } from './db/schema.ts'
 import { store } from './store.ts'
-import { hasDurableCanvasAccess } from './access.ts'
+import { swallow } from './db/persist.ts'
+import { durableHolders, hasDurableCanvasAccess } from './access.ts'
 import { canvasLink, commentLink, frameLink, settingsLink } from './links.ts'
 import * as authSchema from './db/auth-schema.ts'
 import { mailerConfigured, sendMail } from './mailer.ts'
@@ -40,7 +41,7 @@ import type { AgentTask, Canvas, ElementComment, Frame } from '../shared/types.t
  * WEBHOOK_ALLOW_PRIVATE_URLS=true (a self-host whose n8n lives on the same
  * Docker network). Redirects are never followed for the same reason.
  *
- * Agents make hooks too (MCP `create_webhook`, server/mcpWebhooks.ts), with
+ * Agents make hooks too (MCP `create_webhook`, server/mcp/tools/webhooks.ts), with
  * less reach than a person's: one canvas only (`canvasId`), at most
  * MAX_AGENT_WEBHOOKS_PER_CANVAS of them there, marked with the agent's name
  * (`createdByAgent`), and the owner is emailed when one is made. An agent
@@ -66,10 +67,6 @@ const hooks = new Map<string, WebhookRecord>()
 
 /** User input the route turns into a 400. */
 export class WebhookInputError extends Error {}
-
-function swallow(p: Promise<unknown>) {
-  p.catch((err) => console.error('[webhooks] write failed', err))
-}
 
 function info(hook: WebhookRecord): WebhookInfo {
   const { userId: _userId, secret: _secret, ...rest } = hook
@@ -438,11 +435,22 @@ export function sign(secret: string, timestamp: number, body: string): string {
 async function post(
   hook: WebhookRecord,
   payload: Record<string, unknown>,
-  stillWanted: () => boolean = () => true,
+  stillWanted: () => boolean | Promise<boolean> = () => true,
 ): Promise<WebhookDeliveryResult | null> {
   const problem = await targetProblem(hook.url)
   if (problem) return { ok: false, status: null, error: problem }
-  if (!stillWanted()) return null
+  let wanted: boolean
+  try {
+    wanted = await stillWanted()
+  } catch (error) {
+    /* access could not be read just now: a failed attempt, retried like any other */
+    return {
+      ok: false,
+      status: null,
+      error: `could not check access: ${error instanceof Error ? error.message : String(error)}`,
+    }
+  }
+  if (!wanted) return null
   const body = JSON.stringify(payload)
   const timestamp = Date.now()
   try {
@@ -509,10 +517,10 @@ function record(hook: WebhookRecord, ticket: number, result: WebhookDeliveryResu
  *  deleted or paused meanwhile, and its owner can still open the canvas.
  *  Asked right before every POST, first attempt included, and before every
  *  retry — access can go away during a DNS lookup or a back-off. */
-function stillDeliverable(hook: WebhookRecord, canvasId: string): boolean {
+async function stillDeliverable(hook: WebhookRecord, canvasId: string): Promise<boolean> {
   if (hooks.get(hook.id) !== hook || !hook.enabled) return false
   const canvas = store.getCanvas(canvasId)
-  return !!canvas && hasDurableCanvasAccess(hook.userId, canvas)
+  return !!canvas && (await hasDurableCanvasAccess(hook.userId, canvas)) && hooks.get(hook.id) === hook && hook.enabled
 }
 
 async function send(
@@ -528,7 +536,11 @@ async function send(
   if (result.ok || attempt >= RETRY_DELAYS_MS.length) return
   const delay = RETRY_DELAYS_MS[attempt] ?? 0
   const timer = setTimeout(() => {
-    if (stillDeliverable(hook, canvasId)) void send(hook, canvasId, payload, attempt + 1)
+    void stillDeliverable(hook, canvasId).then(
+      (deliverable) => (deliverable ? send(hook, canvasId, payload, attempt + 1) : undefined),
+      /* access could not be read: the attempt reads it again, and records it if it still cannot */
+      () => send(hook, canvasId, payload, attempt + 1),
+    )
   }, delay)
   timer.unref?.()
 }
@@ -539,16 +551,24 @@ export function onCanvasEvent(canvasId: string, event: CanvasEvent): void {
   if (!hooks.size || event.type === 'asset.stored') return
   const canvas = store.getCanvas(canvasId)
   if (!canvas) return
-  const targets = [...hooks.values()].filter(
-    (h) =>
-      h.enabled &&
-      (h.canvasId === null || h.canvasId === canvasId) &&
-      h.events.includes(event.type) &&
-      hasDurableCanvasAccess(h.userId, canvas),
+  const subscribed = [...hooks.values()].filter(
+    (h) => h.enabled && (h.canvasId === null || h.canvasId === canvasId) && h.events.includes(event.type),
   )
-  if (!targets.length) return
+  if (!subscribed.length) return
   const body = deliveryBody(canvas, event)
-  for (const hook of targets) void send(hook, canvasId, body, 0)
+  /* their owners' access, in one read whatever their number */
+  durableHolders(
+    subscribed.map((h) => h.userId),
+    canvas,
+  )
+    .then((holders) => {
+      for (const hook of subscribed) if (holders.includes(hook.userId)) void send(hook, canvasId, body, 0)
+    })
+    .catch((error: unknown) => {
+      /* each hook's attempt reads its owner's access itself, and records a failure to */
+      console.error('[webhooks] could not read who may hear an event; each hook checks on its own', error)
+      for (const hook of subscribed) void send(hook, canvasId, body, 0)
+    })
 }
 
 /** A synchronous `ping`, so the settings page can show whether the other

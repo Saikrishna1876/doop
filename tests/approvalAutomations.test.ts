@@ -6,6 +6,7 @@ import {
   automationApprovals,
   automationRuns,
   automations,
+  canvases,
   integrations,
   slackInstallations,
   tasks,
@@ -228,7 +229,7 @@ it('stops downstream actions if an approved source changes during design work', 
     status: 'failed',
     error: expect.stringContaining('approved source changed'),
   })
-  expect(actions.getTasks(canvas.id).find((t) => t.id === run.state?.taskId)?.failedAt).toBeTruthy()
+  expect((await actions.tasks(canvas.id)).find((t) => t.id === run.state?.taskId)?.failedAt).toBeTruthy()
   expect(sent).toHaveLength(0)
   approve()
   await tickWorkflows()
@@ -259,7 +260,8 @@ it('enforces canvas access both at setup and at execution', async () => {
   const a = await workflow([agent(), slack()])
   approve()
   await tickWorkflows()
-  canvas.ownerId = 'someone-else'
+  /* access is read from the canvas's row */
+  await db.update(canvases).set({ ownerId: 'someone-else' }).where(eq(canvases.id, canvas.id))
   await advanceRun((await rawRun(a.id)).id)
   expect((await runs(a.id))[0]!.status).toBe('failed')
   expect(sent).toHaveLength(0)
@@ -312,9 +314,30 @@ it('stops queued design work when its workflow is deleted', async () => {
   await tickWorkflows()
   const run = await rawRun(a.id)
   await deleteAutomation(owner.id, a.id)
-  expect(actions.getTasks(canvas.id).find((t) => t.id === run.state?.taskId)?.failedAt).toBeTruthy()
+  expect((await actions.tasks(canvas.id)).find((t) => t.id === run.state?.taskId)?.failedAt).toBeTruthy()
   expect(await db.select().from(automationApprovals)).toHaveLength(0)
   expect(sent).toHaveLength(0)
+})
+
+it('stops queued design work when its workflow is deleted after its canvas was left alone', async () => {
+  const a = await workflow([agent(), slack()])
+  approve()
+  await tickWorkflows()
+  const run = await rawRun(a.id)
+  const taskId = run.state!.taskId!
+  /* the card waits (no desktop to run it) while the canvas is opened, then left alone */
+  await actions.tasks(canvas.id)
+  await persist.flush((id) => store.getFrame(id))
+  actions.tasksKeeper.evict(() => true)
+  expect(actions.tasksInMemory()).toBe(0)
+  /* nothing loads them by hand: a read from outside the module reads them back itself */
+  expect((await actions.tasks(canvas.id)).some((t) => t.id === taskId)).toBe(true)
+  actions.tasksKeeper.evict(() => true)
+  await deleteAutomation(owner.id, a.id)
+  expect((await actions.tasks(canvas.id)).find((t) => t.id === taskId)?.failedAt).toBeTruthy()
+  await persist.flush((id) => store.getFrame(id))
+  const [row] = await db.select().from(tasks).where(eq(tasks.id, taskId))
+  expect(row?.failureReason).toBe('The automation was deleted')
 })
 
 it('does not dispatch work when the task allowance is unavailable', async () => {

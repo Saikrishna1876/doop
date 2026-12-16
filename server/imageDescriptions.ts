@@ -1,4 +1,4 @@
-import { and, eq, isNull, lt, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, isNull, lt, sql } from 'drizzle-orm'
 import sharp from 'sharp'
 import { Router } from 'express'
 import { z } from 'zod'
@@ -6,13 +6,13 @@ import { db } from './db/index.ts'
 import * as t from './db/schema.ts'
 import { env } from './env.ts'
 import type { CanvasEvent } from './events.ts'
-import { getAsset, isDescribableImage } from './assets.ts'
+import { DESCRIBABLE_IMAGE_MIMES, getAsset, isDescribableImage } from './assets.ts'
 import { accountDescriber, serverDescriber, type AgentModel } from './agentModel.ts'
 import { getAccounts, lechatMenu, runsAgent } from './modelAccounts.ts'
 import { getStoredDefault } from './agentDefaults.ts'
 import { getImageDescriptionMode, saveImageDescriptionMode } from './imageDescriptionPrefs.ts'
 import { store } from './store.ts'
-import { isImageDescriptionMode, type DescriberStatus } from '../shared/imageDescriptions.ts'
+import { isImageDescriptionMode, type DescriberReason, type DescriberStatus } from '../shared/imageDescriptions.ts'
 import type { ServerMessage } from '../shared/types.ts'
 
 /**
@@ -21,7 +21,9 @@ import type { ServerMessage } from '../shared/types.ts'
  * the paragraph lands on its assets row, from where get_canvas, get_frame
  * and the resident kickoff read it. The upload never waits: `asset.stored`
  * queues the id, a worker drains the queue a few at a time, and boot
- * re-queues whatever an earlier process left undescribed.
+ * re-queues whatever an earlier process left unfinished. An image no model
+ * may describe (off, no model, its canvas gone) is marked so, once, and
+ * never queued again.
  *
  * Whose model: uploader first, canvas owner second, server last. Off on
  * either user stops analysis. A server-only uploader bypasses both accounts.
@@ -207,15 +209,43 @@ const idleWaiters: (() => void)[] = []
 const failureCounts = new Map<string, number>()
 
 /** a day's budget per canvas, counted in memory (resets with the process) */
-const spent = new Map<string, { day: string; count: number }>()
+const spent = new Map<string, { day: string; count: number; said?: boolean }>()
 
 function withinBudget(canvasId: string): boolean {
   const day = new Date().toISOString().slice(0, 10)
   const entry = spent.get(canvasId)
   const count = entry?.day === day ? entry.count : 0
-  if (count >= env.DESCRIBE_PER_CANVAS_PER_DAY) return false
+  if (count >= env.DESCRIBE_PER_CANVAS_PER_DAY) {
+    /* said once a canvas a day, not once an image */
+    if (entry && !entry.said) {
+      entry.said = true
+      console.log(`[describe] canvas ${canvasId} is over today's budget of ${env.DESCRIBE_PER_CANVAS_PER_DAY}`)
+    }
+    return false
+  }
   spent.set(canvasId, { day, count: count + 1 })
   return true
+}
+
+/** The backlog `enqueuePending` queued at boot: what became of each image is
+ *  counted and said in one line once the last has had its first try. */
+const backlog = { left: new Set<string>(), total: 0, tally: new Map<string, number>() }
+
+function settleBacklog(assetId: string, result: Described | 'crashed'): void {
+  if (!backlog.left.delete(assetId)) return
+  const label =
+    result === 'crashed'
+      ? 'failed'
+      : result.outcome === 'skipped'
+        ? (result.reason ?? 'nothing to do')
+        : result.outcome === 'failed'
+          ? 'failed, will retry'
+          : result.outcome
+  backlog.tally.set(label, (backlog.tally.get(label) ?? 0) + 1)
+  if (backlog.left.size > 0) return
+  const counts = [...backlog.tally].map(([what, n]) => `${what} ${n}`).join(', ')
+  console.log(`[describe] the ${backlog.total} image(s) from an earlier run are checked: ${counts}`)
+  backlog.tally.clear()
 }
 
 export function enqueueDescription(assetId: string): void {
@@ -229,11 +259,15 @@ function drain(): void {
   while (inFlight < env.DESCRIBE_CONCURRENCY && queue.length > 0) {
     const assetId = queue.shift()!
     inFlight++
-    describeAsset(assetId)
+    describeOne(assetId)
       .then((result) => {
-        if (result === 'failed') scheduleRetry(assetId)
+        settleBacklog(assetId, result)
+        if (result.outcome === 'failed') scheduleRetry(assetId)
       })
-      .catch((err: unknown) => console.error(`[describe] ${assetId} failed`, err))
+      .catch((err: unknown) => {
+        settleBacklog(assetId, 'crashed')
+        console.error(`[describe] ${assetId} failed`, err)
+      })
       .finally(() => {
         queued.delete(assetId)
         inFlight--
@@ -271,18 +305,47 @@ export type DescribeOutcome =
   /** this attempt failed and it was the last */
   | 'exhausted'
 
+/** Why an image is left undescribed for good, kept in `assets.describe_skipped`
+ *  so no later boot queues it again. Connecting a model afterwards describes
+ *  new uploads, not these. */
+type DescribeSkip = DescriberReason | 'no-canvas' | 'missing'
+
+/** An attempt's outcome; a skip says why when the reason is worth counting. */
+type Described = { outcome: DescribeOutcome; reason?: DescribeSkip | 'over-budget' }
+
 /** Describe one stored asset: skipped when already described, out of
  *  attempts, over budget, not an image, or its owner has it off. */
 export async function describeAsset(
   assetId: string,
   signal: AbortSignal = AbortSignal.timeout(DESCRIBE_TIMEOUT_MS),
 ): Promise<DescribeOutcome> {
+  return (await describeOne(assetId, signal)).outcome
+}
+
+async function describeOne(
+  assetId: string,
+  signal: AbortSignal = AbortSignal.timeout(DESCRIBE_TIMEOUT_MS),
+): Promise<Described> {
   let attempts = failureCounts.get(assetId) ?? 0
+  /** record why the image stays undescribed, so it is never queued again */
+  const leave = async (reason: DescribeSkip): Promise<Described> => {
+    await withinSignal(
+      () => db.update(t.assets).set({ describeSkipped: reason }).where(eq(t.assets.id, assetId)),
+      signal,
+    )
+    return { outcome: 'skipped', reason }
+  }
   try {
     const [row] = await withinSignal(() => db.select().from(t.assets).where(eq(t.assets.id, assetId)), signal)
-    if (!row || !row.canvasId || row.description !== null || !isDescribableImage(row.mime)) {
+    if (
+      !row ||
+      !row.canvasId ||
+      row.description !== null ||
+      row.describeSkipped !== null ||
+      !isDescribableImage(row.mime)
+    ) {
       failureCounts.delete(assetId)
-      return 'skipped'
+      return { outcome: 'skipped' }
     }
     attempts = Math.max(attempts, row.describeAttempts)
     if (attempts > row.describeAttempts) {
@@ -296,21 +359,15 @@ export async function describeAsset(
       )
     }
     failureCounts.delete(assetId)
-    if (attempts >= MAX_DESCRIBE_ATTEMPTS) return 'skipped'
+    if (attempts >= MAX_DESCRIBE_ATTEMPTS) return { outcome: 'skipped' }
     const canvas = store.getCanvas(row.canvasId)
-    if (!canvas) return 'skipped'
+    if (!canvas) return await leave('no-canvas')
     // assets.ownerId is the authenticated uploader, not the canvas owner.
     const resolved = await withinSignal(() => describerFor(row.ownerId ?? undefined, canvas.ownerId, row), signal)
-    if (!resolved.model) {
-      if (resolved.status.reason !== 'off')
-        console.log(`[describe] ${assetId} left undescribed: ${resolved.status.reason}`)
-      return 'skipped'
-    }
+    if (!resolved.model) return await leave(resolved.status.reason)
     const { model, payerId } = resolved
-    if (!withinBudget(row.canvasId)) {
-      console.log(`[describe] canvas ${row.canvasId} is over today's budget of ${env.DESCRIBE_PER_CANVAS_PER_DAY}`)
-      return 'skipped'
-    }
+    /* over budget is today's limit, not the image's: a later boot may still describe it */
+    if (!withinBudget(row.canvasId)) return { outcome: 'skipped', reason: 'over-budget' }
     // Persist before any storage/model work, so even a failed read pins the payer.
     if (!row.describeProvider) {
       await withinSignal(
@@ -323,12 +380,12 @@ export async function describeAsset(
       )
     }
     const asset = await withinSignal(() => getAsset(assetId, signal), signal)
-    if (!asset) return 'skipped'
+    if (!asset) return await leave('missing')
     signal.throwIfAborted()
-    if (!store.getCanvas(row.canvasId)) return 'skipped'
+    if (!store.getCanvas(row.canvasId)) return await leave('no-canvas')
     const description = await describeImage(model, asset.buf, signal)
     signal.throwIfAborted()
-    if (!store.getCanvas(row.canvasId)) return 'skipped'
+    if (!store.getCanvas(row.canvasId)) return await leave('no-canvas')
     await withinSignal(
       () =>
         db
@@ -339,7 +396,7 @@ export async function describeAsset(
     )
     signal.throwIfAborted()
     broadcast(row.canvasId, { type: 'asset:described', assetId, description })
-    return 'described'
+    return { outcome: 'described' }
   } catch (err) {
     attempts++
     failureCounts.set(assetId, attempts)
@@ -368,20 +425,37 @@ export async function describeAsset(
       `[describe] ${assetId} attempt ${attempts} of ${MAX_DESCRIBE_ATTEMPTS} failed${last ? '; giving up' : ''}`,
       err,
     )
-    return last ? 'exhausted' : 'failed'
+    return { outcome: last ? 'exhausted' : 'failed' }
   }
 }
 
-/** Queue what an earlier process left undescribed. Rows from before
- *  descriptions existed were marked out of attempts by migration 0049, so
- *  this never bills an owner for their history. */
+/** Queue what an earlier process left undescribed: raster images on a canvas,
+ *  with attempts left and never left undescribed for good (`describe_skipped`).
+ *  Rows from before descriptions existed were marked out of attempts by
+ *  migration 0049, so this never bills an owner for their history. */
 export async function enqueuePending(): Promise<number> {
+  const ids = await pendingIds()
+  for (const id of ids) backlog.left.add(id)
+  backlog.total = backlog.left.size
+  for (const id of ids) enqueueDescription(id)
+  return ids.length
+}
+
+/** The images `enqueuePending` queues. */
+export async function pendingIds(): Promise<string[]> {
   const rows = await db
     .select({ id: t.assets.id })
     .from(t.assets)
-    .where(and(isNull(t.assets.description), lt(t.assets.describeAttempts, MAX_DESCRIBE_ATTEMPTS)))
-  for (const row of rows) enqueueDescription(row.id)
-  return rows.length
+    .where(
+      and(
+        isNull(t.assets.description),
+        isNull(t.assets.describeSkipped),
+        lt(t.assets.describeAttempts, MAX_DESCRIBE_ATTEMPTS),
+        isNotNull(t.assets.canvasId),
+        inArray(t.assets.mime, [...DESCRIBABLE_IMAGE_MIMES]),
+      ),
+    )
+  return rows.map((row) => row.id)
 }
 
 export function onCanvasEvent(_canvasId: string, event: CanvasEvent): void {

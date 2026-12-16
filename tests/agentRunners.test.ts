@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
   preference: vi.fn(),
   accounts: vi.fn(),
   online: vi.fn(),
+  cli: vi.fn(),
   stored: vi.fn((): { provider: string }[] => []),
 }))
 /* the stored default is the only row read straight from the database here */
@@ -11,17 +12,26 @@ vi.mock('../server/db/index.ts', () => ({
   db: { select: () => ({ from: () => ({ where: async () => mocks.stored() }) }) },
 }))
 vi.mock('../server/localAgentPreferences.ts', () => ({ getLocalAgentPreference: mocks.preference }))
+vi.mock('../server/cliAgentPreferences.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../server/cliAgentPreferences.ts')>()),
+  getCliAgentPreferences: mocks.cli,
+}))
 vi.mock('../server/modelAccounts.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../server/modelAccounts.ts')>()),
   getAccounts: mocks.accounts,
 }))
 vi.mock('../server/localAgentRuns.ts', () => ({ localAgentRuns: { online: mocks.online, start: vi.fn() } }))
-import { accountsView, listRunners } from '../server/agentRunners.ts'
+import { accountsView, cliAgentModels, listRunners } from '../server/agentRunners.ts'
 import { accountWithPick, type ModelAccount } from '../server/modelAccounts.ts'
 import { resolveDefault } from '../server/agentDefaults.ts'
 
+const cliOff = { opencode: { enabled: false, model: 'default', models: [] } }
+mocks.cli.mockResolvedValue(cliOff)
+
 afterEach(() => {
   vi.clearAllMocks()
+  mocks.online.mockReset()
+  mocks.cli.mockResolvedValue(cliOff)
   mocks.stored.mockReturnValue([])
   unstubAllEnvs()
 })
@@ -56,7 +66,44 @@ describe('resolveDefault', () => {
   })
 })
 
+describe('resolveDefault with a CLI agent', () => {
+  it('takes a marked CLI agent while it is on', () => {
+    expect(resolveDefault('opencode-local', true, [chatgpt], ['opencode-local'])).toBe('opencode-local')
+    expect(resolveDefault('opencode-local', false, [chatgpt], [])).toBe('chatgpt')
+  })
+  it('falls back to a CLI agent last: it runs only while the desktop is open', () => {
+    expect(resolveDefault(undefined, true, [chatgpt], ['opencode-local'])).toBe('claude-local')
+    expect(resolveDefault(undefined, false, [chatgpt], ['opencode-local'])).toBe('chatgpt')
+    expect(resolveDefault(undefined, false, [gemini], ['opencode-local'])).toBe('opencode-local')
+  })
+})
+
+describe('cliAgentModels', () => {
+  it('offers the CLI default first, then the listed models by name', () => {
+    const menu = cliAgentModels('opencode', { enabled: true, model: 'default', models: ['anthropic/claude-sonnet-5'] })
+    expect(menu.map((m) => m.id)).toEqual(['default', 'anthropic/claude-sonnet-5'])
+    expect(menu[1]).toMatchObject({ name: 'claude-sonnet-5', blurb: 'anthropic' })
+  })
+  it('keeps the model it is set to when a later listing dropped it', () => {
+    const menu = cliAgentModels('opencode', { enabled: true, model: 'openai/gone', models: ['openai/here'] })
+    expect(menu.map((m) => m.id)).toEqual(['default', 'openai/gone', 'openai/here'])
+  })
+})
+
 describe('listRunners', () => {
+  it('lists a CLI agent that is on, with whether a desktop can run it now', async () => {
+    mocks.preference.mockResolvedValue({ enabled: false, model: 'default' })
+    mocks.accounts.mockResolvedValue([])
+    mocks.cli.mockResolvedValue({ opencode: { enabled: true, model: 'default', models: ['openai/gpt-5.6'] } })
+    mocks.online.mockImplementation((_user: string, agent?: string) => agent === 'opencode')
+    const { runners, default: byDefault } = await listRunners('alice')
+    expect(byDefault).toBe('opencode-local')
+    expect(runners).toEqual([
+      expect.objectContaining({ provider: 'opencode-local', name: 'OpenCode', online: true, model: 'default' }),
+    ])
+    expect(runners[0]!.models.map((m) => m.id)).toEqual(['default', 'openai/gpt-5.6'])
+  })
+
   it('lists the Plan and every account that is on, leaving switched-off ones out', async () => {
     mocks.preference.mockResolvedValue({ enabled: true, model: 'opus', effort: 'high' })
     mocks.online.mockReturnValue(false)

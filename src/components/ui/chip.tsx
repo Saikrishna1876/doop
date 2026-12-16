@@ -6,7 +6,7 @@ import { cn } from '@/lib/utils'
  * A suggestion: a 32px ring pill with a small icon tile and a short label,
  * as on the home page's strip. Chips rest faded and come fully on under the
  * pointer, under keyboard focus, or when `on` (the strip's wandering beam);
- * only colour, opacity and shadow change, so a row of them never jitters.
+ * only color, opacity and shadow change, so a row of them never jitters.
  */
 type ChipProps = React.ComponentProps<'button'> & {
   /** a 13px glyph for the tile; omit for a text-only chip */

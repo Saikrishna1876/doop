@@ -10,8 +10,10 @@ HTML/CSS engine (Stylo + Taffy + Parley), compiled into the app as a static libr
 - **SwiftUI**: email/password sign-in and registration, Google / Microsoft / SSO and native
   Sign in with Apple (whichever the server advertises on `/api/oidc-config`), canvas library, search,
   workspace filtering, canvas creation/rename/duplicate/delete, navigation,
-  account/server settings, frame list and properties, HTML editing, frame and
-  element comments, agent tasks, sharing, and PNG/HTML export.
+  account/server settings, frame list and properties, frame and element comments,
+  agent tasks, sharing, and PNG/HTML export. Frame properties shows read-only HTML
+  that you can scroll, select and copy. Save sends only changes to the name,
+  width and height.
 - **Swift networking**: `DoopClient` talks to the existing REST API using session
   cookies. `CanvasModel` owns the canvas state and its authenticated WebSocket room,
   including reconnection, frame updates, agent tasks, comments and presence.
@@ -43,7 +45,7 @@ HTML/CSS engine (Stylo + Taffy + Parley), compiled into the app as a static libr
   initials whose bottom-left corner is the spot (a canvas point, a point on a frame,
   or an element found by its `data-doop-id` in the frame's Blitz document, at the
   point tapped while the element has not moved, else its top-left), with a count
-  when the thread has replies, in the author's colour (the web's `colorFor`).
+  when the thread has replies, in the author's color (the web's `colorFor`).
   Tapping a pin opens a card with that thread and a reply field, floating at the pin
   as on the web (`CommentPopover`: beside it where there is room, else under or over
   it, clear of the canvas tools and the composer, following the pin as the camera
@@ -65,7 +67,7 @@ HTML/CSS engine (Stylo + Taffy + Parley), compiled into the app as a static libr
   frame instead of one web document per frame.
   Agents at work show on their frame as on the web (`Blitz/FrameWorkBadge.swift`, who from
   `Core/FrameWorkers.swift`): an agent streaming a design (`frame:streaming`) gets a dashed ring
-  pulsing in its colour and a "Claude is designing…" chip in the title row; an agent with the
+  pulsing in its color and a "Claude is designing…" chip in the title row; an agent with the
   frame open (`editing`) gets a solid ring and its name. A chip moves above the title when both
   do not fit, and says less (name, then mark) on a frame narrower than its words. Like the web,
   a stream that began before the app joined shows as an open frame.
@@ -111,7 +113,7 @@ HTML/CSS engine (Stylo + Taffy + Parley), compiled into the app as a static libr
   writes the cascade into it: computed fill/stroke (with their widths, caps, dashes
   and opacities) and `opacity` replace the authored attributes, so class rules,
   `var()` and `currentColor` apply. `<use>` references are expanded into clones that
-  inherit from the `<use>` site (icon sprites, per-tile colours), and gradients or
+  inherit from the `<use>` site (icon sprites, per-tile colors), and gradients or
   filters defined in another `<svg>` are copied in. Inline SVG with filters or masks
   is rasterized by resvg, since anyrender_svg drops both. `tests/svg_inline.rs`
   covers each case. SVG text gets the page's `@font-face` fonts: each document keeps a
@@ -187,7 +189,7 @@ HTML/CSS engine (Stylo + Taffy + Parley), compiled into the app as a static libr
   connected account it reads Auto and offers a link to connect one. Model choices
   persist across tasks; a successful send clears references and specialist
   assignment, while failures retain the draft.
-- **Canvas paper**: the board behind the frames is the `CanvasPaper` colour set in
+- **Canvas paper**: the board behind the frames is the `CanvasPaper` color set in
   `Assets.xcassets`, warm paper in light mode and a charcoal (not black) in dark
   mode so frame edges, labels and cursors stay readable.
 
@@ -399,13 +401,26 @@ What the project carries for review, and what still happens outside the repo:
 - Settings links to `/privacy` and `/terms` on the configured server (the
   server proxies both from the marketing site) and to support@doop.design as
   the channel for support requests and for reporting a canvas.
-- `.github/workflows/ios-release.yml` archives a Release build with Xcode-managed
-  signing and uploads it to App Store Connect on an `ios-v*` tag (secrets listed
-  in the workflow). `ios/ExportOptions.plist` holds the export settings.
 
-Still manual: the App Store Connect record, screenshots, the review demo account
-on the public server, and a run on physical iPhone and iPad hardware before the
-first TestFlight build goes out.
+### Shipping an update
+
+Release Please opens an iOS PR for changes under `ios/`. Review its version and the
+customer-facing entries in `ios/CHANGELOG.md` before merging. Features, fixes, performance
+changes and reverts become the English (U.S.) What’s New text. Test the update on iPhone
+and iPad and check the reviewer account, screenshots and privacy information in App Store
+Connect. Resolve agreements and compliance questions there.
+
+Merging the release PR tags its commit `ios-vX.Y.Z` and dispatches iOS Release with
+`submit=true`. This requests **automatic public release after Apple approves**. The workflow
+checks the tag against the manifest, `ios/version.txt` and Xcode targets. The upload keeps
+the workflow run number as its build number. The review job waits up to 55 minutes for
+that exact build and uses the App Manager key in the `ios-release` environment.
+
+For TestFlight alone, dispatch iOS Release on main with Submit unchecked. A manually
+pushed version tag also only uploads. If Apple needs more time, re-run just the failed
+review job to reuse the uploaded build. Check App Store Connect before retrying a
+rejected version, an incomplete draft, or a version with additional languages. The job
+stops if the selected build changes or a draft includes other items.
 
 ## Brand typography
 
@@ -423,7 +438,7 @@ The library and canvas use floating capsule controls with native Liquid Glass on
 iOS 26+, material on older systems, and an opaque accessible fallback when Reduce
 Transparency is enabled. The canvas renders underneath the controls; Fit reserves
 space for the top-right vertical tool rail and bottom prompt. Undo at the top of
-that rail reverses this session's saved frame additions, property/HTML edits,
+that rail reverses this session's saved frame additions, property and element edits,
 moves and deletions through the normal API. Failed edits do not enter history,
 and a failed undo remains available to retry. Inspection is always active.
 Canvas layers are clipped at the native view boundary, below the header, even

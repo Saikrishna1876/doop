@@ -127,7 +127,7 @@ export function registerStorybookMcpTools(server: McpServer, helpers: McpToolHel
       },
     },
     async ({ canvas_id, url }) => {
-      if (!canvasFor(canvas_id, 'edit')) return noCanvas(canvas_id)
+      if (!(await canvasFor(canvas_id, 'edit'))) return noCanvas(canvas_id)
       try {
         if (!helpers.takeImportSlot(ownerId ?? canvas_id)) return err('import rate limit — wait a minute')
         const { base, components } = await readStorybook(url)
@@ -155,7 +155,7 @@ export function registerStorybookMcpTools(server: McpServer, helpers: McpToolHel
     {
       title: 'Import components from Storybook',
       description:
-        'Bring a team’s real components from its published Storybook onto a canvas as Doop components: each story rendered and lifted with its CSS, its controls (variant, size, boolean flags) as enum props whose variants are CSS, shown text as text props, its source file as `code`, the theme’s colours as tokens (with dark when the Storybook has it) and its fonts in the font library. Pass the Storybook URL and the story titles to import (from list_storybook_components); importing again updates what changed. Runs as a job: if it is not done within a minute, the answer has a job_id to wait on. A Storybook only the developer’s machine reaches (localhost, VPN) is imported with Doop’s CLI, which calls this tool with `captures`.',
+        'Bring a team’s real components from its published Storybook onto a canvas as Doop components: each story rendered and lifted with its CSS, its controls (variant, size, boolean flags) as enum props whose variants are CSS, shown text as text props, its source file as `code`, the theme’s colors as tokens (with dark when the Storybook has it) and its fonts in the font library. Pass the Storybook URL and the story titles to import (from list_storybook_components); importing again updates what changed. Runs as a job: if it is not done within a minute, the answer has a job_id to wait on. A Storybook only the developer’s machine reaches (localhost, VPN) is imported with Doop’s CLI, which calls this tool with `captures`.',
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       inputSchema: {
         canvas_id: z.string(),
@@ -180,7 +180,7 @@ export function registerStorybookMcpTools(server: McpServer, helpers: McpToolHel
       },
     },
     async ({ canvas_id, url, components, job_id, captures, agent_name }) => {
-      if (!canvasFor(canvas_id, 'edit')) return noCanvas(canvas_id)
+      if (!(await canvasFor(canvas_id, 'edit'))) return noCanvas(canvas_id)
       if (job_id) {
         const job = jobById(canvas_id, job_id)
         if (!job) return err(`no Storybook import ${job_id} on this canvas (finished imports are kept 30 minutes)`)
@@ -206,7 +206,7 @@ export function registerStorybookMcpTools(server: McpServer, helpers: McpToolHel
         const actor = actorFrom(agent_name)
         if (!helpers.takeImportSlot(ownerId)) return err('import rate limit — wait a minute')
         const count = parsed?.length ?? picks.length
-        const job = startStorybookJob(
+        const job = await startStorybookJob(
           {
             canvasId: canvas_id,
             url: base,
@@ -238,7 +238,7 @@ export function registerStorybookMcpTools(server: McpServer, helpers: McpToolHel
       },
     },
     async ({ canvas_id, url, agent_name }) => {
-      if (!canvasFor(canvas_id, 'edit')) return noCanvas(canvas_id)
+      if (!(await canvasFor(canvas_id, 'edit'))) return noCanvas(canvas_id)
       if (!ownerId) return err('syncing needs a signed-in account')
       try {
         const sources = await sourcesOf(canvas_id)
@@ -261,7 +261,7 @@ export function registerStorybookMcpTools(server: McpServer, helpers: McpToolHel
           return err(`another Storybook job is running on this canvas (${running.id}); retry after it finishes`)
         if (!helpers.takeImportSlot(ownerId)) return err('import rate limit — wait a minute')
         const actor = actorFrom(agent_name)
-        const job = startStorybookJob(
+        const job = await startStorybookJob(
           {
             canvasId: canvas_id,
             url: source.url,

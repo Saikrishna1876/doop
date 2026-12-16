@@ -14,7 +14,7 @@ import {
 import { Tooltip, TooltipProvider } from '@/components/ui/tooltip'
 import { Button } from '@/components/ui/button'
 import { ListItem, ListMeta, ListRow, ListSection, ListSummary, ListTitle } from '@/components/ui/list'
-import { DashNavItem, DashSectionLabel, DashSidebarBrand } from '@/components/ui/dash'
+import { DashNavItem, DashSection, DashSectionLabel, DashSidebarBrand } from '@/components/ui/dash'
 import { Dot } from '@/components/ui/dot'
 import {
   BuildingIcon,
@@ -166,33 +166,35 @@ function SidebarDemo() {
             Shared with me
           </DashNavItem>
         </nav>
-        <DashSectionLabel density="rail">Workspaces</DashSectionLabel>
-        <DashNavItem
-          density="rail"
-          icon={<BuildingIcon {...railIcon} />}
-          count={12}
-          active={pane === 'ws'}
-          onClick={() => setPane('ws')}
-        >
-          Doop UI
-        </DashNavItem>
-        <DashSectionLabel density="rail">Agents</DashSectionLabel>
-        <DashNavItem
-          as="div"
-          density="rail"
-          icon={<SparkIcon {...railIcon} />}
-          trailing={<Dot size="sm" className="bg-success" title="working right now" />}
-        >
-          Claude Code
-        </DashNavItem>
-        <DashNavItem
-          as="div"
-          density="rail"
-          icon={<KeyIcon {...railIcon} />}
-          trailing={<span className="text-caption text-ink-faint">2h ago</span>}
-        >
-          Codex
-        </DashNavItem>
+        <DashSection id="story-workspaces" label="Workspaces">
+          <DashNavItem
+            density="rail"
+            icon={<BuildingIcon {...railIcon} />}
+            count={12}
+            active={pane === 'ws'}
+            onClick={() => setPane('ws')}
+          >
+            Doop UI
+          </DashNavItem>
+        </DashSection>
+        <DashSection id="story-agents" label="Agents">
+          <DashNavItem
+            as="div"
+            density="rail"
+            icon={<SparkIcon {...railIcon} />}
+            trailing={<Dot size="sm" className="bg-success" title="working right now" />}
+          >
+            Claude Code
+          </DashNavItem>
+          <DashNavItem
+            as="div"
+            density="rail"
+            icon={<KeyIcon {...railIcon} />}
+            trailing={<span className="text-caption text-ink-faint">2h ago</span>}
+          >
+            Codex
+          </DashNavItem>
+        </DashSection>
       </div>
       {/* the default density, for a sidebar that is not the app rail */}
       <div className="w-[236px] rounded-card bg-surface px-3.5 pb-[18px] pt-2 shadow-ring">

@@ -14,7 +14,7 @@ public struct FrameStream: Equatable {
     }
 }
 
-/// An agent shown at work on a frame: its name and colour, and whether it is
+/// An agent shown at work on a frame: its name and color, and whether it is
 /// streaming a design into the frame right now or has the frame open.
 public struct FrameWorker: Equatable {
     public var name: String

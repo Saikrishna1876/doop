@@ -1,8 +1,8 @@
 import type { LayoutDrop, PlacementOrigin } from '../lib/frameBridge'
 import type { DropPlace, DropTarget, FlowPlacement } from '../lib/layers'
-import { frameHeight, frameWidth, viewX } from './bleed'
+import { designRect, frameHeight, frameWidth, viewX } from './bleed'
 import { isLocked, styleTarget } from './dom'
-import { cssPath, designRect, renderScale } from './geometry'
+import { cssPath, renderScale } from './geometry'
 import type { Rect } from './types'
 import { DOOP_ATTR } from '../../shared/doopAttrs'
 

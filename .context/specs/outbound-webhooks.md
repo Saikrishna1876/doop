@@ -25,7 +25,7 @@ listeners; neither knows about the other.
 ## Registry and delivery (`server/webhooks.ts`)
 
 - Table `webhooks` (migration 0024): `id, user_id, url, secret, events jsonb, enabled,
-created_at, last_status, last_at, last_error, failures`. Hydrated into memory at boot like
+  created_at, last_status, last_at, last_error, failures`. Hydrated into memory at boot like
   workspaces; every write goes through. The secret is stored as-is because it signs deliveries
   (like an integration token), and leaves the server only on create and rotate.
 - Fan-out: on each event, every enabled hook subscribed to `event.type` whose owner has durable

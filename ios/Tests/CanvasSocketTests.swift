@@ -26,6 +26,15 @@ enum CanvasSocketChecks {
         precondition(CanvasSocket.failure(for: lost, closeCode: 4403) == .accessDenied)
         precondition(CanvasSocket.failure(for: lost, closeCode: 4404) == .notFound)
         precondition(CanvasSocket.failure(for: lost, closeCode: 1009) == .messageTooLarge)
+        // A collaborator can replace an artboard with standalone artwork and back.
+        var frame = event.canvas!.frames[0]
+        frame.html = #"<body style="margin:0" data-doop-canvas-element="true"><img></body>"#
+        precondition(frame.isCanvasElement)
+        frame.html = #"<BODY DATA-DOOP-CANVAS-ELEMENT="true"><svg></svg></BODY>"#
+        precondition(frame.isCanvasElement)
+        frame.html = #"<body><div data-doop-canvas-element="true"></div></body>"#
+        precondition(!frame.isCanvasElement)
+
         let oversized = NSError(domain: NSPOSIXErrorDomain, code: Int(POSIXErrorCode.EMSGSIZE.rawValue))
         precondition(CanvasSocket.failure(for: oversized, closeCode: 0) == .messageTooLarge)
         let malformed = DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "fixture"))

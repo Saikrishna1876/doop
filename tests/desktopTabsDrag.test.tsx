@@ -3,13 +3,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 
-vi.mock('../src/App', () => ({ navigate: vi.fn() }))
+vi.mock('../src/lib/navigate', () => ({ navigate: vi.fn() }))
 vi.mock('../src/lib/auth', () => ({ authClient: {} }))
 vi.mock('../src/lib/shell', async (load) => ({ ...(await load<object>()), isDesktopShell: () => true }))
-vi.mock('../src/lib/api', () => ({ api: { createCanvas: () => new Promise(() => {}) } }))
+vi.mock('../src/lib/api', () => ({
+  api: { workingCanvases: vi.fn(() => new Promise(() => {})), createCanvas: () => new Promise(() => {}) },
+}))
 vi.mock('../src/lib/posthog', () => ({ posthog: { capture: vi.fn() } }))
 
-const { navigate } = await import('../src/App')
+const { api } = await import('../src/lib/api')
+const { useStore } = await import('../src/lib/store')
+const { navigate } = await import('../src/lib/navigate')
 const { DesktopTabs } = await import('../src/components/DesktopTabs')
 const { useTabs } = await import('../src/lib/desktop')
 
@@ -58,6 +62,7 @@ const click = (el: HTMLElement) =>
 
 beforeEach(() => {
   vi.mocked(navigate).mockClear()
+  vi.mocked(api.workingCanvases).mockClear()
   useTabs.setState({
     tabs: [
       { id: 'a', name: 'A' },
@@ -75,6 +80,59 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   container.remove()
+  vi.useRealTimers()
+  useStore.setState(useStore.getInitialState())
+})
+
+it('shows live work on the selected tab and refreshes the other tabs together', async () => {
+  const dots = () => tabEls().map((el) => !!el.querySelector('[data-slot="dot-matrix"]'))
+  vi.useFakeTimers()
+  const check = vi.mocked(api.workingCanvases)
+  check.mockResolvedValueOnce(['c']).mockResolvedValueOnce([])
+  await act(async () => {
+    root.render(<DesktopTabs path="/c/b" />)
+    useStore.setState({
+      canvas: { id: 'b' } as NonNullable<ReturnType<typeof useStore.getState>['canvas']>,
+      connected: true,
+      presences: { bot: { clientId: 'bot', name: 'Agent', kind: 'agent', color: '#000', status: 'Drawing' } },
+    })
+  })
+  expect(check).toHaveBeenLastCalledWith(['a', 'c'])
+  expect(dots()).toEqual([false, true, true])
+  expect(tabEls()[2]!.getAttribute('aria-label')).toContain('Working')
+  act(() => useStore.setState({ presences: {} }))
+  expect(dots()).toEqual([false, false, true])
+  await act(async () => vi.advanceTimersByTimeAsync(5000))
+  expect(dots()).toEqual([false, false, false])
+})
+
+it('ignores a late result from before a tab switch and pauses checks while hidden', async () => {
+  vi.useFakeTimers()
+  const check = vi.mocked(api.workingCanvases)
+  let finish!: (ids: string[]) => void
+  const late = new Promise<string[]>((resolve) => {
+    finish = resolve
+  })
+  check.mockReturnValueOnce(late).mockResolvedValueOnce(['a']).mockResolvedValueOnce([])
+  await act(async () => root.render(<DesktopTabs path="/c/b" />))
+  await act(async () => root.render(<DesktopTabs path="/c/c" />))
+  await act(async () => finish(['c']))
+  const dot = () => tabEls()[0]!.querySelector('[data-slot="dot-matrix"]')
+  expect(dot()).toBeTruthy()
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  try {
+    check.mockClear()
+    await act(async () => vi.advanceTimersByTimeAsync(5000))
+    expect(check).not.toHaveBeenCalled()
+    hidden.mockReturnValue(false)
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    expect(check).toHaveBeenCalledWith(['a', 'b'])
+    expect(dot()).toBeNull()
+  } finally {
+    hidden.mockRestore()
+  }
 })
 
 describe('DesktopTabs drag reorder', () => {

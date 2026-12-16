@@ -2,6 +2,7 @@ import path from 'node:path'
 import { PGlite } from '@electric-sql/pglite'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { Client, startServer, type Server } from './harness.ts'
+import journal from '../server/db/migrations/meta/_journal.json' with { type: 'json' }
 
 /* Migration 0067 carries what better-auth 1.6's MCP plugin stored over to the tables of
    @better-auth/oauth-provider. An agent connected before the upgrade holds an access token, a
@@ -12,6 +13,8 @@ import { Client, startServer, type Server } from './harness.ts'
    are taken away again, the old tables filled, and the server booted on it, so the migration
    runs the way it will on an instance that upgrades. */
 
+const OAUTH_PROVIDER_MIGRATION = journal.entries.find((entry) => entry.tag === '0067_oauth_provider')!
+
 const NEW_TABLES = [
   'oauth_opaque_access_token',
   'oauth_refresh_token',
@@ -21,6 +24,36 @@ const NEW_TABLES = [
   'oauth_resource',
   'oauth_client',
   'jwks',
+]
+
+/* What the migrations after 0067 made. Taking 0067 back takes them back too (the server
+   applies every migration newer than the journal's last row), so each must be undone here:
+   a migration added after 0067 that creates a table lists it, and any other statement of one
+   is taken back by `LATER_UNDO`. */
+/* 0071 made the folder and group tables */
+const LATER_TABLES = ['cli_agent_preferences', 'folder_grants', 'folders', 'user_group_members', 'user_groups']
+/* 0069 swapped the activity index for one on (canvas_id, at); 0070 did the same for tasks and
+   feedback, and added the index of open tasks */
+const LATER_UNDO = [
+  'DROP INDEX "activity_canvas_at_idx"',
+  'CREATE INDEX "activity_canvas_idx" ON "activity" USING btree ("canvas_id")',
+  'DROP INDEX "tasks_open_idx"',
+  'DROP INDEX "tasks_canvas_idx"',
+  'DROP INDEX "feedback_canvas_idx"',
+  'CREATE INDEX "tasks_canvas_idx" ON "tasks" USING btree ("canvas_id")',
+  'CREATE INDEX "feedback_canvas_idx" ON "feedback" USING btree ("canvas_id")',
+  /* 0071's columns */
+  'ALTER TABLE "canvas_members" DROP COLUMN "role"',
+  'ALTER TABLE "canvases" DROP COLUMN "folder_id"',
+  'ALTER TABLE "workspaces" DROP COLUMN "approvals"',
+  'ALTER TABLE "workspaces" DROP COLUMN "personal_canvases"',
+  /* 0072's columns */
+  'ALTER TABLE "canvases" DROP COLUMN "thumbnail_frame_id"',
+  'ALTER TABLE "canvases" DROP COLUMN "preview_frame_id"',
+  /* 0073: why an image stays undescribed */
+  'ALTER TABLE "assets" DROP COLUMN "describe_skipped"',
+  /* 0074: workspace-defined frame statuses */
+  'ALTER TABLE "workspaces" DROP COLUMN "frame_statuses"',
 ]
 
 const HOUR = 60 * 60 * 1000
@@ -44,10 +77,9 @@ beforeAll(async () => {
 
   const pg = new PGlite(path.join(first.dataDir, 'data', 'pg'))
   try {
-    for (const table of NEW_TABLES) await pg.exec(`DROP TABLE "${table}" CASCADE`)
-    await pg.exec(
-      'DELETE FROM drizzle.__drizzle_migrations WHERE created_at = (SELECT max(created_at) FROM drizzle.__drizzle_migrations)',
-    )
+    for (const table of [...NEW_TABLES, ...LATER_TABLES]) await pg.exec(`DROP TABLE "${table}" CASCADE`)
+    for (const statement of LATER_UNDO) await pg.exec(statement)
+    await pg.query('DELETE FROM drizzle.__drizzle_migrations WHERE created_at >= $1', [OAUTH_PROVIDER_MIGRATION.when])
     const application = `INSERT INTO oauth_application (id, name, client_id, client_secret, redirect_urls, type, user_id) VALUES ($1, $2, $3, $4, $5, $6, $7)`
     await pg.query(application, [
       'app-1',

@@ -1,3 +1,5 @@
+import { writeCanvasClipboard } from './canvasClipboard'
+import { prepareCaptureStyles } from './captureStyleAssets'
 import type { Frame } from '../../shared/types'
 import { elementsHtml, insertElements, isElementLocked, replaceElementsWith } from './layers'
 import { isStandalonePick, saveFrameHtml } from './layerEdits'
@@ -6,6 +8,20 @@ import { useStore } from './store'
 import { ELEMENT_CLIP_KEY, ELEMENT_CLIP_STYLE_KEY, FRAME_CLIP_KEY } from './clipboardKeys'
 import { carriedCss, newScope, renameInCss, withCarriedCss } from './styleCarry'
 import { DOOP_ATTR } from '../../shared/doopAttrs'
+
+export function writePickedClipboard(
+  frame: Frame,
+  selectors: string[],
+  data?: DataTransfer,
+  onWritten?: (token: string) => void,
+): boolean {
+  return writeCanvasClipboard(
+    () => copyPicked(frame, selectors),
+    data,
+    onWritten,
+    () => (isStandalonePick(frame, selectors) ? undefined : prepareCaptureStyles(frame.html)),
+  )
+}
 
 export function copyLayer(frame: Frame, selector: string): boolean {
   return copyLayers(frame, [selector])

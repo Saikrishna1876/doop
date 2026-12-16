@@ -30,6 +30,8 @@ Or self-host via Docker: `docker compose up` (real Postgres, port 4400).
 Node must match `.node-version`; the test suite refuses to start on another major. The app is at
 http://localhost:4300 (API on 4400), and `.claude/launch.json` names it `dev` for the preview
 tools. A second copy, such as another worktree, takes other ports: `PORT=4401 VITE_PORT=4301 bun run dev`.
+To hand someone a running app to try a change in (seeded, signed in, several side by side), use
+`bun run local up`: the `local-app` skill.
 
 ## Project layout
 
@@ -43,8 +45,8 @@ server/            - Express backend, WebSocket room, MCP server, better-auth
 server/db/         - drizzle-orm schema (schema.ts, auth-schema.ts) and migrations
 shared/            - types/utilities shared between server and client
 desktop/           - Tauri desktop app wrapper
-desktop/src-tauri/ - Rust side of the desktop app (system webview: Windows, Linux)
-desktop/src-tauri-chromium/ - the same Rust sources on Chromium (CEF): the macOS app
+desktop/src-tauri/ - Rust side of the desktop app (system webview: Windows)
+desktop/src-tauri-chromium/ - the same Rust sources on Chromium (CEF): the macOS and Linux apps
 scripts/           - repo maintenance scripts
 tests/             - vitest test suite
 ```

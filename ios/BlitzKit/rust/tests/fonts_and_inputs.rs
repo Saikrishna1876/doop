@@ -173,7 +173,7 @@ fn empty_inputs_show_their_placeholder() {
     let red = (0..320)
         .flat_map(|x| (0..40).map(move |y| (x, y)))
         .any(|(x, y)| styled.rgb(x, y) == [255, 0, 0]);
-    assert!(red, "::placeholder colour not applied");
+    assert!(red, "::placeholder color not applied");
 
     let filled = Frame::paint(
         320,

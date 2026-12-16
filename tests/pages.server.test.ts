@@ -259,7 +259,7 @@ it('serializes concurrent duplicates so names stay unique and the page limit hol
   expect((await owner.post(url)).status).toBe(400)
 })
 
-it('paints a page for editors only, as a hex colour or back to the theme paper', async () => {
+it('paints a page for editors only, as a hex color or back to the theme paper', async () => {
   const canvas = await (await owner.post('/api/canvases', { name: 'Painted pages' })).json()
   const page = canvas.pages[0]
   const paint = (color: unknown, client = owner, pageId = page.id) =>
@@ -274,7 +274,7 @@ it('paints a page for editors only, as a hex colour or back to the theme paper',
   const painted = await paint('1E1E1E')
   expect(painted.status).toBe(200)
   expect(await painted.json()).toEqual([{ ...page, background: '#1e1e1e' }])
-  /* a rename keeps the colour */
+  /* a rename keeps the color */
   const current = await (await owner.get(`/api/canvases/${canvas.id}`)).json()
   const renamed = await owner.req(`/api/canvases/${canvas.id}/pages`, {
     method: 'PUT',

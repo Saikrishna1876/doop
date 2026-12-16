@@ -6,6 +6,7 @@ import { db } from './db/index.ts'
 import { residentUsage } from './db/schema.ts'
 import { oauthAccessToken, oauthClient } from './db/auth-schema.ts'
 import type { AccountKind } from './modelAccounts.ts'
+import type { LocalProvider } from '../shared/localAgent.ts'
 
 /**
  * Free-tier metering for the resident design team. Anything that triggers
@@ -35,7 +36,7 @@ export interface Allowance {
   /** the user connected a model account the Doop Agent can run on */
   byoModel: boolean
   /** which kind, for the UI copy */
-  byoKind?: AccountKind | 'claude-local' | 'gemini-cloud'
+  byoKind?: AccountKind | LocalProvider | 'gemini-cloud'
   /** the default account's email, so the UI can name what is connected */
   byoEmail?: string
   /** a custom provider's name, which no label table knows */

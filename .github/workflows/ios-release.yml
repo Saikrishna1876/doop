@@ -1,9 +1,5 @@
-# Ships the iOS app to TestFlight / App Store Connect.
-# - Tag `ios-v*` → archives a signed Release build and uploads it to App Store
-#   Connect, where it appears in TestFlight. Release to the store from there.
-# - Manual dispatch → same archive and upload (for a build without a tag).
-# - PRs touching this file → archive only, unsigned, so the pipeline stays valid.
-#
+# Release Please dispatches on the version tag with submit=true. Plain tags
+# and default manual runs upload to TestFlight only. PR builds never sign.
 # Signing uses Xcode cloud-managed ("automatic") signing driven by an App Store
 # Connect API key, so no certificates or profiles are stored in the repo. The
 # secrets live in the `ios-release` environment, which only `ios-v*` tags and
@@ -25,13 +21,19 @@
 # Manager key may not use.
 # The build number is the workflow run number, so every upload is unique.
 name: iOS Release
+run-name: ${{ inputs.submit && 'App Review' || 'iOS build' }} - ${{ github.ref_name }}
 
 on:
   push:
     tags: ['ios-v*']
   workflow_dispatch:
+    inputs:
+      submit:
+        description: 'Submit this ios-v* release to App Review for automatic release after approval'
+        type: boolean
+        default: false
   pull_request:
-    paths: ['.github/workflows/ios-release.yml']
+    paths: ['.github/workflows/ios-release.yml', 'scripts/ios-review.ts']
 
 permissions:
   contents: read
@@ -45,6 +47,13 @@ jobs:
       ARCHIVE: ios/DerivedData/Doop.xcarchive
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: inputs.submit
+        with:
+          node-version-file: .node-version
+      - name: Check release tag, versions and notes before signing
+        if: inputs.submit
+        run: node scripts/ios-review.ts --check
       - name: Use the newest Xcode on the runner
         run: |
           XCODE=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
@@ -124,3 +133,24 @@ jobs:
           -allowProvisioningUpdates
           -authenticationKeyPath "$RUNNER_TEMP/keys/AuthKey.p8"
           -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER_ID"
+
+  review:
+    needs: archive
+    if: github.event_name == 'workflow_dispatch' && inputs.submit && startsWith(github.ref, 'refs/tags/ios-v')
+    runs-on: ubuntu-latest
+    environment: ios-release
+    concurrency: ios-app-review
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+      - name: Wait for this build and submit for automatic release after approval
+        env:
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+        run: node scripts/ios-review.ts --submit

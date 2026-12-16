@@ -38,40 +38,45 @@ export function jobById(canvasId: string, id: string): StorybookJob | undefined 
 }
 
 /** Start an import; refused while another runs on the same canvas. */
-export function startStorybookJob(input: Omit<StorybookImportInput, 'onProgress'>, label: string): StorybookJob {
+export async function startStorybookJob(
+  input: Omit<StorybookImportInput, 'onProgress'>,
+  label: string,
+): Promise<StorybookJob> {
   const running = runningJobOn(input.canvasId)
   if (running) throw new StorybookBusyError(`a Storybook import is already running on this canvas (job ${running.id})`)
   const worker = actions.resolveActor({ name: STORYBOOK_WORKER, kind: 'agent', owner: input.user.name })
-  const task = actions.startProgressTask(input.canvasId, worker, label, 1)
   const job: StorybookJob = {
     id: nanoid(10),
     canvasId: input.canvasId,
-    taskId: task.id,
+    taskId: '',
     state: 'running',
     progress: { status: label, done: 0, total: 1 },
     startedAt: Date.now(),
     finished: Promise.resolve(),
   }
+  /* taken before the task is made, so a second start meanwhile is refused */
   jobs.set(job.id, job)
+  const task = await actions.startProgressTask(input.canvasId, worker, label, 1)
+  job.taskId = task.id
   job.finished = runStorybookImport({
     ...input,
     onProgress: (status, done, total) => {
       job.progress = { status, done, total }
-      actions.advanceProgressTask(input.canvasId, task.id, { status, done, total })
+      void actions.advanceProgressTask(input.canvasId, task.id, { status, done, total })
     },
   })
-    .then((result) => {
+    .then(async (result) => {
       job.result = result
       job.state = 'done'
       const landed = result.components.some((component) =>
         ['created', 'updated', 'unchanged'].includes(component.outcome),
       )
-      actions.finishProgressTask(input.canvasId, task.id, { status: summarize(result), failed: !landed })
+      await actions.finishProgressTask(input.canvasId, task.id, { status: summarize(result), failed: !landed })
     })
-    .catch((error: unknown) => {
+    .catch(async (error: unknown) => {
       job.error = error instanceof Error ? error.message : String(error)
       job.state = 'failed'
-      actions.finishProgressTask(input.canvasId, task.id, {
+      await actions.finishProgressTask(input.canvasId, task.id, {
         status: `Storybook import failed — ${job.error}`,
         failed: true,
       })

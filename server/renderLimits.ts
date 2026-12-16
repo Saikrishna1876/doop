@@ -1,6 +1,9 @@
 import { MAX_RENDER_PIXELS } from '../shared/exportScale.ts'
 import type { Frame } from '../shared/types.ts'
 
+export const DEFAULT_CAPTURE_DELAY_MS = 120
+export const MAX_CAPTURE_DELAY_MS = 10_000
+
 /** A frame dimension as a renderer takes it: whole design px, at least 1. */
 export function designPx(value: number): number {
   return Math.max(1, Math.round(value))

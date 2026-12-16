@@ -8,7 +8,7 @@ import { composedHtml, isWholeDocument } from './frameCompose.ts'
 import { guardPublicPageRequests } from './publicUrl.ts'
 import { withHostedIcons } from './iconProxy.ts'
 import { withHostedPhotos } from './photoProxy.ts'
-import { designPx, renderedHeight } from './renderLimits.ts'
+import { DEFAULT_CAPTURE_DELAY_MS, designPx, renderedHeight } from './renderLimits.ts'
 import { LayerNotFoundError } from './layerExport.ts'
 import { settleFonts } from './renderFonts.ts'
 import {
@@ -188,7 +188,11 @@ export function frameViewport(width: number, height: number, deviceScaleFactor =
   return { width: designPx(width), height: designPx(height), deviceScaleFactor }
 }
 
-async function loadFrameInto(page: Page, frame: Frame, fitting = false): Promise<void> {
+async function loadFrameInto(
+  page: Page,
+  frame: Frame,
+  { fitting = false, delayMs = DEFAULT_CAPTURE_DELAY_MS }: { fitting?: boolean; delayMs?: number } = {},
+): Promise<void> {
   const assetOrigin = new URL(env.BETTER_AUTH_URL).origin
   await guardPublicPageRequests(page, {
     allowUrl: (url) =>
@@ -226,7 +230,7 @@ async function loadFrameInto(page: Page, frame: Frame, fitting = false): Promise
      without this a capture intermittently shows the fallback fonts */
   const fonts = await settleFonts(page.mainFrame())
   if (fitting && fonts !== 'loaded') throw new Error('Fonts did not settle while fitting the frame.')
-  await new Promise((resolve) => setTimeout(resolve, 120))
+  if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs))
 }
 
 export interface FrameInspection {
@@ -708,7 +712,7 @@ const FOLLOW_PROBE_PX = 200
  *  design out. */
 export function measureContent<T>(frame: Frame, settle: (probe: ContentProbe) => Promise<T>): Promise<T> {
   return renderer.withPage('measuring the frame', RENDER_TIMEOUT_MS, async (page) => {
-    await loadFrameInto(page, frame, true)
+    await loadFrameInto(page, frame, { fitting: true })
     let released: { width: number; rule: string } | undefined
     const layOut = async (width: number, height: number, release: boolean) => {
       await page.evaluate(holdRelease, release, released?.rule ?? '')
@@ -752,7 +756,7 @@ function documentOverflow() {
  * are installed. The search page has already released its renderer slot. */
 export function freshFrameOverflow(frame: Frame) {
   return renderer.withPage('verifying the fitted frame', RENDER_TIMEOUT_MS, async (page) => {
-    await loadFrameInto(page, frame, true)
+    await loadFrameInto(page, frame, { fitting: true })
     await page.evaluate(settleDocument)
     return page.evaluate(documentOverflow)
   })
@@ -940,13 +944,13 @@ export function renderFrame(
   frame: Frame,
   /* output pixel density — fractional values downscale huge frames */
   scale: number = 1,
-  opts: RenderOptions = {},
+  opts: RenderOptions & { delayMs?: number } = {},
 ): Promise<Buffer> {
   return renderer.withPage(
     'rendering the frame',
     RENDER_TIMEOUT_MS,
     async (page) => {
-      await loadFrameInto(page, frame)
+      await loadFrameInto(page, frame, { delayMs: opts.delayMs })
       return screenshotOn(page, frame, scale, opts)
     },
     { priority: opts.priority },

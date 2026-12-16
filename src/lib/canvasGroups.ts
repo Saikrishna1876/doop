@@ -1,3 +1,5 @@
+import type { EditorSession } from './editorSession'
+import { prepareCaptureStyles, captureLoadFailed } from './captureStyleAssets'
 /* Groups of shapes on the canvas. A standalone shape is a frame holding one
    layer; ⌘G on several of them keeps the frontmost one's frame (its id, its
    comments, its versions, its place in the stack) and moves the others'
@@ -6,7 +8,8 @@
    the frame keeping the frontmost one. Each is one undo step. */
 import type { Frame } from '../../shared/types'
 import { stackOf, sortByStack } from '../../shared/frameStack'
-import { api, ApiError, errorMessage } from './api'
+import { frameConflict } from './frameMutations'
+import { api, errorMessage } from './api'
 import { currentPageCanvas } from './pages'
 import { useStore } from './store'
 import { dropEntry, keepShell, noteSaved, recordShellRewrite, trackSave, type HistoryEntry } from './history'
@@ -112,6 +115,19 @@ export function groupableCanvasShapes(frames: Frame[]): Frame[] | null {
  *  that would lose its frame carries comments or a component's main (they
  *  belong to that frame), or is placed in a way a group cannot keep. */
 export function groupCanvasShapes(shapes: Frame[], name: string): boolean {
+  const ready = prepareCaptureStyles(...shapes.map((f) => f.html))
+  if (ready) {
+    trackSave(
+      ready
+        .then(() => {
+          const current = useStore.getState().canvas?.frames
+          if (shapes.every((shape) => current?.find((f) => f.id === shape.id) === shape))
+            groupCanvasShapes(shapes, name)
+        })
+        .catch(captureLoadFailed),
+    )
+    return true
+  }
   const host = shapes.at(-1)
   const others = shapes.slice(0, -1)
   if (!host || !others.length) return false
@@ -211,7 +227,7 @@ async function saveGroup(
   } catch (err) {
     dropEntry(entry)
     const s = useStore.getState()
-    const remote = err instanceof ApiError && err.status === 409 ? (err.body.frame as Frame | undefined) : undefined
+    const remote = frameConflict(err)
     if (remote?.id === host.id) s.upsertFrame(remote)
     else restore(host)
     for (const f of others) restore(f)
@@ -223,7 +239,7 @@ async function saveGroup(
     try {
       await api.deleteFrame(f.id, f.updatedAt)
     } catch (err) {
-      const remote = err instanceof ApiError && err.status === 409 ? (err.body.frame as Frame | undefined) : undefined
+      const remote = frameConflict(err)
       useStore.getState().upsertFrame(remote?.id === f.id ? remote : f)
       html = withoutScope(html, scopes.get(f.id))
       try {
@@ -378,6 +394,7 @@ export async function saveWrappedShells(
   shells: Frame[],
   scopes: Map<string, string>,
   entry: HistoryEntry | null,
+  session: EditorSession,
 ): Promise<void> {
   let html = frame.html
   let saved = frame
@@ -385,11 +402,12 @@ export async function saveWrappedShells(
     try {
       await api.deleteFrame(f.id, f.updatedAt)
     } catch (err) {
-      const remote = err instanceof ApiError && err.status === 409 ? (err.body.frame as Frame | undefined) : undefined
-      useStore.getState().upsertFrame(remote?.id === f.id ? remote : f)
+      const remote = frameConflict(err)
+      if (!session.disposed) useStore.getState().upsertFrame(remote?.id === f.id ? remote : f)
       html = withoutScope(html, scopes.get(f.id))
       try {
         saved = await api.updateFrame(frame.id, { html }, saved.updatedAt)
+        if (session.disposed) continue
         if (entry) {
           noteSaved(entry, saved)
           keepShell(entry, f.id, { html })
@@ -398,6 +416,7 @@ export async function saveWrappedShells(
         notice(`“${f.name}” changed while the frame drew around it, so it stayed on the canvas`)
       } catch {
         /* the frame was saved again meanwhile: it may still hold the copy */
+        if (session.disposed) continue
         if (entry) keepShell(entry, f.id, {})
         notice(`“${f.name}” changed while the frame drew; check the frame for a second copy`)
       }
@@ -430,12 +449,19 @@ export function selectedCanvasGroup(): Frame | null {
 export function ungroupCanvasGroup(host: Frame): Promise<boolean> {
   /* tracked whole, so an undo pressed meanwhile waits for the step and
      undoes it, not the one before */
-  const run = splitGroup(host)
+  const { activePageId, selectedIds } = useStore.getState()
+  const split = () => splitGroup(host, activePageId, selectedIds)
+  const ready = prepareCaptureStyles(host.html)
+  const run = ready ? ready.then(split).catch(captureLoadFailed) : split()
   trackSave(run)
   return run
 }
 
-async function splitGroup(host: Frame): Promise<boolean> {
+async function splitGroup(
+  host: Frame,
+  pageAtStart: string | null,
+  selectionAtStart: readonly string[],
+): Promise<boolean> {
   const layers = buildLayerTree(host.html)[0]?.children ?? []
   const kept = layers.at(-1)
   if (!kept) return false
@@ -445,9 +471,6 @@ async function splitGroup(host: Frame): Promise<boolean> {
     notice('A turned or flipped group can’t be ungrouped on the canvas yet')
     return false
   }
-  const before = useStore.getState()
-  const pageAtStart = before.activePageId
-  const selectionAtStart = [...before.selectedIds]
   const commented = new Set(
     useStore
       .getState()
@@ -568,7 +591,7 @@ async function splitGroup(host: Frame): Promise<boolean> {
       (err: unknown) => {
         dropEntry(entry)
         const s = useStore.getState()
-        const remote = err instanceof ApiError && err.status === 409 ? (err.body.frame as Frame | undefined) : undefined
+        const remote = frameConflict(err)
         if (remote?.id === host.id) s.upsertFrame(remote)
         else restore(host)
         for (const f of created) {

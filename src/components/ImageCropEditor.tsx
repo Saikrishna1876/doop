@@ -2,13 +2,13 @@ import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPoi
 import { createPortal } from 'react-dom'
 import type { Frame } from '../../shared/types'
 import type { ImageCropQuery } from '../frame-runtime/images'
-import { api, ApiError } from '../lib/api'
+import { api } from '../lib/api'
 import { queueDrawingSave } from '../lib/drawing'
 import { handleCursor, movesWidth, RESIZE_CORNERS, RESIZE_EDGES, type ResizeHandle } from '../lib/elementResize'
 import { derotateDelta, selectionBox } from '../lib/elementRotate'
 import { requestFrame, styleElement, styleGesture } from '../lib/frameBridge'
 import { gesture } from '../lib/gesture'
-import { recordUpdates } from '../lib/history'
+import { commitVersionedFrame } from '../lib/frameMutations'
 import { useT } from '../lib/i18n'
 import {
   clampImagePan,
@@ -28,6 +28,7 @@ import {
 } from '../lib/imageCrop'
 import { isTypingTarget } from '../lib/keys'
 import { useStore } from '../lib/store'
+import { useCamera } from '../lib/camera'
 import { Button } from './ui/button'
 import { Slider } from './ui/slider'
 
@@ -153,40 +154,22 @@ async function saveShellCrop(
   errorText: string,
   changedText: string,
 ): Promise<void> {
-  await queueDrawingSave(async () => {
-    const state = useStore.getState()
-    const canvas = state.canvas?.id === frame.canvasId ? state.canvas : await api.getCanvas(frame.canvasId)
-    const latest = canvas.frames.find((f) => f.id === frame.id)
-    if (!latest || latest.locked || latest.hidden) return
-    if (latest.html !== initialHtml) {
-      throw new Error(changedText)
-    }
-    const patch = cropToShellPatch(latest, box, image, fit)
-    let saved: Frame
-    try {
-      saved = await api.updateFrame(latest.id, patch, latest.updatedAt)
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 409) {
-        const remote = error.body.frame as Frame | undefined
-        const current = useStore.getState()
-        const local = current.canvas?.frames.find((f) => f.id === frame.id)
-        if (
-          current.canvas?.id === frame.canvasId &&
-          remote?.id === frame.id &&
-          remote.canvasId === frame.canvasId &&
-          local &&
-          remote.updatedAt > local.updatedAt
-        )
-          current.upsertFrame(remote)
+  await queueDrawingSave(
+    frame.canvasId,
+    async (session) => {
+      const state = useStore.getState()
+      const canvas =
+        !session.disposed && state.canvas?.id === frame.canvasId ? state.canvas : await api.getCanvas(frame.canvasId)
+      const latest = canvas.frames.find((f) => f.id === frame.id)
+      if (!latest || latest.locked || latest.hidden) return
+      if (latest.html !== initialHtml) {
+        throw new Error(changedText)
       }
-      throw error
-    }
-    if (useStore.getState().canvas?.id === frame.canvasId) {
-      const current = useStore.getState().canvas?.frames.find((f) => f.id === frame.id)
-      if (current && current.updatedAt <= saved.updatedAt) useStore.getState().upsertFrame(saved)
-      recordUpdates([{ frameId: latest.id, before: latest, after: patch }])
-    }
-  }, errorText)
+      const patch = cropToShellPatch(latest, box, image, fit)
+      await commitVersionedFrame(latest, patch, session)
+    },
+    errorText,
+  )
 }
 
 function handlePos(handle: ResizeHandle): { left: string; top: string } {
@@ -385,7 +368,7 @@ export function ImageCropEditor({
     }
 
     const applyMove = (ev: PointerEvent) => {
-      const zoom = useStore.getState().viewport.zoom
+      const zoom = useCamera.getState().viewport.zoom
       const delta = derotateDelta({ dx: (ev.clientX - startX) / zoom, dy: (ev.clientY - startY) / zoom }, screenTurn)
       if (mode === 'pan') {
         const moved = clampImagePan({ ...startImage, x: startImage.x + delta.dx, y: startImage.y + delta.dy }, startBox)

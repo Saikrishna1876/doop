@@ -101,7 +101,7 @@ describe.skipIf(!findBrowserPath())('frame fill', () => {
     await expect.poll(() => saved.html).toMatch(/<html style="background-color: (rgb\(0, 0, 255\)|#0000ff);?"/)
   }, 30_000)
 
-  it('binds the frame fill to a colour token', async () => {
+  it('binds the frame fill to a color token', async () => {
     const frame = await open(
       '<!doctype html><html><head><style>:root { --brand: #123456 }</style></head><body style="background-color: #ffffff"><p id="content">Hi</p></body></html>',
     )
@@ -135,14 +135,14 @@ describe.skipIf(!findBrowserPath())('frame fill', () => {
     await frame.waitForFunction(() => getComputedStyle(document.body).backgroundColor === 'rgb(51, 51, 51)')
   }, 30_000)
 
-  it('counts a transparent modern colour as unpainted', async () => {
+  it('counts a transparent modern color as unpainted', async () => {
     await open(
       '<!doctype html><html><head><style>html { background: #00aa00 } body { background: oklch(0 0 0 / 0) }</style></head><body><p id="content">Hi</p></body></html>',
     )
     await page.waitForFunction((sel) => (document.querySelector(sel) as HTMLInputElement).value === '#00aa00', {}, FILL)
   }, 30_000)
 
-  it('replaces a gradient with the colour picked for the fill', async () => {
+  it('replaces a gradient with the color picked for the fill', async () => {
     const frame = await open(
       '<!doctype html><html><head></head><body style="background: linear-gradient(#ff0000, #0000ff)"><p id="content">Hi</p></body></html>',
     )
@@ -163,7 +163,7 @@ describe.skipIf(!findBrowserPath())('frame fill', () => {
     await page.waitForSelector('button[aria-label="Image fill"]')
   }, 30_000)
 
-  it('shows a token set through the background shorthand, and a colour replaces it', async () => {
+  it('shows a token set through the background shorthand, and a color replaces it', async () => {
     const frame = await open(
       '<!doctype html><html><head><style>:root { --surface: #abcdef }</style></head><body style="background: var(--surface)"><p id="content">Hi</p></body></html>',
     )

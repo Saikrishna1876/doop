@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
-import { navigate } from '../App'
+import { navigate } from '../lib/navigate'
 import { useStore } from '../lib/store'
 import { roleByAgentName } from '../../shared/agents'
 import { useRoster } from '../hooks/use-roster'

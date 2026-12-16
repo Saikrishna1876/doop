@@ -91,3 +91,7 @@ export function limitPreviewAnimation(isEditing: () => boolean): void {
     pending.delete(id)
   }
 }
+
+export function cancelAnimationFrame(id: number): void {
+  nativeCancelFrame(id)
+}

@@ -1,7 +1,7 @@
 /**
  * The connections a person's composer may send a task to, as
- * `GET /api/agent-runners` lists them: the Claude Plan while it is on, and
- * every model account that is on. `default` is what work carrying no pick
+ * `GET /api/agent-runners` lists them: the Claude Plan and each CLI agent
+ * while it is on, and every model account that is on. `default` is what work carrying no pick
  * runs on (agentDefaults.ts). The Settings pane gets every account, on or
  * off, through `accountsView`.
  */
@@ -25,7 +25,18 @@ import {
 } from './modelAccounts.ts'
 import { customMenu } from './customProviders.ts'
 import { customProvidersEnabled } from './customProviderFetch.ts'
-import { CLAUDE_EFFORT_OPTIONS, CLAUDE_MODELS } from '../shared/localAgent.ts'
+import {
+  CLAUDE_EFFORT_OPTIONS,
+  CLAUDE_MODELS,
+  CLI_AGENTS,
+  CLI_AGENT_NAMES,
+  CLI_DEFAULT_MODEL,
+  cliAgentProvider,
+  cliModelOption,
+  type CliAgentId,
+  type CliAgentPreference,
+} from '../shared/localAgent.ts'
+import { NO_CLI_AGENTS } from './cliAgentPreferences.ts'
 import {
   ANTHROPIC_MODELS,
   DEEPSEEK_MODELS,
@@ -86,6 +97,19 @@ async function connectionsWithMenu(userId: string) {
   return { connections, subMenu }
 }
 
+/** A CLI agent's menu: its own default first, then what its CLI listed (and
+ *  the model it is set to, should a later listing have dropped it). */
+export function cliAgentModels(agent: CliAgentId, preference: CliAgentPreference): AgentRunner['models'] {
+  const name = CLI_AGENT_NAMES[agent]
+  const ids = preference.models.includes(preference.model)
+    ? preference.models
+    : [preference.model, ...preference.models]
+  return [
+    { id: CLI_DEFAULT_MODEL, name: `${name} default`, blurb: `Whatever model your ${name} is set to.` },
+    ...ids.filter((id) => id !== CLI_DEFAULT_MODEL).map(cliModelOption),
+  ]
+}
+
 export async function listRunners(userId: string): Promise<AgentRunners> {
   const { connections, subMenu } = await connectionsWithMenu(userId)
   const runners: AgentRunner[] = []
@@ -99,6 +123,17 @@ export async function listRunners(userId: string): Promise<AgentRunners> {
       ...(plan.effort ? { effort: plan.effort } : {}),
       models: CLAUDE_MODELS,
       efforts: CLAUDE_EFFORT_OPTIONS,
+    })
+  }
+  const cli = connections.cli ?? NO_CLI_AGENTS
+  for (const agent of CLI_AGENTS) {
+    if (!cli[agent].enabled) continue
+    runners.push({
+      provider: cliAgentProvider(agent),
+      name: RUNNER_NAMES[cliAgentProvider(agent)],
+      online: localAgentRuns.online(userId, agent),
+      model: cli[agent].model,
+      models: cliAgentModels(agent, cli[agent]),
     })
   }
   for (const account of connections.accounts) {

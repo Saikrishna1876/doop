@@ -277,7 +277,7 @@ describe.each([
   })
 
   describe.skipIf(!findBrowserPath())('with a renderer', () => {
-    /** the colour of the frame's top band (the token) and bottom band (the component's rule) */
+    /** the color of the frame's top band (the token) and bottom band (the component's rule) */
     async function bands(): Promise<{ top: string; bottom: string }> {
       const response = await fetch(`http://127.0.0.1:${server.port}/i/${page.id}.png?scale=1`)
       expect(response.status).toBe(200)

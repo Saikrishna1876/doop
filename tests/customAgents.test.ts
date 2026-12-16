@@ -5,9 +5,12 @@ import type { CustomAgent } from '../shared/customAgents.ts'
 /* the queue mirrors every claim into Postgres; only which items it claims
    matters here */
 vi.mock('../server/db/persist.ts', () => ({
+  readTasks: async () => ({ tasks: [], feedback: [] }),
   saveTask: () => {},
   saveFeedback: () => {},
   saveComment: () => {},
+  readComments: async () => [],
+  hasOpenAgentComments: async () => false,
   saveActivity: () => {},
   saveDecision: () => {},
   saveProposal: () => {},
@@ -167,43 +170,38 @@ describe('work addressed to an agent the canvas no longer has', () => {
     at: 2,
   }
 
-  it('goes to the default agent instead of waiting forever', () => {
+  it('goes to the default agent instead of waiting forever', async () => {
     actions.hydrateLogs({
       tasks: new Map(),
       feedback: new Map([[CANVAS, [{ ...reply }]]]),
-      comments: new Map([[CANVAS, [{ ...comment }]]]),
-      activity: new Map(),
       decisions: new Map(),
       proposals: new Map(),
     })
-    expect(actions.pendingWorkAgents(CANVAS)).toEqual([DEFAULT_ROLE_NAME])
+    actions.setComments(CANVAS, [{ ...comment }])
+    expect(await actions.pendingWorkAgents(CANVAS)).toEqual([DEFAULT_ROLE_NAME])
     expect(actions.takeAgentCommentsFor(CANVAS, DEFAULT_ROLE_NAME).map((c) => c.id)).toEqual(['c1'])
-    expect(actions.takeFeedbackFor(CANVAS, { name: DEFAULT_ROLE_NAME }).map((f) => f.id)).toEqual(['f1'])
+    expect((await actions.takeFeedbackFor(CANVAS, { name: DEFAULT_ROLE_NAME })).map((f) => f.id)).toEqual(['f1'])
   })
 
-  it('marks which claims were a resident run’s, so a restart fails only those', () => {
+  it('marks which claims were a resident run’s, so a restart fails only those', async () => {
     const open = (id: string): TaskFeedback => ({ ...reply, id, targetAgent: undefined, agentName: 'Claude' })
     actions.hydrateLogs({
       tasks: new Map(),
       feedback: new Map([[CANVAS, [open('outside')]]]),
-      comments: new Map(),
-      activity: new Map(),
       decisions: new Map(),
       proposals: new Map(),
     })
     /* an outside MCP agent named like a custom agent: not the resident */
-    expect(actions.takeFeedbackFor(CANVAS, { name: 'Claude' })[0]).toMatchObject({
+    expect((await actions.takeFeedbackFor(CANVAS, { name: 'Claude' }))[0]).toMatchObject({
       claimedBy: 'Claude',
       claimedByResident: false,
     })
     actions.hydrateLogs({
       tasks: new Map(),
       feedback: new Map([[CANVAS, [open('resident')]]]),
-      comments: new Map(),
-      activity: new Map(),
       decisions: new Map(),
       proposals: new Map(),
     })
-    expect(actions.takeResidentFeedbackFor(CANVAS, 'Claude')[0]).toMatchObject({ claimedByResident: true })
+    expect((await actions.takeResidentFeedbackFor(CANVAS, 'Claude'))[0]).toMatchObject({ claimedByResident: true })
   })
 })

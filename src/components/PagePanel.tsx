@@ -3,6 +3,7 @@ import { canvasPages } from '../../shared/pages'
 import { pageBackground } from '../../shared/pageBackground'
 import { useStore } from '../lib/store'
 import { setPageBackground } from '../lib/pageEdits'
+import { beginMutation } from '../lib/editorMutation'
 import { cn } from '../lib/utils'
 import { Panel, PanelClose, PanelHeader, type PanelSurface } from './ui/panel'
 import { ColorField } from './ui/property-field'
@@ -11,7 +12,7 @@ import { useT } from '@/lib/i18n'
 
 /** The page's own settings, in the properties slot while nothing is
  *  selected, as Figma's Design panel shows "Page" then: today the canvas
- *  colour behind the page's frames. */
+ *  color behind the page's frames. */
 export function PagePanel({
   surface = 'floating',
   className,
@@ -34,11 +35,11 @@ export function PagePanel({
   if (!canvas || !page) return null
 
   const paint = async (color: string | null) => {
+    const { current: isCurrent } = beginMutation(canvas.id)
     try {
       await setPageBackground(canvas, page.id, color)
     } catch {
-      if (useStore.getState().canvas?.id === canvas.id)
-        useStore.getState().pushNotice(t('inspector.pageBackgroundFailed'))
+      if (isCurrent()) useStore.getState().pushNotice(t('inspector.pageBackgroundFailed'))
     }
   }
 

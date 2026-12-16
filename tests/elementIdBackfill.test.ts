@@ -71,7 +71,7 @@ const comment = (id: string, frameId: string, extra: Partial<ElementComment> = {
 let canvas: Canvas
 const broadcast = vi.fn()
 
-beforeEach(() => {
+beforeEach(async () => {
   writes.length = 0
   mocks.frameFails = false
   mocks.duringFrameWrite = undefined
@@ -90,23 +90,17 @@ beforeEach(() => {
   actions.hydrateLogs({
     tasks: new Map(),
     feedback: new Map(),
-    comments: new Map([
-      [
-        'c1',
-        [
-          comment('k1', 'f1'),
-          comment('k2', 'f1'),
-          comment('k3', 'f1'),
-          comment('k4', 'f2'),
-          comment('k5', 'f2', { parentId: 'k4' }),
-          comment('gone', 'f9'),
-        ],
-      ],
-    ]),
-    activity: new Map(),
     decisions: new Map(),
     proposals: new Map(),
   })
+  actions.setComments('c1', [
+    comment('k1', 'f1'),
+    comment('k2', 'f1'),
+    comment('k3', 'f1'),
+    comment('k4', 'f2'),
+    comment('k5', 'f2', { parentId: 'k4' }),
+    comment('gone', 'f9'),
+  ])
 })
 
 describe('backfillElementIds', () => {
@@ -131,7 +125,9 @@ describe('backfillElementIds', () => {
       'comment:k4',
       'comment:k5',
     ])
-    const [k1, k2, k3, k4, k5] = ['k1', 'k2', 'k3', 'k4', 'k5'].map((id) => actions.findComment(id)!)
+    const [k1, k2, k3, k4, k5] = await Promise.all(
+      ['k1', 'k2', 'k3', 'k4', 'k5'].map(async (id) => (await actions.comment(id))!),
+    )
     /* two comments on one element share its id; the reply inherits the root's */
     expect(k1!.elementId).toMatch(/^[a-z0-9]{6}$/)
     expect(k3!.elementId).toBe(k1!.elementId)
@@ -154,9 +150,9 @@ describe('backfillElementIds', () => {
       ]),
     )
     expect(counts).toEqual({ stamped: 1, lost: 2, failed: 0 })
-    expect(actions.findComment('k1')!.elementId).toBeUndefined()
-    expect(actions.findComment('k2')!.elementId).toBeUndefined()
-    expect(actions.findComment('k3')!.elementId).toMatch(/^[a-z0-9]{6}$/)
+    expect((await actions.comment('k1'))!.elementId).toBeUndefined()
+    expect((await actions.comment('k2'))!.elementId).toBeUndefined()
+    expect((await actions.comment('k3'))!.elementId).toMatch(/^[a-z0-9]{6}$/)
     expect(writes).toEqual(['frame:f1', 'comment:k3', 'comment:k1', 'comment:k2'])
   })
 
@@ -182,7 +178,7 @@ describe('backfillElementIds', () => {
     )
     expect(counts).toEqual({ stamped: 1, lost: 0, failed: 0 })
     expect(writes).toEqual(['comment:k1', 'moved', 'frame:f1', 'comment:k2'])
-    const k1 = actions.findComment('k1')!
+    const k1 = (await actions.comment('k1'))!
     expect(k1).toMatchObject({ pageId: 'p1', x: 40, y: 50 })
     expect(k1.frameId).toBeUndefined()
     expect(k1.elementId).toBeUndefined()

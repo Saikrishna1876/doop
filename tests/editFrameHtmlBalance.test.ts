@@ -6,6 +6,8 @@ vi.mock('../server/db/persist.ts', () => ({
   saveTask: () => {},
   saveFeedback: () => {},
   saveComment: () => {},
+  readComments: async () => [],
+  hasOpenAgentComments: async () => false,
   saveActivity: () => {},
   saveDecision: () => {},
   saveProposal: () => {},
@@ -17,6 +19,7 @@ vi.mock('../server/db/persist.ts', () => ({
   saveComponent: () => {},
   saveCanvasCopy: async () => {},
   frameWritePending: () => false,
+  componentWritePending: () => false,
   saveFrameVersion: (version: { html: string }) => void versions.push(version),
 }))
 vi.mock('../server/fonts.ts', () => ({ fontsForCanvas: () => [] }))
@@ -53,7 +56,7 @@ async function canvasWith(components: Record<string, string>) {
         canRead: () => true,
         canEdit: () => true,
         userId: undefined,
-        readableCanvases: () => [],
+        readableCanvases: async () => [],
       },
     )
     if (!outcome.ok) throw new Error(outcome.error)

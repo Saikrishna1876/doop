@@ -10,6 +10,10 @@ describe('⌘. hide UI', () => {
   it('matches the bare ⌘. / Ctrl+. chord only', () => {
     expect(isHideUiShortcut({ key: '.', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false })).toBe(true)
     expect(isHideUiShortcut({ key: '.', metaKey: false, ctrlKey: true, altKey: false, shiftKey: false })).toBe(true)
+    /* the Period key types ю on a Russian layout */
+    expect(
+      isHideUiShortcut({ key: 'ю', code: 'Period', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false }),
+    ).toBe(true)
     /* a plain period is typing; ⌘⇧. and ⌥ chords belong to the browser */
     expect(isHideUiShortcut({ key: '.', metaKey: false, ctrlKey: false, altKey: false, shiftKey: false })).toBe(false)
     expect(isHideUiShortcut({ key: '.', metaKey: true, ctrlKey: false, altKey: false, shiftKey: true })).toBe(false)

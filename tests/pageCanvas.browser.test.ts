@@ -691,4 +691,20 @@ describe.skipIf(!findBrowserPath())('pages in the URL', { timeout: 30_000 }, () 
     expect(url.pathname).toBe('/c/c')
     expect(url.search).toBe('?page=second')
   })
+
+  it('focuses the name field with its text selected after Rename in the row menu', async () => {
+    await open()
+    await page.locator('[data-page-id="second"] button').click({ button: 'right' })
+    await page.locator('[role="menuitem"]::-p-text(Rename)').click()
+    await page.waitForSelector('[data-page-id="second"] input')
+    await page.waitForFunction(() => {
+      const input = document.activeElement
+      return (
+        input instanceof HTMLInputElement &&
+        input.closest('[data-page-id="second"]') !== null &&
+        input.selectionStart === 0 &&
+        input.selectionEnd === input.value.length
+      )
+    })
+  })
 })

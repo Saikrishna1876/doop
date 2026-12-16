@@ -1,5 +1,6 @@
 import type { Frame, PeerViewport, Presence } from '../../shared/types'
-import type { Viewport, useStore } from './store'
+import type { useStore } from './store'
+import type { Viewport } from './camera'
 import { locatePresence } from './locate'
 
 const FOLLOW_MIN_ZOOM = 0.08

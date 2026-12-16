@@ -34,8 +34,8 @@ const LINE =
   'Each step of the type scale carries its own line height and tracking; drop leading-[…] and tracking-[…] (a leading modifier such as text-body/4 is the one adjustment, per .context/DESIGN.md).'
 const WEIGHT =
   'Use 400 for text and font-medium for labels, buttons and emphasis; font-semibold is for card and modal headings only, and nothing goes heavier (.context/DESIGN.md).'
-const COLOUR =
-  'Use a colour token (bg-line, text-ink-soft, bg-brand, bg-success, border-line…) from .context/DESIGN.md, not a hex value: tokens flip with the theme.'
+const COLOR =
+  'Use a color token (bg-line, text-ink-soft, bg-brand, bg-success, border-line…) from .context/DESIGN.md, not a hex value: tokens flip with the theme.'
 const ROLE =
   'Use Pressable (or Button / IconButton) from src/components/ui instead of role="button" or role="link" on a plain element: it brings the keyboard handling and the focus ring.'
 
@@ -503,9 +503,9 @@ const COMPONENT_LAYER_CASES: [name: string, jsx: string, messages: string[]][] =
   ['extrabold', '<p className="font-extrabold" />', [WEIGHT]],
   ['black', '<p className="font-black" />', [WEIGHT]],
   ['arbitrary weight', '<p className="font-[650]" />', [WEIGHT]],
-  ['hex background', '<p className="bg-[#fff]" />', [COLOUR]],
-  ['hex text colour', '<p className="text-[#fff]" />', [COLOUR]],
-  ['hex border', '<p className="border-[#fff]" />', [COLOUR]],
+  ['hex background', '<p className="bg-[#fff]" />', [COLOR]],
+  ['hex text color', '<p className="text-[#fff]" />', [COLOR]],
+  ['hex border', '<p className="border-[#fff]" />', [COLOR]],
   ['arbitrary text size', '<p className="text-[13px]" />', [SCALE]],
   ['arbitrary radius', '<p className="rounded-[3px]" />', [SCALE]],
   ['arbitrary side radius', '<p className="rounded-tl-[3px]" />', [SCALE]],

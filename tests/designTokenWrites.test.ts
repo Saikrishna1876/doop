@@ -10,6 +10,8 @@ vi.mock('../server/db/persist.ts', () => ({
   saveTask: () => {},
   saveFeedback: () => {},
   saveComment: () => {},
+  readComments: async () => [],
+  hasOpenAgentComments: async () => false,
   saveActivity: () => {},
   saveDecision: () => {},
   saveProposal: () => {},
@@ -187,6 +189,28 @@ describe('design tokens on frame writes', () => {
     expect(store.getFrame(frame.id)!.html).not.toContain('--spacing-8:')
     actions.createTokens(canvasId, [{ name: '--spacing-8', type: 'spacing', value: '32px' }], human)
     expect(store.getFrame(frame.id)!.html).toContain(':root{--spacing-8:32px}')
+  })
+
+  it('where frames are lean, writes a frame only for a token that brings a font, alias included', () => {
+    stubEnv('DOOP_LEAN_FRAME_STORAGE', 'true')
+    const canvasId = setup()
+    const frame = actions.createFrame(
+      canvasId,
+      { name: 'Title', html: '<main style="font-family:var(--font-title);color:var(--row-hover)">Title</main>' },
+      human,
+    )!
+    sent.length = 0
+    actions.createTokens(canvasId, [{ name: '--row-hover', type: 'color', value: 'var(--color-ink)' }], human)
+    expect(sent.filter((msg) => msg.type === 'frame:updated')).toEqual([])
+    actions.createTokens(
+      canvasId,
+      [
+        { name: '--font-brand', type: 'fontFamily', value: 'Inter, sans-serif' },
+        { name: '--font-title', type: 'fontFamily', value: 'var(--font-brand)' },
+      ],
+      human,
+    )
+    expect(store.getFrame(frame.id)!.html).toContain(DOOP_ATTR.webfonts)
   })
 
   it('writes the block into a streaming frame from its first chunk, without stacking it', () => {

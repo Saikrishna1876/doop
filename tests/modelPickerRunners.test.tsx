@@ -6,7 +6,7 @@ import type { AgentRunners } from '../shared/agentRunner.ts'
 const mocks = vi.hoisted(() => ({ runners: vi.fn(), models: vi.fn(), capture: vi.fn() }))
 vi.mock('../src/lib/api', () => ({ api: { agentRunners: mocks.runners, agentModels: mocks.models } }))
 vi.mock('../src/lib/posthog', () => ({ posthog: { capture: mocks.capture } }))
-vi.mock('../src/App', () => ({ navigate: vi.fn() }))
+vi.mock('../src/lib/navigate', () => ({ navigate: vi.fn() }))
 import { ModelPicker } from '../src/components/ModelPicker'
 import { currentRunnerPick, RUNNER_PICK_KEY, useRunnerPick } from '../src/lib/runnerPick'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true

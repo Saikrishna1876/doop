@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-vi.mock('../src/App', () => ({ navigate: vi.fn() }))
+vi.mock('../src/lib/navigate', () => ({ navigate: vi.fn() }))
 vi.mock('../src/lib/auth', () => ({ authClient: {} }))
 vi.mock('../src/lib/posthog', () => ({ posthog: { capture: vi.fn() } }))
 vi.mock('../src/lib/shell', async (load) => ({ ...(await load<object>()), isDesktopShell: () => true }))
@@ -16,7 +16,7 @@ const { ACTIONS, NEW_CANVAS_SHORTCUT, actionById, dispatchActionKey, setActionHo
   await import('../src/lib/actions/registry')
 const { matchesChord } = await import('../src/lib/actions/chords')
 const { api } = await import('../src/lib/api')
-const { navigate } = await import('../src/App')
+const { navigate } = await import('../src/lib/navigate')
 type ActionHost = import('../src/lib/actions/registry').ActionHost
 
 const keyN = (extra: Partial<KeyboardEvent> = {}) => ({

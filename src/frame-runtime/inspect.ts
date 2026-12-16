@@ -1,7 +1,8 @@
+import { designRect } from './bleed'
 import type { ElementInfo, FrameFill } from '../lib/frameBridge'
 import { isLocked, styleTarget } from './dom'
 import { colorAlphaOf, px } from './cssValues'
-import { designRect, elementGeometry, renderedBox, renderScale } from './geometry'
+import { elementGeometry, renderedBox, renderScale } from './geometry'
 import { imageFill } from './images'
 import { isTextBlock, textStyleSummary } from './text'
 import { vectorInfo } from './vector'
@@ -185,7 +186,7 @@ export function rootFill(): FrameFill {
     selector: el === body ? 'body' : 'html',
     backgroundColor: cs.backgroundColor,
     image: imageFill(el, cs),
-    /* a gradient or layered image over the colour, which a colour edit replaces */
+    /* a gradient or layered image over the color, which a color edit replaces */
     overlay: cs.backgroundImage !== 'none' && !imageFill(el, cs),
     inline,
     shorthand: !!shorthand,

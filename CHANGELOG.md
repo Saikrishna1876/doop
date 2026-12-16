@@ -1,5 +1,139 @@
 # Changelog
 
+## [0.19.0](https://github.com/doop-design/doop/compare/v0.18.0...v0.19.0) (2026-12-13)
+
+
+### Features
+
+* **desktop:** show working agents in canvas tabs ([98dfb0b](https://github.com/doop-design/doop/commit/98dfb0b5d103a75bad51807f85c801869c1098fc))
+* **editor:** add page search, fullscreen prototypes and desktop activity indicators ([#883](https://github.com/doop-design/doop/issues/883)) ([46aad9a](https://github.com/doop-design/doop/commit/46aad9adfc3f0201592cda1de20501d884bca64c))
+* **frames:** workspace-defined frame statuses ([#713](https://github.com/doop-design/doop/issues/713)) ([3ea788c](https://github.com/doop-design/doop/commit/3ea788cc821ccdc91a8359e4e25fefba7b6f4646))
+* **i18n:** add Simplified Chinese support ([#815](https://github.com/doop-design/doop/issues/815)) ([d149419](https://github.com/doop-design/doop/commit/d149419ffb82dbcb67e8b50abafa6a824b1511c0))
+* **ios:** with a side rail, put the canvas actions in a capsule by the camera ([#865](https://github.com/doop-design/doop/issues/865)) ([ae20413](https://github.com/doop-design/doop/commit/ae20413efb960ded9b44bc251428f751dab65434))
+* **pages:** find pages and frames by name across every page ([33556be](https://github.com/doop-design/doop/commit/33556be4af1d3157c1d26bae980babcbb221bd2e))
+* **prototype:** play a prototype full screen ([a0633e1](https://github.com/doop-design/doop/commit/a0633e1d1de20bf7dc7a2607a0df8687b2607757))
+
+
+### Bug Fixes
+
+* **db:** drain folder, workspace and webhook writes on shutdown ([#849](https://github.com/doop-design/doop/issues/849)) ([df859a7](https://github.com/doop-design/doop/commit/df859a70cf2ebcdcea6fb309e1982733e0ef7f08))
+* **editor:** preserve selection during ungroup and wait for settled hit targets ([ac25d32](https://github.com/doop-design/doop/commit/ac25d3262a5e811fdb16596392b39e30b25170e6))
+* **ios:** extend the iPhone canvas behind floating controls ([#878](https://github.com/doop-design/doop/issues/878)) ([3fd99db](https://github.com/doop-design/doop/commit/3fd99db1b419452d40fc63a6d752be3dc6f40cdf))
+* **ios:** remove white seams around standalone canvas artwork ([#877](https://github.com/doop-design/doop/issues/877)) ([5edb928](https://github.com/doop-design/doop/commit/5edb928227ee238f03227a4e12645aa3e869c927))
+* **mobile:** render uploaded images after storage redirects ([#876](https://github.com/doop-design/doop/issues/876)) ([d286a9f](https://github.com/doop-design/doop/commit/d286a9faa6a8f5caec325bc25494be1753b438b6))
+* **player:** handle fullscreen after frame focus and register the desktop route ([a1202c2](https://github.com/doop-design/doop/commit/a1202c26526e66a2c2531c4eb154cd73595671f2))
+* **previews:** prefer screen-sized frames and fit wide banners on dashboard cards ([#884](https://github.com/doop-design/doop/issues/884)) ([6d3b239](https://github.com/doop-design/doop/commit/6d3b23941717fa8a127c8e84430c075dc735a47d))
+* **prototype:** keep open overlays attached to their triggers ([#858](https://github.com/doop-design/doop/issues/858)) ([e2e1afe](https://github.com/doop-design/doop/commit/e2e1afec4897dbd3c9be7eb503523f27af7792a6))
+* **prototype:** make long pages scroll by default and preserve explicit Fit ([d44d0ec](https://github.com/doop-design/doop/commit/d44d0eca3141db429f7a76ac38a6a164a101eecb))
+* **prototype:** report failed comments inside the fullscreen player ([87f9d22](https://github.com/doop-design/doop/commit/87f9d22507563858c12f83cdb465043a765e5e1e))
+* **prototype:** return a share link for each page and its flow start ([975b052](https://github.com/doop-design/doop/commit/975b052a21bafdc199676c637c90cda9063fdf34))
+* **server:** retain action type exports across the module split ([78526c6](https://github.com/doop-design/doop/commit/78526c69e812250265284d4d7fa9bd9d42968258))
+
+
+### Performance
+
+* **canvas:** avoid parsing a selection when another frame changes ([494c296](https://github.com/doop-design/doop/commit/494c2964503e5aa1d9c19cf72611837cf3cc9a38))
+* **canvas:** parse a frame's HTML once per change for every layer view ([0ce646b](https://github.com/doop-design/doop/commit/0ce646bebda00718776c005d8734e44d34b97af1))
+* **canvas:** reuse layer trees and index connections by canvas ([#882](https://github.com/doop-design/doop/issues/882)) ([977f721](https://github.com/doop-design/doop/commit/977f721d31a15d91eed902e0ffb612cc4a0b5d6a))
+* **canvas:** share one context menu across the Layers panel ([b8417e6](https://github.com/doop-design/doop/commit/b8417e640cbae8d3ee31435757bcc00df9bf7d66))
+* **room:** index connected sockets by canvas ([3d2bb54](https://github.com/doop-design/doop/commit/3d2bb54490ac125bbc31214c0f9521982ff50f3e))
+* **server:** cache hashed assets as immutable ([#871](https://github.com/doop-design/doop/issues/871)) ([a9f1e46](https://github.com/doop-design/doop/commit/a9f1e46f5893fdfc7562a39486a8c7377a05f401))
+* **web:** self-host the interface fonts ([#870](https://github.com/doop-design/doop/issues/870)) ([b103362](https://github.com/doop-design/doop/commit/b1033623c44a36e55105ca931c7524ffb8b7b323))
+
+
+### Documentation
+
+* format updated server module references ([b9ea36c](https://github.com/doop-design/doop/commit/b9ea36c6066d9f58fbe66987d21210a480cac294))
+
+## [0.18.0](https://github.com/doop-design/doop/compare/v0.17.0...v0.18.0) (2026-12-11)
+
+
+### Features
+
+* **agent:** Mistral integration — Le Chat subscription, API key, server free tier, Vibe in Connect AI ([#761](https://github.com/doop-design/doop/issues/761)) ([f2dfee0](https://github.com/doop-design/doop/commit/f2dfee079634b19773ddf2d06b5e607d66d67c87))
+* **analytics:** report unexpected failures to PostHog error tracking ([#940](https://github.com/doop-design/doop/issues/940)) ([913b6be](https://github.com/doop-design/doop/commit/913b6bea9bc690a0056a1ce0a0bdab4c47a78260))
+* **canvas:** add interactive image crop mode ([#748](https://github.com/doop-design/doop/issues/748)) ([9429927](https://github.com/doop-design/doop/commit/9429927ee99425535b15c7d6d8b2ef366c244f4b))
+* **canvas:** store canvas previews and let people and agents set the thumbnail ([f8d19ae](https://github.com/doop-design/doop/commit/f8d19ae6f6adc3f5d4aa425b158f2c4ef6163422))
+* **canvas:** text tool edits the text layer under it ([#857](https://github.com/doop-design/doop/issues/857)) ([4be1c9e](https://github.com/doop-design/doop/commit/4be1c9e5d9b64535236c8d205c5f7bc8376bf85b))
+* **cli:** import Paper designs as frames without a model ([#832](https://github.com/doop-design/doop/issues/832)) ([0635274](https://github.com/doop-design/doop/commit/0635274b3693c41986669a66a3a7743aa299cd72))
+* **cli:** sign in with a device code ([#752](https://github.com/doop-design/doop/issues/752)) ([5920d1a](https://github.com/doop-design/doop/commit/5920d1aac6fd5ca7e984eaa3b378128dfb7b2a4a))
+* **desktop:** run canvas tasks on OpenCode over ACP ([#779](https://github.com/doop-design/doop/issues/779)) ([18049d3](https://github.com/doop-design/doop/commit/18049d3cfc66d8e932463210f6d2dc24b75039d8))
+* **dev:** bun run local, a seeded, signed-in app per name to try a change in ([#951](https://github.com/doop-design/doop/issues/951)) ([4c39174](https://github.com/doop-design/doop/commit/4c39174922f4e1883b3e7d4abc36a62beeb1c1e9))
+* **ios:** open comment threads in a card at their pin, apart from the composer ([#744](https://github.com/doop-design/doop/issues/744)) ([eb65782](https://github.com/doop-design/doop/commit/eb65782b5f7bfd3bccc047c28a0c1c744ed5e34d))
+* **mcp:** organise a workspace over MCP: folders, moving and deleting canvases ([#964](https://github.com/doop-design/doop/issues/964)) ([bd6937c](https://github.com/doop-design/doop/commit/bd6937cba25dc7991ce590b502fe952ad7ebb437))
+* **rail:** fold the rail's groups from their captions ([#812](https://github.com/doop-design/doop/issues/812)) ([3af0795](https://github.com/doop-design/doop/commit/3af0795b3f86a15d2092190b661af5c373cd1c09))
+* **server:** re-check open rooms and actor sockets for access every 30 s ([#888](https://github.com/doop-design/doop/issues/888)) ([dae4983](https://github.com/doop-design/doop/commit/dae4983c3be4c3992e2fd1f545fb8393603cdc0d))
+* **server:** read canvas access from Postgres ([#884](https://github.com/doop-design/doop/issues/884)) ([f65a6d7](https://github.com/doop-design/doop/commit/f65a6d702e9a566b2727e82d5a83a09265b75d49))
+* **share:** play a link-shared canvas's prototype for signed-out visitors ([#939](https://github.com/doop-design/doop/issues/939)) ([3579188](https://github.com/doop-design/doop/commit/35791888bc228272239b5ddc79ccd59aae5d6fbd))
+* **workspaces:** folders, user groups and approvers for finer-grained access ([#825](https://github.com/doop-design/doop/issues/825)) ([a7edd08](https://github.com/doop-design/doop/commit/a7edd08f584c96613596c0be8a924d7df4047f32))
+
+
+### Bug Fixes
+
+* **access:** lock a deleted workspace before its canvases; hold the folder a new canvas goes in ([fa42683](https://github.com/doop-design/doop/commit/fa426834b7adaec1e88ece61dcfd8717b6abb09d))
+* **access:** one lock order for access writes; a deleted folder takes nothing; a failed re-check rejoins ([0e27cba](https://github.com/doop-design/doop/commit/0e27cba9b97a19c597c88591bdf6cd6b2a8b365f))
+* **activity:** read the Activity tab again after a rejoin or a failed read ([6c77249](https://github.com/doop-design/doop/commit/6c77249a87c7519b64a171dfc420fd4eeaa8093b))
+* **bench:** keep the canvas bench's work folder private, and three measuring faults ([6b9a688](https://github.com/doop-design/doop/commit/6b9a68863e1f60a0b70ea412f806e8b61d0ff4e3))
+* **canvas:** keep a double-click inside its group, and a thread still while its pin pops ([#924](https://github.com/doop-design/doop/issues/924)) ([0bfa1b6](https://github.com/doop-design/doop/commit/0bfa1b6aaa273b12f4b99fd0370b89b7c67eb920))
+* **canvas:** keep a double-click inside the group it went into when the press answers late ([#775](https://github.com/doop-design/doop/issues/775)) ([812537d](https://github.com/doop-design/doop/commit/812537d17618b208c670859fa62a27f5658a33f0))
+* **canvas:** keep a mouse's Back and Forward buttons from switching tabs ([#781](https://github.com/doop-design/doop/issues/781)) ([eef07de](https://github.com/doop-design/doop/commit/eef07de5eaf2327a63602137e65d6fd4b033ef06))
+* **canvas:** keep an edit saved while an older document is on its way to the frame ([#778](https://github.com/doop-design/doop/issues/778)) ([32a9267](https://github.com/doop-design/doop/commit/32a92673074d9c4ee53b4107f7a0875811c4e911))
+* **canvas:** match shortcuts by physical key on non-Latin layouts ([#601](https://github.com/doop-design/doop/issues/601)) ([5e3a240](https://github.com/doop-design/doop/commit/5e3a24077c77baca1e3002f91280cd3fd84cfe30))
+* **canvas:** read for a preview whose frame was hidden; roll a thumbnail back on its own canvas ([a658ec1](https://github.com/doop-design/doop/commit/a658ec171fb371d2ebb663d5b88fe62584519c79))
+* **canvas:** show the open canvas in browser tab titles ([#796](https://github.com/doop-design/doop/issues/796)) ([a9d4922](https://github.com/doop-design/doop/commit/a9d4922fabcf93b2e291ce2ac5e7b2239e1ab6f6))
+* **cli:** explain how to recover from a missing asset upload subcommand ([#797](https://github.com/doop-design/doop/issues/797)) ([6a4cd1c](https://github.com/doop-design/doop/commit/6a4cd1c3d667a7c9fdfe42cebb86203c10407984))
+* **describe:** stop re-checking images no model can describe on every boot ([#955](https://github.com/doop-design/doop/issues/955)) ([cfa27dc](https://github.com/doop-design/doop/commit/cfa27dce618188748bdb6c6e8157d70baac23b8b))
+* **desktop:** stop typed keys firing macOS menu items, keep the shortcut hints ([#859](https://github.com/doop-design/doop/issues/859)) ([61b8658](https://github.com/doop-design/doop/commit/61b86583bc23a4cef25ab0aa57ead09c2dce4f95))
+* **export:** wait for an image's load event, not just its complete flag ([#863](https://github.com/doop-design/doop/issues/863)) ([6982be8](https://github.com/doop-design/doop/commit/6982be8170134681c05a4d25599ef4542fe00e73))
+* **export:** wait for images still loading before a frame is snapshotted ([#780](https://github.com/doop-design/doop/issues/780)) ([4c21b1d](https://github.com/doop-design/doop/commit/4c21b1d879bbc417e53866e86b8abe908b9a1984))
+* **folders:** show excluded viewers out on an MCP move; drop a leaver's grants first ([1286eed](https://github.com/doop-design/doop/commit/1286eed8e22ecd6a62e5bc2a966ffb4b37fda15e))
+* **frame-runtime:** export a blob: image that is still loading ([#927](https://github.com/doop-design/doop/issues/927)) ([fca9c53](https://github.com/doop-design/doop/commit/fca9c539de1f2dd50710bf7130b7eb42ff36b30a))
+* **icons:** ask our own Iconify API first to stop 429s ([#746](https://github.com/doop-design/doop/issues/746)) ([7f34d6a](https://github.com/doop-design/doop/commit/7f34d6a2c9ef58ce2dde1eb3d77ec5968c453cb4))
+* **inspector:** call the frame's HTML download Save HTML ([#861](https://github.com/doop-design/doop/issues/861)) ([1af79b4](https://github.com/doop-design/doop/commit/1af79b4477911eab983244e3071e17703c9e8baa))
+* **local:** stop an app under its lock, and start over a setup that never finished ([81caa36](https://github.com/doop-design/doop/commit/81caa3659f41c9d26498ecaef8d62a30edd73497))
+* **pages:** focus the name field after Rename ([#811](https://github.com/doop-design/doop/issues/811)) ([84b8146](https://github.com/doop-design/doop/commit/84b814645d81529f5e39b2cb1f4662b1bc5024d3))
+* **prototype:** hand the keys to the screen stepped to, not the one being left ([#776](https://github.com/doop-design/doop/issues/776)) ([36dede1](https://github.com/doop-design/doop/commit/36dede14dcd2fe8c5af578d69ddb15d5fba3fb27))
+* **prototype:** scroll a tall screen on when its own document runs out ([#768](https://github.com/doop-design/doop/issues/768)) ([d8e26cb](https://github.com/doop-design/doop/commit/d8e26cb4e354aa2bc5e8e20cd006e583fab69e81))
+* **prototype:** take an anchor drag's final offset from the release ([#753](https://github.com/doop-design/doop/issues/753)) ([2fae74a](https://github.com/doop-design/doop/commit/2fae74a11eaab93c378e34a726440fb9dd728d08))
+* **server:** close PGlite on graceful shutdown ([#759](https://github.com/doop-design/doop/issues/759)) ([a5251cf](https://github.com/doop-design/doop/commit/a5251cff5e3b7326ee200a3473bfc2519f085bbe))
+* **server:** name room joins in the slow-operation log and report the block an operation ended on ([#792](https://github.com/doop-design/doop/issues/792)) ([cba79c3](https://github.com/doop-design/doop/commit/cba79c3248b933ff07f0d3842cdab213c3fb9ac7))
+* **server:** name the requests still open when the shutdown limit runs out ([#889](https://github.com/doop-design/doop/issues/889)) ([f2e4fb5](https://github.com/doop-design/doop/commit/f2e4fb5f35ad18913a18c4f1966e76e5e355efa5))
+* **server:** retry and count failed background row writes ([#877](https://github.com/doop-design/doop/issues/877)) ([e22a2f1](https://github.com/doop-design/doop/commit/e22a2f1f5c5a8edd1a9c28c333c1f0f023ac5df7))
+* **server:** save only the CLI agent settings sent, and fail a PGlite upgrade whose new database did not close ([85c1f57](https://github.com/doop-design/doop/commit/85c1f57a2a82fdefc0af0363763f52a95db00268))
+* **server:** stop the canvas save writing access columns from memory ([#882](https://github.com/doop-design/doop/issues/882)) ([536fee9](https://github.com/doop-design/doop/commit/536fee95e73bcc39ce758544aa81d7a58e7a78ff))
+* **settings:** open on General when no pane is named ([#856](https://github.com/doop-design/doop/issues/856)) ([671953e](https://github.com/doop-design/doop/commit/671953ed665335b5782f7a735a2de60222779a72))
+* **tokens:** skip the frame restyle for token writes that name no font ([#916](https://github.com/doop-design/doop/issues/916)) ([fd8c7a6](https://github.com/doop-design/doop/commit/fd8c7a66ae97d32c227d1fa364a03f36fd29067e))
+
+
+### Performance
+
+* **bench:** add bun run bench:canvas, the canvas benchmark in a real browser ([#931](https://github.com/doop-design/doop/issues/931)) ([a97f1c7](https://github.com/doop-design/doop/commit/a97f1c7f4d06b6345a0a3afa133403f01ccd63ef))
+* **canvas:** a drag redraws neither the editor page nor the Layers rail ([#958](https://github.com/doop-design/doop/issues/958)) ([3feceef](https://github.com/doop-design/doop/commit/3feceef4f61633aa4351c32064be9d8862539e3f))
+* **canvas:** closed frame menus read nothing from the store ([#944](https://github.com/doop-design/doop/issues/944)) ([6e40adb](https://github.com/doop-design/doop/commit/6e40adbb926d304595dc1c9ee01182a69851a615))
+* **canvas:** let the browser choose layers for the canvas world ([#803](https://github.com/doop-design/doop/issues/803)) ([ad8bde0](https://github.com/doop-design/doop/commit/ad8bde03065d423ef29362469a7d09f12762cd72))
+* **canvas:** pan without restyling every frame's chrome ([#947](https://github.com/doop-design/doop/issues/947)) ([ea50d07](https://github.com/doop-design/doop/commit/ea50d07d6866e2ee784a594e0f33bd3ff6e215a4))
+* **canvas:** rules for store reads, with the fixes they led to ([#949](https://github.com/doop-design/doop/issues/949)) ([df71ff9](https://github.com/doop-design/doop/commit/df71ff9d83db0876ce235e59e828ab876cf6cab7))
+* **canvas:** stop re-rendering the Stage on every zoom step for the pen badge ([#945](https://github.com/doop-design/doop/issues/945)) ([150898e](https://github.com/doop-design/doop/commit/150898e84bdc6a35283eef51fe05acbb05b470ae))
+* **editor:** move a dragged group and its snap guides in one store update ([#941](https://github.com/doop-design/doop/issues/941)) ([f9884ad](https://github.com/doop-design/doop/commit/f9884ade6111fc190bfa48510782b1fa2b947c0d))
+* **server:** find and write changes to many canvases in Postgres ([#925](https://github.com/doop-design/doop/issues/925)) ([2ded96b](https://github.com/doop-design/doop/commit/2ded96bcf6e195cd508a4e140690963b724e4591))
+* **server:** notify open canvases from the open rooms, read counts and lists from Postgres ([#928](https://github.com/doop-design/doop/issues/928)) ([fe044f7](https://github.com/doop-design/doop/commit/fe044f74d2c3c8177d678926bf12183386f27b1b))
+* **server:** read a canvas's agent tasks when it opens, not at boot ([#890](https://github.com/doop-design/doop/issues/890)) ([a267b4c](https://github.com/doop-design/doop/commit/a267b4c953dc8086a0e39dc3f97ddb9f40a0c473))
+* **server:** read a canvas's comments when it is in use, not at boot ([#891](https://github.com/doop-design/doop/issues/891)) ([b13dad5](https://github.com/doop-design/doop/commit/b13dad561fe98404f838d1a1d71f132a81002c70))
+* **server:** read a person's canvas list from Postgres ([#917](https://github.com/doop-design/doop/issues/917)) ([b0e1387](https://github.com/doop-design/doop/commit/b0e138710f6ad6d671d72b813cf06e7ac03cd082))
+* **server:** read activity lines from the table when shown, not at boot ([#883](https://github.com/doop-design/doop/issues/883)) ([dd5d048](https://github.com/doop-design/doop/commit/dd5d0480fca9e58bcfeec8cb1bc425a5a705cea4))
+* **server:** read component revisions per canvas when needed, not at boot ([#881](https://github.com/doop-design/doop/issues/881)) ([6084dfa](https://github.com/doop-design/doop/commit/6084dfa14465536298c18700f66ddb4e2bce4276))
+* **server:** read other canvases' access and a library's consumers from Postgres ([#926](https://github.com/doop-design/doop/issues/926)) ([68e61b9](https://github.com/doop-design/doop/commit/68e61b9317f0cc9a2d32b3223efbe050427402b8))
+* **server:** remove store.allCanvases and canvasesOfWorkspace ([#933](https://github.com/doop-design/doop/issues/933)) ([d25b8cf](https://github.com/doop-design/doop/commit/d25b8cf5db6b1678390aa52acd14abe2cf45db9b))
+
+
+### Documentation
+
+* canvas performance spec and plan, and the bench and editor notes that came with the ported work ([0a1c745](https://github.com/doop-design/doop/commit/0a1c7458a8c3d9d4b19cb4a6fd11f16ff8a46ffd))
+* comments and agent tasks read with the open canvas ([ebd7aa4](https://github.com/doop-design/doop/commit/ebd7aa4b413b6a157f71bbe9849e22dfb0352d55))
+* error reports and bun run local ([2e25fa9](https://github.com/doop-design/doop/commit/2e25fa98c4b7bbb530a67b5d25a3fafb03d2bcb0))
+* folders, user groups and approvers ([74c3877](https://github.com/doop-design/doop/commit/74c387722e6a9d954dcde3f88d0cd004f9ef616b))
+* row-write retries, access columns, revisions and activity read on demand ([94288d6](https://github.com/doop-design/doop/commit/94288d687bf03bd917a6c27a0fc71b18574f4d36))
+
 ## [0.17.0](https://github.com/doop-design/doop/compare/v0.16.0...v0.17.0) (2026-12-02)
 
 

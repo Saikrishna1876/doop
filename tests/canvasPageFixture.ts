@@ -16,6 +16,8 @@ declare global {
       setComponent: (component: WireComponentDef) => void
       /** the agents' tasks as the room's init would carry them */
       setTasks: (tasks: AgentTask[]) => void
+      /** a frame changed as a peer's drag step or an agent's streamed chunk changes it */
+      patchFrame: (id: string, patch: Partial<Frame>) => void
       /** the frame's HTML as the store holds it */
       frameHtml: (id: string) => string
       /** the canvas tool in use */

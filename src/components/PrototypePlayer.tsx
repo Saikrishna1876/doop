@@ -14,6 +14,7 @@ import {
 import { canCommentOpenCanvas, useStore } from '../lib/store'
 import { isDesktopShell } from '../lib/shell'
 import { takeSideButtons } from '../lib/sideButtons'
+import { pressedKey } from '../lib/keys'
 import { frameHtmlReady } from '../lib/pages'
 import { showFrames } from '../lib/ws'
 import { posthog } from '../lib/posthog'
@@ -53,7 +54,9 @@ import {
   ChevronLeftIcon,
   ChevronRightIcon,
   CommentIcon,
+  ExitFullScreenIcon,
   ExportIcon,
+  FullScreenIcon,
   HistoryIcon,
   HotspotIcon,
   ScalingIcon,
@@ -69,23 +72,34 @@ import {
   DropdownMenuTrigger,
 } from './ui/dropdown-menu'
 import { t as translate, useT } from '@/lib/i18n'
+import { usePlayerFullScreen } from '@/hooks/use-player-full-screen'
+
+type Point = { x: number; y: number }
+
+interface OverlayAnchor {
+  id?: number
+  senderKey: number
+  trigger: Point
+  initialBasePoint: Point
+}
 
 /* One screen on the player's history stack: the frame it shows and how it
    arrived, so Back can play that transition in reverse. The key is unique per
    visit — going back mounts a fresh document, as a reload of that page would.
    The depth is the screen's position in the flow (0 for the start), which the
    browser history entries carry too, so a popstate knows where it landed even
-   when a screen repeats. */
+   when a screen repeats. The scroll is where its stage scroller stood when
+   the flow moved on from it, so Back lands there again. */
 interface Entry {
   key: number
   frameId: string
   transition: ProtoTransition
   duration: number
   depth: number
+  scroll?: { left: number; top: number }
   /** an overlay: where it opens and how it closes */
   overlay?: OverlaySettings
-  /** an anchored overlay: its top-left in the base screen's design px */
-  anchor?: { x: number; y: number }
+  anchor?: OverlayAnchor
 }
 
 /* a navigation in flight: both screens are mounted until it settles */
@@ -160,6 +174,11 @@ export function PrototypePlayer({
   const focusHandoff = useRef(false)
   const setOverlays = (next: Entry[]) => {
     if (next.length < overlaysRef.current.length && screenHasFocus()) focusHandoff.current = true
+    for (const entry of overlaysRef.current) {
+      if (!entry.anchor || !anchorPoints.current.has(entry.key) || next.some(({ key }) => key === entry.key)) continue
+      anchorPoints.current.delete(entry.key)
+      postToFrame(windows.current.get(entry.anchor.senderKey), { type: 'doop:proto-track-anchor', anchorId: null })
+    }
     overlaysRef.current = next
     setOverlaysState(next)
   }
@@ -170,6 +189,8 @@ export function PrototypePlayer({
   const running = useRef<Animation[]>([])
   const wrappers = useRef(new Map<number, HTMLDivElement>())
   const windows = useRef(new Map<number, Window>())
+  const anchorPoints = useRef(new Map<number, Point>())
+  const anchorPlacementFrame = useRef<number | null>(null)
   /* what letting go of a press undoes: the overlay or the navigation it
      opened, by the key of the entry it made — once the flow has moved past
      that entry there is nothing left to undo */
@@ -182,10 +203,14 @@ export function PrototypePlayer({
      guess (the layout effect measures before the first paint) */
   const stageRef = useRef<HTMLDivElement>(null)
   const [viewport, setViewport] = useState<{ w: number; h: number } | null>(null)
+  /* what a vertical scrollbar takes from a scrolling screen's width (0 where
+     scrollbars overlay the content) */
+  const [scrollbar, setScrollbar] = useState(0)
   useLayoutEffect(() => {
     const stage = stageRef.current
     if (!stage) return
     const measure = () => setViewport({ w: stage.clientWidth, h: stage.clientHeight })
+    setScrollbar(scrollbarWidth(stage))
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(stage)
@@ -208,6 +233,7 @@ export function PrototypePlayer({
      Figma's does, and the next one brings them back; they keep their room,
      so the screens neither move nor rescale */
   const [chromeHidden, setChromeHidden] = useState(false)
+  const fullScreen = usePlayerFullScreen()
 
   const [scaling, setScalingState] = useState(readProtoScaling)
   const setScaling = (next: ProtoScaling) => {
@@ -243,10 +269,10 @@ export function PrototypePlayer({
     if (!frameById(frameId)) return flash(translate('panels.protoScreenGone'))
     settle()
     const current = stackRef.current
-    const from = current.at(-1)!
+    const from = withScroll(current.at(-1)!)
     const to = entryFor(frameId, nextKey(), transition, duration, from.depth + 1)
     setOverlays([])
-    setStack([...current, to].slice(-MAX_HISTORY))
+    setStack([...current.slice(0, -1), from, to].slice(-MAX_HISTORY))
     setMove({ from, to, transition, duration, back: false, ready: false })
     if (syncUrl) history.pushState(protoHistoryState(frameId, to.depth), '', prototypeUrl(frameId))
   }
@@ -259,6 +285,12 @@ export function PrototypePlayer({
     const kept = stackRef.current.filter((e) => e.depth < depth)
     setOverlays([])
     setStack([...kept, entryFor(frameId, nextKey(), 'instant', 0, depth)].slice(-MAX_HISTORY))
+  }
+
+  /* the entry as its screen was left: same key, so its screen stays mounted */
+  function withScroll(entry: Entry): Entry {
+    const scroller = wrappers.current.get(entry.key)
+    return scroller ? { ...entry, scroll: { left: scroller.scrollLeft, top: scroller.scrollTop } } : entry
   }
 
   function prototypeUrl(frameId: string) {
@@ -304,53 +336,104 @@ export function PrototypePlayer({
 
   /* swap: the new overlay takes the top one's place (or opens, with none
      up), and the focus the replaced one held moves into it */
-  function openOverlay(i: Interaction, anchor: { x: number; y: number } | undefined, swap = false) {
+  function openOverlay(i: Interaction, anchor: OverlayAnchor | undefined, swap = false) {
     if (!frameById(i.target!)) return flash(translate('panels.protoOverlayGone'))
     const entry: Entry = {
       ...entryFor(i.target!, nextKey(), i.transition, i.duration),
       overlay: overlaySettings(i),
       ...(anchor ? { anchor } : {}),
     }
-    const below = swap ? overlaysRef.current.slice(0, -1) : overlaysRef.current
-    if (swap && overlaysRef.current.length && screenHasFocus()) focusHandoff.current = true
+    const replacing = swap && overlaysRef.current.length > 0
+    const below = replacing ? overlaysRef.current.slice(0, -1) : overlaysRef.current
+    if (replacing && screenHasFocus()) focusHandoff.current = true
     setOverlays([...below, entry])
+    if (!replacing && anchor?.id !== undefined) {
+      anchorPoints.current.set(entry.key, anchor.trigger)
+      postToFrame(windows.current.get(anchor.senderKey), {
+        type: 'doop:proto-track-anchor',
+        anchorId: anchor.id,
+        overlayKey: entry.key,
+      })
+    }
   }
 
-  /* The base screen's box on the stage, as its wrapper lays it out: centred,
-     or from the top-left when it is larger than the stage and scrolls (a
-     scroll is not followed: nothing scrolls it while an overlay covers it) */
   function baseGeometry(): { box: StageBox; scale: number } | null {
     const frame = frameById(stackRef.current.at(-1)!.frameId)
     if (!frame || !viewport) return null
-    const layout = screenLayout(frame, viewport, scaling)
+    const layout = screenLayout(frame, viewport, scaling, scrollbar)
     const width = Math.round(layout.width * layout.scale)
     const height = Math.round(layout.height * layout.scale)
-    const centred = scaling === 'fill' || scaling === 'fit'
+    const centred = !layout.scrolls
     const left = centred ? (viewport.w - width) / 2 : Math.max(0, (viewport.w - width) / 2)
     const top = centred ? (viewport.h - height) / 2 : Math.max(0, (viewport.h - height) / 2)
     return { box: { left, top, width, height }, scale: layout.scale }
   }
 
-  /* An anchored overlay's top-left in the base screen's design px: the
-     trigger's top-left in the screen that sent it (the base screen, or an
-     overlay), plus the offset. Undefined when it cannot be placed, and the
-     overlay opens centred */
-  function anchorFor(i: Interaction, rawRect: unknown, senderKey: number) {
-    if (!opensOverlay(i.action) || overlaySettings(i).position !== 'anchor') return undefined
-    const rect = sanitizeRect(rawRect)
-    const iframe = wrappers.current.get(senderKey)?.querySelector('iframe')
-    const stageEl = stageRef.current
-    const base = baseGeometry()
-    if (!rect || !iframe || !stageEl || !base || !base.scale) return undefined
+  function stageOrigin(stage: HTMLDivElement): Point {
+    const rect = stage.getBoundingClientRect()
+    return { x: rect.left - stage.scrollLeft, y: rect.top - stage.scrollTop }
+  }
+
+  function overlayStagePosition(
+    source: HTMLDivElement | undefined,
+    trigger: Point,
+    offset: Point,
+    origin: Point,
+  ): Point | undefined {
+    const iframe = source?.querySelector('iframe')
+    if (!iframe) return undefined
     const r = iframe.getBoundingClientRect()
-    const s = stageEl.getBoundingClientRect()
     const scale = iframe.offsetWidth ? r.width / iframe.offsetWidth : 1
-    const { offset } = overlaySettings(i)
     return {
-      x: (r.left - s.left + (rect.x + offset.x) * scale - base.box.left) / base.scale,
-      y: (r.top - s.top + (rect.y + offset.y) * scale - base.box.top) / base.scale,
+      x: r.left - origin.x + (trigger.x + offset.x) * scale,
+      y: r.top - origin.y + (trigger.y + offset.y) * scale,
     }
   }
+
+  function anchorFor(i: Interaction, rawRect: unknown, senderKey: number, id?: number): OverlayAnchor | undefined {
+    if (!opensOverlay(i.action)) return undefined
+    const settings = overlaySettings(i)
+    if (settings.position !== 'anchor') return undefined
+    const rect = sanitizeRect(rawRect)
+    const stageEl = stageRef.current
+    const base = baseGeometry()
+    if (!rect || !stageEl || !base || !base.scale) return undefined
+    const position = overlayStagePosition(wrappers.current.get(senderKey), rect, settings.offset, stageOrigin(stageEl))
+    if (!position) return undefined
+    return {
+      id: Number.isSafeInteger(id) ? id : undefined,
+      senderKey,
+      trigger: rect,
+      initialBasePoint: { x: (position.x - base.box.left) / base.scale, y: (position.y - base.box.top) / base.scale },
+    }
+  }
+
+  function placeAnchoredOverlays() {
+    const stage = stageRef.current
+    if (!stage || !anchorPoints.current.size) return
+    const origin = stageOrigin(stage)
+    let sourceIsAnimating = false
+    for (const { key, anchor, overlay } of overlaysRef.current) {
+      const trigger = anchorPoints.current.get(key)
+      const wrapper = wrappers.current.get(key)
+      if (!anchor || !overlay || !trigger || !wrapper?.querySelector('iframe')) continue
+      const source = wrappers.current.get(anchor.senderKey)
+      if (!source) continue
+      const position = overlayStagePosition(source, trigger, overlay.offset, origin)
+      if (!position) continue
+      wrapper.style.left = `${position.x}px`
+      wrapper.style.top = `${position.y}px`
+      sourceIsAnimating ||= source.getAnimations().some(({ playState }) => playState === 'running')
+    }
+    if (sourceIsAnimating && anchorPlacementFrame.current === null) {
+      anchorPlacementFrame.current = requestAnimationFrame(() => {
+        anchorPlacementFrame.current = null
+        placeAnchoredOverlays()
+      })
+    }
+  }
+
+  useLayoutEffect(placeAnchoredOverlays)
 
   function closeOverlay() {
     setOverlays(overlaysRef.current.slice(0, -1))
@@ -366,19 +449,19 @@ export function PrototypePlayer({
     if (syncUrl) history.replaceState(protoHistoryState(startFrameId, depth), '', prototypeUrl(startFrameId))
   }
 
-  function run(raw: unknown, press: boolean, rect: unknown, senderKey: number) {
-    const interaction = sanitizeInteraction(raw)
+  function run(data: Extract<FrameMessage, { type: 'doop:proto-action' }>, senderKey: number) {
+    const interaction = sanitizeInteraction(data.interaction)
     if (!interaction) return
     /* any other interaction leaves a held press pending: release checks the
        entry it opened is still on top, so it cannot undo a different screen */
-    perform(interaction, anchorFor(interaction, rect, senderKey))
+    perform(interaction, anchorFor(interaction, data.rect, senderKey, data.anchorId))
     const overlay = opensOverlay(interaction.action)
-    if (!press || (!overlay && interaction.action !== 'navigate')) return
+    if (!data.press || (!overlay && interaction.action !== 'navigate')) return
     const opened = overlay ? overlaysRef.current.at(-1) : stackRef.current.at(-1)
     if (opened) pressRevert.current = { action: overlay ? 'overlay' : 'navigate', key: opened.key }
   }
 
-  function perform(i: Interaction, anchor?: { x: number; y: number }) {
+  function perform(i: Interaction, anchor?: OverlayAnchor) {
     switch (i.action) {
       case 'navigate':
         return navigate(i.target!, i.transition, i.duration)
@@ -410,10 +493,14 @@ export function PrototypePlayer({
       back()
   }
 
-  /* Escape: an open overlay closes first; then the screen's own key:Escape
-     interaction; then, over the editor, the player itself. Comment mode
-     goes before all of them: Esc leaves it as it does on the canvas */
+  /* Escape: full screen the player entered goes first; then comment mode,
+     which Esc leaves as it does on the canvas; then an open overlay; then
+     the screen's own key:Escape interaction; then, over the editor, the
+     player itself */
   function escape() {
+    /* the shell's window: a browser leaves its own full screen on Esc
+       before the page sees the key */
+    if (fullScreen.leave()) return
     if (commentingRef.current && canComment) return setCommenting(false)
     if (overlaysRef.current.length) return closeOverlay()
     const win = topWindow()
@@ -465,9 +552,9 @@ export function PrototypePlayer({
   }
 
   /* the latest handlers for the listeners below, which subscribe once */
-  const handlers = useRef({ escape, back, jumpTo, release, topWindow, commentKey, sideStep })
+  const handlers = useRef({ escape, back, jumpTo, release, topWindow, commentKey, sideStep, fullScreenKey })
   useLayoutEffect(() => {
-    handlers.current = { escape, back, jumpTo, release, topWindow, commentKey, sideStep }
+    handlers.current = { escape, back, jumpTo, release, topWindow, commentKey, sideStep, fullScreenKey }
   })
 
   useEffect(() => {
@@ -486,7 +573,9 @@ export function PrototypePlayer({
       if (e.key === 'Escape') return handlers.current.escape()
       if (e.repeat || e.metaKey || e.ctrlKey) return
       const win = handlers.current.topWindow()
-      if (e.key.toLowerCase() === 'c' && !e.altKey && !e.shiftKey && handlers.current.commentKey(win)) return
+      const letter = e.altKey || e.shiftKey ? '' : pressedKey(e)
+      if (letter === 'c' && handlers.current.commentKey(win)) return
+      if (letter === 'f' && handlers.current.fullScreenKey(win)) return
       postToFrame(win, { type: 'doop:proto-key', key: e.key })
     }
     const onUp = () => handlers.current.release()
@@ -521,6 +610,8 @@ export function PrototypePlayer({
   useEffect(
     () => () => {
       if (noticeTimer.current) window.clearTimeout(noticeTimer.current)
+      if (anchorPlacementFrame.current !== null) cancelAnimationFrame(anchorPlacementFrame.current)
+      anchorPlacementFrame.current = null
     },
     [],
   )
@@ -543,6 +634,19 @@ export function PrototypePlayer({
     return true
   }
 
+  /** Like C, offer F to the screen before using the player shortcut. */
+  function fullScreenKey(win: Window | undefined): boolean {
+    if (!fullScreen.available) return false
+    if (!win) {
+      fullScreen.toggle()
+      return true
+    }
+    askKey(win, 'f')
+      .then((handled) => !handled && fullScreen.toggle())
+      .catch(console.error)
+    return true
+  }
+
   function flashHotspots() {
     for (const win of windows.current.values()) postToFrame(win, { type: 'doop:proto-hotspots' })
   }
@@ -558,7 +662,15 @@ export function PrototypePlayer({
   const shownFrame = frameById((move?.to ?? current).frameId)
   const baseFrame = frameById(current.frameId)
   const stage = viewport ?? { w: 0, h: 0 }
-  const baseScale = baseFrame ? screenLayout(baseFrame, stage, scaling).scale : 1
+  const layoutOf = (frame: Frame) => screenLayout(frame, stage, scaling, scrollbar)
+  const baseScale = baseFrame ? layoutOf(baseFrame).scale : 1
+
+  /* a screen arriving by Back opens where it was left; any other starts at its top */
+  const arriving = move?.back ? move.to : null
+  useLayoutEffect(() => {
+    const at = arriving?.scroll
+    if (at) wrappers.current.get(arriving.key)?.scrollTo(at.left, at.top)
+  }, [arriving])
   // oxlint-disable-next-line react/refs -- baseGeometry reads stackRef, which setStack writes together with the state
   const baseBox = baseGeometry()?.box ?? { left: 0, top: 0, width: stage.w, height: stage.h }
   /* an overlay against an edge sits on the part of the screen in view */
@@ -568,14 +680,6 @@ export function PrototypePlayer({
     width: Math.min(stage.w, baseBox.left + baseBox.width) - Math.max(0, baseBox.left),
     height: Math.min(stage.h, baseBox.top + baseBox.height) - Math.max(0, baseBox.top),
   }
-  /* a screen larger than the player scrolls from its top-left corner, except
-     under Fill, which crops it around its centre (clipped, so nothing
-     can scroll it, not even focus) */
-  const screenPlacement =
-    scaling === 'fill' || scaling === 'fit'
-      ? 'place-content-center overflow-clip'
-      : 'place-items-center-safe overflow-auto'
-
   const screenProps = (entry: Entry) => ({
     entry,
     frame: frameById(entry.frameId),
@@ -594,12 +698,22 @@ export function PrototypePlayer({
     },
     /* a side button let go over a screen, the covered ones included: a press
        that began before a step can come up on the screen it left */
+    onFullScreen: () => {
+      if (topEntry()?.key === entry.key && fullScreen.available) fullScreen.toggle()
+    },
     onSideButton: sideStep,
     onMessage: (data: FrameMessage) => {
       /* a covered screen is switched off, but an action it sent before the
          switch reached it must not act over the screen on top */
       if (data.type === 'doop:proto-action') {
-        if (topEntry()?.key === entry.key) run(data.interaction, !!data.press, data.rect, entry.key)
+        if (topEntry()?.key === entry.key) run(data, entry.key)
+      } else if (data.type === 'doop:proto-anchor') {
+        const overlay = overlaysRef.current.find(({ key }) => key === data.overlayKey)
+        if (overlay?.anchor?.senderKey !== entry.key || !anchorPoints.current.has(overlay.key)) return
+        const rect = sanitizeRect(data.rect)
+        if (!rect) return
+        anchorPoints.current.set(overlay.key, rect)
+        placeAnchoredOverlays()
       } else if (data.type === 'doop:proto-release') release()
       /* a wheel the screen had no use for scrolls the screen itself, where it
          is larger than the player: a gesture that began on the screen's own
@@ -617,8 +731,12 @@ export function PrototypePlayer({
 
   return (
     <div
-      /* below the shell's tab strip, by the --app-inset contract (App.tsx) */
-      className="fixed inset-x-0 bottom-0 top-[var(--app-inset,0px)] z-[80] flex flex-col overflow-hidden bg-code"
+      /* below the shell's tab strip, by the --app-inset contract (App.tsx);
+         full screen, over it (the strip and the Windows caption buttons) */
+      className={cn(
+        'fixed inset-x-0 bottom-0 flex flex-col overflow-hidden bg-code',
+        fullScreen.on ? 'top-0 z-[960]' : 'top-[var(--app-inset,0px)] z-[80]',
+      )}
       role="dialog"
       aria-label={t('panels.protoAria', { name: shownFrame?.name ?? t('panels.protoMissingLower') })}
       /* hidden, the bar and the pager keep their room, and a click there
@@ -678,6 +796,18 @@ export function PrototypePlayer({
               </IconButton>
             )}
             <ScalingMenu scaling={scaling} onChange={setScaling} />
+            {fullScreen.available && (
+              <IconButton
+                size="sm"
+                className={playerBtn}
+                aria-label={t(fullScreen.on ? 'panels.protoExitFullScreen' : 'panels.protoFullScreen')}
+                title={t(fullScreen.on ? 'panels.protoExitFullScreenTitle' : 'panels.protoFullScreenTitle')}
+                data-proto-full-screen=""
+                onClick={fullScreen.toggle}
+              >
+                {fullScreen.on ? <ExitFullScreenIcon size="rail" /> : <FullScreenIcon size="rail" />}
+              </IconButton>
+            )}
             {onClose && canvasId && (
               <IconButton
                 size="sm"
@@ -706,6 +836,7 @@ export function PrototypePlayer({
           ref={stageRef}
           className="relative min-h-0 flex-1 overflow-hidden"
           data-proto-stage=""
+          onScroll={placeAnchoredOverlays}
           onClick={(e) => {
             /* only the empty space around the screens: a click in a screen
                stays in its iframe, and comment threads sit in their own layer */
@@ -719,6 +850,7 @@ export function PrototypePlayer({
         >
           {(viewport ? base : []).map(({ entry, role }) => {
             const frame = frameById(entry.frameId)
+            const layout = frame ? layoutOf(frame) : undefined
             return (
               <div
                 key={entry.key}
@@ -726,9 +858,22 @@ export function PrototypePlayer({
                   if (el) wrappers.current.set(entry.key, el)
                   else wrappers.current.delete(entry.key)
                 }}
-                className={`absolute inset-0 grid ${screenPlacement}`}
+                className={cn(
+                  'absolute inset-0 grid',
+                  /* a screen larger than the player scrolls from its top-left
+                     corner (a long page under Auto only downwards: it is fitted
+                     to the width, so a rounding pixel must not add a sideways
+                     scrollbar); Fill's crop and Fit's letterbox are clipped,
+                     so nothing can scroll them, not even focus */
+                  layout?.scrolls === false
+                    ? 'place-content-center overflow-clip'
+                    : scaling === 'auto'
+                      ? 'place-items-center-safe overflow-x-clip overflow-y-auto'
+                      : 'place-items-center-safe overflow-auto',
+                )}
                 data-proto-screen={entry.frameId}
                 data-proto-role={role}
+                onScroll={placeAnchoredOverlays}
                 style={{
                   zIndex: role === 'from' ? (outgoingOnTop ? 2 : 1) : role === 'to' ? (outgoingOnTop ? 1 : 2) : 1,
                   /* the incoming screen stays hidden until its document has rendered */
@@ -737,9 +882,10 @@ export function PrototypePlayer({
               >
                 <ProtoScreen
                   {...screenProps(entry)}
-                  layout={frame ? screenLayout(frame, stage, scaling) : undefined}
+                  layout={layout}
                   interactive={role !== 'from' && !overlays.length}
                   commenting={commentsOn && role === 'still' && !overlays.length}
+                  onNotice={flash}
                   onReady={onScreenReady}
                 />
               </div>
@@ -765,7 +911,7 @@ export function PrototypePlayer({
                   settings.position === 'anchor' ? baseBox : visibleBase,
                   baseScale,
                   size,
-                  entry.anchor,
+                  entry.anchor?.initialBasePoint,
                 )
               : null
             return (
@@ -802,6 +948,7 @@ export function PrototypePlayer({
                     layout={frame ? { width: frame.width, height: frame.height, scale } : undefined}
                     interactive={index === overlays.length - 1}
                     commenting={commentsOn && index === overlays.length - 1}
+                    onNotice={flash}
                     onReady={() => onOverlayReady(entry)}
                   />
                 </div>
@@ -892,6 +1039,9 @@ function PagerControls({ place, onStep }: { place: PagerPlace; onStep: (frameId:
 }
 
 const playerBtn = 'text-code-ink/80 hover:bg-white/10 hover:text-code-ink'
+/* the player's menus: above the player, which sits over every other layer of
+   the editor, and in full screen over the shell's tab strip too */
+const menuLayer = 'z-[970]'
 /* hidden UI keeps its room, so the screens stay put at the same scale */
 const chromeOff = 'invisible'
 
@@ -930,7 +1080,7 @@ function FrameMenu({
       <DropdownMenuContent
         width="lg"
         align="start"
-        className="z-[90] max-h-[min(70vh,480px)] overflow-y-auto"
+        className={cn(menuLayer, 'max-h-[min(70vh,480px)] overflow-y-auto')}
         data-proto-menu=""
         onKeyDown={(e) => e.stopPropagation()}
         onCloseAutoFocus={(e) => {
@@ -975,10 +1125,9 @@ function ScalingMenu({ scaling, onChange }: { scaling: ProtoScaling; onChange: (
           <ScalingIcon size="rail" />
         </IconButton>
       </DropdownMenuTrigger>
-      {/* above the player, which sits over every other layer of the editor */}
       <DropdownMenuContent
         width="md"
-        className="z-[90]"
+        className={menuLayer}
         data-proto-menu=""
         onKeyDown={(e) => e.stopPropagation()}
         /* a closed menu hands the keys back to the prototype: the screen that
@@ -994,6 +1143,9 @@ function ScalingMenu({ scaling, onChange }: { scaling: ProtoScaling; onChange: (
           <DropdownMenuCaption>{t('panels.protoScalingRecommended')}</DropdownMenuCaption>
           <DropdownMenuRadioItem value="actual">{t('panels.protoScaleActual')}</DropdownMenuRadioItem>
           <DropdownMenuRadioItem value="responsive">{t('panels.protoScaleResponsive')}</DropdownMenuRadioItem>
+          <DropdownMenuRadioItem value="auto" description={t('panels.protoScaleAutoHint')}>
+            {t('panels.protoScaleAuto')}
+          </DropdownMenuRadioItem>
           <DropdownMenuSeparator />
           <DropdownMenuCaption>{t('panels.protoScalingOther')}</DropdownMenuCaption>
           <DropdownMenuRadioItem value="fit-width">{t('panels.protoScaleFitWidth')}</DropdownMenuRadioItem>
@@ -1019,6 +1171,16 @@ function interactiveScreen(): HTMLIFrameElement | null {
       '[data-prototype-player] [data-proto-screen]:not([data-proto-role="from"]) iframe',
     )
   )
+}
+
+/** The width a vertical scrollbar takes inside `host`: 0 where scrollbars overlay the content. */
+function scrollbarWidth(host: HTMLElement): number {
+  const probe = document.createElement('div')
+  probe.style.cssText = 'position:absolute;visibility:hidden;overflow:scroll;width:100px;height:100px'
+  host.append(probe)
+  const width = probe.offsetWidth - probe.clientWidth
+  probe.remove()
+  return width
 }
 
 /** Whether one of the player's screens holds the keyboard focus. */
@@ -1048,8 +1210,10 @@ function ProtoScreen({
   register,
   onReady,
   onMessage,
+  onFullScreen,
   onSideButton,
   commenting,
+  onNotice,
 }: {
   entry: Entry
   frame: Frame | undefined
@@ -1062,19 +1226,22 @@ function ProtoScreen({
   onReady: (key: number) => void
   onMessage: (data: FrameMessage) => void
   /** a mouse's Back or Forward button let go over this screen */
+  onFullScreen: () => void
   onSideButton: (direction: SideButtonStep) => void
   /** the top screen while the viewer comments: clicks pin comments */
   commenting: boolean
+  /** a line for the player's own notice, which shows over the player where the canvas's toast cannot */
+  onNotice: (message: string) => void
 }) {
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const [booted, setBooted] = useState(false)
   /* each document the runtime has shown: comment pins are located again */
   const [rendered, setRendered] = useState(0)
   const [shown, setShown] = useState(false)
-  const latest = useRef({ onReady, onMessage, onSideButton, register, takeFocus })
+  const latest = useRef({ onReady, onMessage, onFullScreen, onSideButton, register, takeFocus })
   const t = useT()
   useLayoutEffect(() => {
-    latest.current = { onReady, onMessage, onSideButton, register, takeFocus }
+    latest.current = { onReady, onMessage, onFullScreen, onSideButton, register, takeFocus }
   })
 
   /* the `doop:proto` switch this screen is waiting on, when its reply is
@@ -1091,6 +1258,7 @@ function ProtoScreen({
     let port: MessagePort | null = null
     function onPortMessage(ev: MessageEvent) {
       const relay = ev.data as RuntimePortMessage | undefined
+      if (relay?.event === 'prototype-fullscreen') return latest.current.onFullScreen()
       if (relay?.event !== 'side-button') return
       if (relay.direction === 'back' || relay.direction === 'forward') latest.current.onSideButton(relay.direction)
     }
@@ -1180,6 +1348,7 @@ function ProtoScreen({
         height={height}
         rendered={rendered}
         commenting={commenting}
+        onNotice={onNotice}
       />
     </div>
   )

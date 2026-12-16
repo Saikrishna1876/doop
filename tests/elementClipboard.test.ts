@@ -1,7 +1,14 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Frame } from '../shared/types'
-import { copyLayer, copyLayers, copyPicked, hasElementClip, pasteLayer } from '../src/lib/elementClipboard'
+import {
+  copyLayer,
+  copyLayers,
+  copyPicked,
+  writePickedClipboard,
+  hasElementClip,
+  pasteLayer,
+} from '../src/lib/elementClipboard'
 import { copyFrames, hasFrameClip } from '../src/lib/frameClipboard'
 import { insertElement } from '../src/lib/layers'
 import { useStore } from '../src/lib/store'
@@ -215,5 +222,103 @@ describe('element clipboard', () => {
     expect(insertElement('<p id="target"></p>', '#target', '<tr><td>cell</td></tr>')).toBeNull()
     expect(insertElement('<p id="target"></p>', '#target', '<div>A</div><div>B</div>')).toBeNull()
     expect(insertElement('<p id="target"></p>', '#target', 'lost text<div>A</div>')).toBeNull()
+  })
+})
+
+describe('capture layer copies', () => {
+  const reset = ':where([data-capture-style]){font-family:inherit;color:inherit}'
+  const font = '@font-face{font-family:CaptureFont;src:url(https://example.test/font.woff2)}'
+  const body = '<main data-capture-style="0"><p data-capture-style="1" id="label">Title</p></main>'
+  const rules =
+    '[data-capture-style="0"]{font-family:CaptureFont;color:rebeccapurple;width:800px}[data-capture-style="1"]{padding:7px}[data-capture-style="2"]{opacity:0.23}'
+  const dest = { ...frame, id: 'dest', html: '<main id="destination"></main>' }
+  function mount(head: string, markup = body) {
+    const source = { ...frame, html: '<html><head>' + head + '</head><body>' + markup + '</body></html>' }
+    useStore.getState().setCanvas({ id: 'c', name: 'Canvas', frames: [source, dest], createdAt: 0, updatedAt: 0 })
+    return source
+  }
+  it('carries inherited inline colors and font faces, but leaves parent geometry behind', () => {
+    const source = mount(
+      '<style>' + reset + font + '</style>',
+      body.replace('<main ', '<main style="width:800px;font-family:CaptureFont;color:rebeccapurple" '),
+    )
+    expect(copyLayer(source, '#label')).toBe(true)
+    expect(pasteLayer(dest, '#destination')).toBe(true)
+    const result = useStore.getState().canvas!.frames.find((f) => f.id === 'dest')!.html
+    expect(result).toContain('rebeccapurple')
+    expect(result).toContain('@font-face')
+    expect(result).not.toContain('800px')
+  })
+  it('keeps a nested color override when copying a child out of an already transferred group', () => {
+    const source = mount(
+      '<style>' + reset + '.unused{}[data-capture-style="0"]{color:red}[data-capture-style="1"]{color:blue}</style>',
+      '<main data-capture-style="0"><section id="group" data-capture-style=""><p data-capture-style="1"><span class="inner" data-capture-style="">Title</span></p></section></main>',
+    )
+    expect(copyLayer(source, '#group')).toBe(true)
+    expect(pasteLayer(dest, '#destination')).toBe(true)
+    const transferred = useStore.getState().canvas!.frames.find((f) => f.id === dest.id)!
+    expect(copyLayer(transferred, '.inner')).toBe(true)
+    const next = { ...dest, id: 'next' }
+    useStore.getState().upsertFrame(next)
+    expect(pasteLayer(next, '#destination')).toBe(true)
+    const html = useStore.getState().canvas!.frames.find((f) => f.id === next.id)!.html
+    expect(html).toMatch(/color:\s*blue/)
+  })
+  it('keeps the previous clipboard and skips the cut when its stylesheet fails to load', async () => {
+    const { pendingCanvasCopy } = await import('../src/lib/canvasClipboard')
+    const source = mount('<link rel="stylesheet" href="/a/cut-fails.css">')
+    const remove = vi.fn()
+    expect(copyLayer(frame, '#source')).toBe(true)
+    const { ELEMENT_CLIP_KEY } = await import('../src/lib/clipboardKeys')
+    const previous = localStorage.getItem(ELEMENT_CLIP_KEY)
+    expect(previous).toContain('source')
+    vi.spyOn(globalThis, 'fetch').mockRejectedValueOnce(new Error('offline'))
+    const data = new DataTransfer()
+    writePickedClipboard(source, ['#label'], data, remove)
+    expect(await pendingCanvasCopy(data.getData('text/plain'))).toBe(false)
+    expect(remove).not.toHaveBeenCalled()
+    expect(localStorage.getItem(ELEMENT_CLIP_KEY)).toBe(previous)
+  })
+  it('cancels a pending cut when navigation drops its stylesheet cache', async () => {
+    const { pendingCanvasCopy } = await import('../src/lib/canvasClipboard')
+    const { clearCaptureStyles } = await import('../src/lib/captureStyleAssets')
+    const source = mount('<link rel="stylesheet" href="/a/navigating.css">')
+    let resolveStyles!: (value: Response) => void
+    const response = new Promise<Response>((resolve) => {
+      resolveStyles = resolve
+    })
+    vi.spyOn(globalThis, 'fetch').mockReturnValueOnce(response)
+    const data = new DataTransfer()
+    const remove = vi.fn()
+    const previous = localStorage.getItem('doop:clipboard-token')
+    writePickedClipboard(source, ['#label'], data, remove)
+    const done = pendingCanvasCopy(data.getData('text/plain'))
+    clearCaptureStyles()
+    resolveStyles(new Response(rules, { headers: { 'Content-Type': 'text/css' } }))
+    expect(await done).toBe(false)
+    expect(remove).not.toHaveBeenCalled()
+    expect(localStorage.getItem('doop:clipboard-token')).toBe(previous)
+  })
+  it('loads a cold stylesheet before committing the clipboard and carries only the selected rules', async () => {
+    const { pendingCanvasCopy } = await import('../src/lib/canvasClipboard')
+    const source = mount(
+      '<meta http-equiv="Content-Security-Policy" content="style-src https://canonical.example/a/copy.css"><link rel="stylesheet" href="https://canonical.example/a/copy.css">',
+    )
+    const fetcher = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(reset + font + rules, { headers: { 'Content-Type': 'text/css' } }))
+    const data = new DataTransfer()
+    expect(writePickedClipboard(source, ['#label'], data)).toBe(true)
+    expect(await pendingCanvasCopy(data.getData('text/plain'))).toBe(true)
+    expect(fetcher).toHaveBeenCalledWith(new URL('/a/copy.css', location.origin).href, {
+      credentials: 'omit',
+      redirect: 'error',
+    })
+    expect(pasteLayer(dest, '#destination')).toBe(true)
+    const result = useStore.getState().canvas!.frames.find((f) => f.id === 'dest')!.html
+    expect(result).toContain('rebeccapurple')
+    expect(result).toContain('7px')
+    expect(result).toContain('@font-face')
+    expect(result).not.toMatch(/800px|0\.23|copy\.css/)
   })
 })

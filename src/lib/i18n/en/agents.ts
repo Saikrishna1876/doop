@@ -48,7 +48,7 @@ export const agents = {
     'You are the SEO reviewer. Check that every page has one clear h1, descriptive headings in order, and copy that names what the page is about…',
   briefHint:
     '{used} / {max} characters. Say what it owns, what it checks and what it must leave alone. Type / to name a skill it applies on every run.',
-  color: 'Colour',
+  color: 'Color',
   reviewer: 'Review pass',
   reviewerHint:
     'It judges existing work and may finish without an edit when the frame already meets its bar. Leave off for an agent that makes things.',

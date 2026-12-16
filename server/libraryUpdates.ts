@@ -51,10 +51,13 @@ export async function updateLibraryConsumers(
     canvases: [],
     skipped: [],
   }
-  const waiting = libraryConsumers(library).filter((consumer) => consumer.update_waiting)
+  const waiting = (await libraryConsumers(library)).filter((consumer) => consumer.update_waiting)
   type Consumer = (typeof waiting)[number]
+  /* the ones this account may open, asked once before the walk */
+  const opened = await Promise.all(waiting.map(async (consumer) => options.canRead(consumer.canvas_id)))
+  const readable = new Set(waiting.filter((_, index) => opened[index]).map((consumer) => consumer.canvas_id))
   const named = (consumer: Consumer) =>
-    options.canRead(consumer.canvas_id) ? { canvas_id: consumer.canvas_id, canvas_name: consumer.canvas_name } : {}
+    readable.has(consumer.canvas_id) ? { canvas_id: consumer.canvas_id, canvas_name: consumer.canvas_name } : {}
   const noEditAccess = (consumer: Consumer): LibrarySkippedConsumer => ({
     ...named(consumer),
     reason: 'no_edit_access',
@@ -64,7 +67,7 @@ export async function updateLibraryConsumers(
      spent budget: it reports how far it got */
   let committed = false
   for (const [index, consumer] of waiting.entries()) {
-    if (!options.canEdit(consumer.canvas_id)) {
+    if (!(await options.canEdit(consumer.canvas_id))) {
       report.skipped.push(noEditAccess(consumer))
       continue
     }
@@ -120,7 +123,7 @@ export async function updateLibraryConsumers(
           ? `the update was applied here, but stopped before its frames were counted: ${said}`
           : `the update stopped here, and nothing was changed on this canvas: ${said}`,
       })
-      notReached(library, waiting.slice(index + 1), report, named, noEditAccess, options)
+      await notReached(library, waiting.slice(index + 1), report, named, noEditAccess, options)
       break
     }
   }
@@ -147,7 +150,7 @@ function stopMessage(error: unknown): string | undefined {
 
 /** The canvases the walk did not reach, as they stand now: one that no longer uses the library
  *  (or is gone) is left out. */
-function notReached<Consumer extends { canvas_id: string }>(
+async function notReached<Consumer extends { canvas_id: string }>(
   library: Canvas,
   rest: Consumer[],
   report: LibraryUpdateReport,
@@ -155,11 +158,11 @@ function notReached<Consumer extends { canvas_id: string }>(
   noEditAccess: (consumer: Consumer) => LibrarySkippedConsumer,
   options: LibraryUpdateOptions,
 ) {
-  const using = new Set(libraryConsumers(library).map((consumer) => consumer.canvas_id))
+  const using = new Set((await libraryConsumers(library)).map((consumer) => consumer.canvas_id))
   for (const consumer of rest) {
     if (!using.has(consumer.canvas_id)) continue
     report.skipped.push(
-      options.canEdit(consumer.canvas_id)
+      (await options.canEdit(consumer.canvas_id))
         ? {
             ...named(consumer),
             reason: 'not_reached',

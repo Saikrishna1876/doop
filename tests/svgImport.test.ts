@@ -211,7 +211,7 @@ describe('importing an SVG file', () => {
     ).toBeNull()
   })
 
-  it('takes transforms and gradient stop colours from the style reader, as a stylesheet sets them', () => {
+  it('takes transforms and gradient stop colors from the style reader, as a stylesheet sets them', () => {
     /* a reader standing in for the browser's computed styles: `.part` moves
        and `.warm` stops are red, as a <style> block would say */
     const styled: StyleReader = (el, property) => {

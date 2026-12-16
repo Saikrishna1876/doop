@@ -19,7 +19,7 @@ vi.mock('../src/lib/claudeConnection', async (importOriginal) => ({
   canAddToClaudeDesktop: () => mocks.native,
   addToClaudeDesktop: mocks.addToDesktop,
 }))
-vi.mock('../src/App', () => ({ navigate: mocks.navigate }))
+vi.mock('../src/lib/navigate', () => ({ navigate: mocks.navigate }))
 vi.mock('../src/lib/posthog', () => ({ posthog: { capture: mocks.capture } }))
 vi.mock('../src/lib/store', () => ({
   useStore: (select: (s: { presences: Record<string, never> }) => unknown) => select({ presences: {} }),

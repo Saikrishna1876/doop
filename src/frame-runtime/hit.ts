@@ -1,8 +1,9 @@
+import { candidate } from './textCandidate'
 import type { ElementMeasure } from '../lib/frameBridge'
-import { viewX } from './bleed'
+import { designRect, viewX } from './bleed'
 import { isLocked, styleTarget } from './dom'
-import { editing } from './edit'
-import { cssPath, designRect, elementGeometry, ownRotation, parentBounds, renderedBox, sizable } from './geometry'
+import { editing } from './textSelection'
+import { cssPath, elementGeometry, ownRotation, parentBounds, renderedBox, sizable } from './geometry'
 import type { Rect, Size } from './types'
 import { DOOP_ATTR } from '../../shared/doopAttrs'
 
@@ -312,6 +313,14 @@ export function hoverProbe(x: number, y: number, selected: Selected): HoverHit |
     href: link ? link.getAttribute('href') : null,
     linkRect: link ? designRect(link) : null,
   }
+}
+
+/* the Text tool's hover: the text layer under the point (the one a text
+   edit there would open), or null where a press would draw a new text */
+export function textHoverProbe(x: number, y: number): HoverHit | null {
+  const el = candidate(document.elementFromPoint(viewX(x), viewX(y)))
+  if (!el || el === document.body || el === document.documentElement) return null
+  return { tag: el.tagName.toLowerCase(), selector: cssPath(el), rect: designRect(el), href: null, linkRect: null }
 }
 
 /* ⌥ measuring: where the picked elements are, the box around the primary

@@ -5,7 +5,7 @@ import { XIcon } from './ui/icons'
 import { Pressable } from './ui/pressable'
 import { useT } from '../lib/i18n'
 
-/** Figma-style "you are following X": a border in the leader's colour around
+/** Figma-style "you are following X": a border in the leader's color around
  *  the stage and a pill naming them (a followed agent while it is idle too). Any pan or zoom of our own lets go, so
  *  the pill's × is for people who want to stop without moving. The pill hangs
  *  below the top bar (--chrome-top, set by the page), where the presence

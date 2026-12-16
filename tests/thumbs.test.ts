@@ -124,7 +124,7 @@ describe('thumbs', () => {
   })
 
   it('getStored serves stored bytes and refreshes stale ones in the background, deduped', async () => {
-    deferredRenders()
+    const resolvers = deferredRenders()
     mocks.getObject.mockResolvedValue(Buffer.from('stale'))
     const f = frame('stale-frame')
     const [a, b] = await Promise.all([thumbs.getStored(f), thumbs.getStored(f)])
@@ -133,5 +133,10 @@ describe('thumbs', () => {
     await tick()
     /* one background refresh, not one per request (dedupe + throttle) */
     expect(mocks.renderFrame).toHaveBeenCalledTimes(1)
+    const fresh = Buffer.from('fresh')
+    resolvers[0]!(fresh)
+    await tick()
+    expect(mocks.getObject).toHaveBeenCalledWith('thumb/stale-frame.jpg')
+    expect(mocks.putObject).toHaveBeenCalledWith('thumb/stale-frame.jpg', fresh, 'image/jpeg')
   })
 })

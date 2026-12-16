@@ -7,7 +7,7 @@ import type {
   WorkspaceSummary,
 } from '../../shared/types'
 import { billedSeats, formatUsd, TEAM_SEAT_PRICE, type WorkspaceStatus } from '../../shared/billing'
-import { navigate } from '../App'
+import { navigate } from '../lib/navigate'
 import { api, errorMessage, paywalledWorkspace } from '../lib/api'
 import { authClient } from '../lib/auth'
 import { cancelLibraryResume, confirmLibraryResume } from '../lib/libraryResume'
@@ -34,13 +34,24 @@ import { FontLibrary } from '../components/FontLibrary'
 import { CustomAgents } from '../components/CustomAgents'
 import { Skills } from '../components/Skills'
 import { WorkspaceLibraries } from '../components/WorkspaceLibraries'
+import { FrameStatusesCard } from '../components/FrameStatusesCard'
+import { WorkspaceGroups } from '../components/WorkspaceGroups'
+import type { ApprovalPolicy, PersonalCanvasPolicy } from '../../shared/folders'
 import { DashContent, DashHeader, DashLayout, DashMain, DashSubtitle, DashTitle } from '../components/ui/dash'
 import { timeAgo } from '../lib/time'
 import { getLocale, t as translate, useT, type PlainMessageKey } from '../lib/i18n'
 
 type Pane = WorkspacePane
 
-const PANES: readonly string[] = ['members', 'fonts', 'agents', 'libraries', 'billing', 'general'] satisfies Pane[]
+const PANES: readonly string[] = [
+  'members',
+  'groups',
+  'fonts',
+  'agents',
+  'libraries',
+  'billing',
+  'general',
+] satisfies Pane[]
 
 function isPane(value: string | null): value is Pane {
   return value !== null && PANES.includes(value)
@@ -64,6 +75,7 @@ const ROLE_LABEL = {
 /* the phone's pane switcher, where billing has room for one word */
 const TAB_LABEL = {
   members: 'workspace.people',
+  groups: 'folders.groupsTitle',
   fonts: 'workspace.fonts',
   agents: 'workspace.agents',
   libraries: 'workspace.libraries',
@@ -270,6 +282,8 @@ export function Workspace({ workspaceId }: { workspaceId: string }) {
             <Skeleton shape="card" className="mt-5 max-w-[1000px]" />
           ) : pane === 'members' ? (
             <MembersPane ws={ws} meId={meId} admin={admin} onChange={reload} onError={handle} onToast={showToast} />
+          ) : pane === 'groups' ? (
+            <WorkspaceGroups ws={ws} onToast={showToast} />
           ) : pane === 'fonts' ? (
             <FontLibrary workspaceId={ws.id} />
           ) : pane === 'agents' ? (
@@ -752,6 +766,28 @@ function GeneralPane({
     }
   }
 
+  async function setPolicy(change: () => Promise<unknown>, event: string, value: string) {
+    if (busy) return
+    setBusy(true)
+    try {
+      await change()
+      posthog.capture(event, { policy: value })
+      onChange()
+      onToast(t('folders.settingSaved'))
+    } catch (caught) {
+      onToast(errorMessage(caught, t('folders.settingFailed')))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const setApprovals = (policy: ApprovalPolicy) =>
+    policy !== ws.approvals &&
+    void setPolicy(() => api.setApprovals(ws.id, policy), 'workspace_approvals_changed', policy)
+  const setPersonalCanvases = (policy: PersonalCanvasPolicy) =>
+    policy !== ws.personalCanvases &&
+    void setPolicy(() => api.setPersonalCanvases(ws.id, policy), 'workspace_personal_canvases_changed', policy)
+
   async function remove() {
     setBusy(true)
     try {
@@ -841,7 +877,56 @@ function GeneralPane({
             </span>
           </CardRow>
         )}
+        {admin && (
+          <CardRow
+            label={t('folders.approvals')}
+            control={
+              <Select
+                value={ws.approvals}
+                disabled={busy}
+                onValueChange={(value) => setApprovals(value as ApprovalPolicy)}
+              >
+                <SelectTrigger className="w-full" aria-label={t('folders.approvalsAria')}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="editors">{t('folders.approvalsEditors')}</SelectItem>
+                  <SelectItem value="approvers">{t('folders.approvalsApprovers')}</SelectItem>
+                </SelectContent>
+              </Select>
+            }
+          >
+            <span className="text-label text-ink-faint">
+              {ws.approvals === 'approvers' ? t('folders.approvalsApproversHint') : t('folders.approvalsEditorsHint')}
+            </span>
+          </CardRow>
+        )}
+        {admin && (
+          <CardRow
+            label={t('folders.personalCanvases')}
+            control={
+              <Select
+                value={ws.personalCanvases}
+                disabled={busy}
+                onValueChange={(value) => setPersonalCanvases(value as PersonalCanvasPolicy)}
+              >
+                <SelectTrigger className="w-full" aria-label={t('folders.personalCanvasesAria')}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="allowed">{t('folders.personalAllowed')}</SelectItem>
+                  <SelectItem value="off">{t('folders.personalOff')}</SelectItem>
+                </SelectContent>
+              </Select>
+            }
+          >
+            <span className="text-label text-ink-faint">
+              {ws.personalCanvases === 'off' ? t('folders.personalOffHint') : t('folders.personalAllowedHint')}
+            </span>
+          </CardRow>
+        )}
       </SettingsCard>
+      <FrameStatusesCard ws={ws} admin={admin} onChange={onChange} onToast={onToast} />
       {isOwner && (
         <SettingsCard tone="flat" className="border-accent-ink/30">
           <CardHeader>

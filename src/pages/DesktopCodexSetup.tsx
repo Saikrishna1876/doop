@@ -1,4 +1,4 @@
-import { navigate } from '../App'
+import { navigate } from '../lib/navigate'
 import { ConnectModal } from '../components/ConnectModal'
 import { Button } from '../components/ui/button'
 import { AuthCard, AuthCardText, AuthScreen } from '../components/ui/screen'

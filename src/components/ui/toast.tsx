@@ -36,7 +36,7 @@ function ToastAction({ className, ...props }: React.ComponentProps<'button'>) {
   )
 }
 
-/** A ring turning while something runs, in the colour of the text around
+/** A ring turning while something runs, in the color of the text around
  *  it (a busy button). */
 function Spinner({ className, ...props }: React.ComponentProps<'span'>) {
   return (

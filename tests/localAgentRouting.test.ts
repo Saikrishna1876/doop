@@ -1,9 +1,19 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { stubEnv, unstubAllEnvs } from './envStub.ts'
-const mocks = vi.hoisted(() => ({ preference: vi.fn(), account: vi.fn(), online: vi.fn(), start: vi.fn() }))
+const mocks = vi.hoisted(() => ({
+  preference: vi.fn(),
+  account: vi.fn(),
+  online: vi.fn(),
+  start: vi.fn(),
+  cli: vi.fn(),
+}))
 /* no default marked: the fallback order decides */
 vi.mock('../server/db/index.ts', () => ({ db: { select: () => ({ from: () => ({ where: async () => [] }) }) } }))
 vi.mock('../server/localAgentPreferences.ts', () => ({ getLocalAgentPreference: mocks.preference }))
+vi.mock('../server/cliAgentPreferences.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../server/cliAgentPreferences.ts')>()),
+  getCliAgentPreferences: mocks.cli,
+}))
 vi.mock('../server/modelAccounts.ts', () => ({
   getAccount: mocks.account,
   /* the routing reads every account; a test connects one (or none) */
@@ -21,8 +31,12 @@ vi.mock('../server/modelAccounts.ts', () => ({
 vi.mock('../server/localAgentRuns.ts', () => ({ localAgentRuns: { online: mocks.online, start: mocks.start } }))
 import { pickModel } from '../server/agentModel.ts'
 
+const cliOff = { opencode: { enabled: false, model: 'default', models: [] } }
+mocks.cli.mockResolvedValue(cliOff)
+
 afterEach(() => {
   vi.clearAllMocks()
+  mocks.cli.mockResolvedValue(cliOff)
   unstubAllEnvs()
 })
 describe('local provider routing', () => {
@@ -101,5 +115,62 @@ describe('a card with a runner pick', () => {
     const model = await pickModel('alice', { provider: 'claude-local', model: 'opus' })
     expect(model?.provider).toBe('chatgpt')
     expect(mocks.online).not.toHaveBeenCalled()
+  })
+})
+
+describe('a CLI agent on the desktop', () => {
+  const harness = { canvasId: 'c', prompt: '', system: '', tools: [], maxTurns: 1, execute: vi.fn() }
+  const openCodeOn = { opencode: { enabled: true, model: 'default', models: ['anthropic/claude-sonnet-5'] } }
+  const planOff = { enabled: false, model: 'default' }
+
+  it('runs a picked task on the agent with a model its CLI listed', async () => {
+    mocks.preference.mockResolvedValue(planOff)
+    mocks.account.mockResolvedValue({ kind: 'chatgpt', userId: 'alice' })
+    mocks.cli.mockResolvedValue(openCodeOn)
+    mocks.online.mockReturnValue(true)
+    const model = await pickModel('alice', { provider: 'opencode-local', model: 'anthropic/claude-sonnet-5' })
+    expect(model).toMatchObject({ provider: 'opencode-local', label: 'OpenCode (anthropic/claude-sonnet-5)' })
+    expect(mocks.online).toHaveBeenCalledWith('alice', 'opencode')
+    void model?.runHarness?.(harness)
+    expect(mocks.start).toHaveBeenCalledWith(
+      'alice',
+      { agent: 'opencode', model: 'anthropic/claude-sonnet-5' },
+      harness,
+    )
+  })
+
+  it('keeps the model it is set to when the pick names one its CLI never listed', async () => {
+    mocks.preference.mockResolvedValue(planOff)
+    mocks.account.mockResolvedValue(null)
+    mocks.cli.mockResolvedValue(openCodeOn)
+    mocks.online.mockReturnValue(true)
+    const model = await pickModel('alice', { provider: 'opencode-local', model: 'made/up' })
+    expect(model?.label).toBe('OpenCode')
+    void model?.runHarness?.(harness)
+    expect(mocks.start).toHaveBeenCalledWith('alice', { agent: 'opencode', model: 'default' }, harness)
+  })
+
+  it('waits for the desktop instead of handing its work to an account', async () => {
+    mocks.preference.mockResolvedValue(planOff)
+    mocks.account.mockResolvedValue({ kind: 'chatgpt', userId: 'alice' })
+    mocks.cli.mockResolvedValue(openCodeOn)
+    mocks.online.mockReturnValue(false)
+    expect(await pickModel('alice', { provider: 'opencode-local' })).toBeNull()
+  })
+
+  it('is not the default while an account is on, and is when nothing else is', async () => {
+    mocks.preference.mockResolvedValue(planOff)
+    mocks.cli.mockResolvedValue(openCodeOn)
+    mocks.online.mockReturnValue(true)
+    mocks.account.mockResolvedValue({ kind: 'chatgpt', userId: 'alice' })
+    expect((await pickModel('alice'))?.provider).toBe('chatgpt')
+    mocks.account.mockResolvedValue(null)
+    expect((await pickModel('alice'))?.provider).toBe('opencode-local')
+  })
+
+  it('runs a pick for an agent that was switched off on the default instead', async () => {
+    mocks.preference.mockResolvedValue(planOff)
+    mocks.account.mockResolvedValue({ kind: 'chatgpt', userId: 'alice' })
+    expect((await pickModel('alice', { provider: 'opencode-local' }))?.provider).toBe('chatgpt')
   })
 })

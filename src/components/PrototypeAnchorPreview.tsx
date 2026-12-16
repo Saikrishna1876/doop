@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type PointerEvent as ReactPointerEvent } 
 import type { Frame } from '../../shared/types'
 import { overlaySettings, type Interaction } from '../../shared/prototype'
 import { useStore } from '../lib/store'
+import { useCamera } from '../lib/camera'
 import { inspectElement, onFrameChange } from '../lib/frameBridge'
 import { elementInteractions, saveInteractions } from '../lib/prototype'
 import { isLayerLocked } from '../lib/layerEdits'
@@ -82,7 +83,7 @@ function AnchorBox({
   target: Frame
   trigger: Rect
 }) {
-  const zoom = useStore((s) => s.viewport.zoom)
+  const zoom = useCamera((s) => s.viewport.zoom)
   const t = useT()
   const { offset } = overlaySettings(interaction)
   /* the offset while a drag is under way, and where it started */
@@ -101,7 +102,7 @@ function AnchorBox({
   }
   /** The offset a drag has reached at this pointer position. */
   function draggedTo(e: ReactPointerEvent<HTMLDivElement>, start: { startX: number; startY: number }) {
-    const z = useStore.getState().viewport.zoom
+    const z = useCamera.getState().viewport.zoom
     return {
       x: Math.round(offset.x + (e.clientX - start.startX) / z),
       y: Math.round(offset.y + (e.clientY - start.startY) / z),

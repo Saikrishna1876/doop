@@ -148,7 +148,8 @@ it('refreshes a mistral-sub account by its refresh token and stores the new id t
   expect(live.accessToken).toBe(fresh)
   expect(live.refreshToken).toBe('rt-2')
   const tokenCall = fetch.mock.calls.find(([url]) => String(url).includes('oauth2/token')) as
-    [string, RequestInit] | undefined
+    | [string, RequestInit]
+    | undefined
   expect(String(tokenCall?.[1].body)).toContain('grant_type=refresh_token')
   expect(writes[0]).toMatchObject({ accessToken: fresh, refreshToken: 'rt-2' })
 })

@@ -5,9 +5,12 @@ import { chatTurns } from '../src/lib/agentChat'
 /* Tasks mirror into Postgres and broadcast; these tests read what is written. */
 const saved = vi.hoisted(() => ({ tasks: [] as AgentTask[], feedback: [] as TaskFeedback[] }))
 vi.mock('../server/db/persist.ts', () => ({
+  readTasks: async () => ({ tasks: [], feedback: [] }),
   saveTask: (_canvasId: string, task: AgentTask) => saved.tasks.push({ ...task }),
   saveFeedback: (fb: TaskFeedback) => saved.feedback.push({ ...fb }),
   saveComment: () => {},
+  readComments: async () => [],
+  hasOpenAgentComments: async () => false,
   saveActivity: () => {},
   saveDecision: () => {},
   saveProposal: () => {},
@@ -39,8 +42,6 @@ beforeEach(() => {
   actions.hydrateLogs({
     tasks: new Map(),
     feedback: new Map(),
-    comments: new Map(),
-    activity: new Map(),
     decisions: new Map(),
     proposals: new Map(),
   })
@@ -48,10 +49,14 @@ beforeEach(() => {
 })
 
 describe('recordWorkReply', () => {
-  it('keeps the closing words on the card, saves and broadcasts it', () => {
-    const card = actions.addQueuedCard(canvasId, 'Make the hero bolder', 'Kevin', ['doop'], [], 'u1')!
-    actions.recordWorkReply(canvasId, { cardIds: [card.id], feedbackIds: [] }, '  Bolder headline, tighter hero.  ')
-    expect(actions.getTasks(canvasId).find((t) => t.id === card.id)?.reply).toBe('Bolder headline, tighter hero.')
+  it('keeps the closing words on the card, saves and broadcasts it', async () => {
+    const card = (await actions.addQueuedCard(canvasId, 'Make the hero bolder', 'Kevin', ['doop'], [], 'u1'))!
+    await actions.recordWorkReply(
+      canvasId,
+      { cardIds: [card.id], feedbackIds: [] },
+      '  Bolder headline, tighter hero.  ',
+    )
+    expect((await actions.tasks(canvasId)).find((t) => t.id === card.id)?.reply).toBe('Bolder headline, tighter hero.')
     expect(saved.tasks.at(-1)?.reply).toBe('Bolder headline, tighter hero.')
     expect(sent).toContainEqual({
       type: 'task',
@@ -59,21 +64,21 @@ describe('recordWorkReply', () => {
     })
   })
 
-  it('answers feedback on a card too', () => {
-    const card = actions.addQueuedCard(canvasId, 'Make the hero bolder', 'Kevin', ['doop'], [], 'u1')!
-    const fb = actions.addTaskFeedback(card.id, 'Kevin', 'Now try it in blue', 'u1')!
-    actions.recordWorkReply(canvasId, { cardIds: [], feedbackIds: [fb.id] }, 'Switched the accent to blue.')
-    expect(actions.findFeedback(fb.id)?.reply).toBe('Switched the accent to blue.')
+  it('answers feedback on a card too', async () => {
+    const card = (await actions.addQueuedCard(canvasId, 'Make the hero bolder', 'Kevin', ['doop'], [], 'u1'))!
+    const fb = (await actions.addTaskFeedback(canvasId, card.id, 'Kevin', 'Now try it in blue', 'u1'))!
+    await actions.recordWorkReply(canvasId, { cardIds: [], feedbackIds: [fb.id] }, 'Switched the accent to blue.')
+    expect((await actions.feedback(canvasId)).find((f) => f.id === fb.id)?.reply).toBe('Switched the accent to blue.')
     expect(saved.feedback.at(-1)?.reply).toBe('Switched the accent to blue.')
-    expect(actions.getTasks(canvasId).find((t) => t.id === card.id)?.reply).toBeUndefined()
+    expect((await actions.tasks(canvasId)).find((t) => t.id === card.id)?.reply).toBeUndefined()
   })
 
-  it('ignores empty words and bounds a runaway answer', () => {
-    const card = actions.addQueuedCard(canvasId, 'Hero', 'Kevin', ['doop'], [], 'u1')!
-    actions.recordWorkReply(canvasId, { cardIds: [card.id], feedbackIds: [] }, '   ')
-    expect(actions.getTasks(canvasId)[0]?.reply).toBeUndefined()
-    actions.recordWorkReply(canvasId, { cardIds: [card.id], feedbackIds: [] }, 'x'.repeat(5000))
-    expect(actions.getTasks(canvasId)[0]?.reply).toHaveLength(4000)
+  it('ignores empty words and bounds a runaway answer', async () => {
+    const card = (await actions.addQueuedCard(canvasId, 'Hero', 'Kevin', ['doop'], [], 'u1'))!
+    await actions.recordWorkReply(canvasId, { cardIds: [card.id], feedbackIds: [] }, '   ')
+    expect((await actions.tasks(canvasId))[0]?.reply).toBeUndefined()
+    await actions.recordWorkReply(canvasId, { cardIds: [card.id], feedbackIds: [] }, 'x'.repeat(5000))
+    expect((await actions.tasks(canvasId))[0]?.reply).toHaveLength(4000)
   })
 })
 

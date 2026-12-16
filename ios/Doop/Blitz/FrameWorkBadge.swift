@@ -2,7 +2,7 @@ import UIKit
 
 /// Shows agents at work on a frame, as the web's frame does: a chip per agent in
 /// the title row ("Claude is designing…" while it streams, its name while it has
-/// the frame open) and a ring around the frame in the agent's colour, dashed and
+/// the frame open) and a ring around the frame in the agent's color, dashed and
 /// pulsing during a stream, solid otherwise. Lives in the screen-space chrome
 /// layer, so its sizes stay the same at every zoom.
 @MainActor

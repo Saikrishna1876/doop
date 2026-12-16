@@ -13,7 +13,7 @@ import {
   findDeletedComponent,
   importableEntry,
   libraryCatalog,
-  libraryConsumers,
+  consumersAmong,
   publishToLibrary,
   unpublishFromLibrary,
   usageExample,
@@ -21,7 +21,7 @@ import {
   insertInstance,
   instancesIn,
 } from './componentActions.ts'
-import { isLibrary, librariesForCanvas } from './componentLibrary.ts'
+import { isLibrary, librariesForCanvas, workspaceCanvases } from './componentLibrary.ts'
 import * as actions from './actions.ts'
 import { componentReuseNotes, componentSystemNotes, frameReuseNotes } from './reuseNotes.ts'
 import { store } from './store.ts'
@@ -61,12 +61,13 @@ export const codeSchema = z
 export interface ToolContext {
   canvas: Canvas
   actor: Actor
-  /** may this account read that other canvas? a library is only imported from one it can */
-  canRead: (canvasId: string) => boolean
+  /** may this account read that other canvas? a library is only imported from one it can. Asked
+   *  as the tool reaches each canvas */
+  canRead: (canvasId: string) => boolean | Promise<boolean>
   /** may this account change that other canvas? update_library_everywhere writes only where it can */
-  canEdit: (canvasId: string) => boolean
-  /** canvases this account can read, for the library listing */
-  readableCanvases: () => Canvas[]
+  canEdit: (canvasId: string) => boolean | Promise<boolean>
+  /** the canvases this account has, newest first, for the library listing */
+  readableCanvases: () => Promise<Pick<Canvas, 'id' | 'name'>[]>
   /** the account acting: the person an agent works for. Publishing is checked against it */
   userId: string | undefined
   /** which agent is calling, for the tools a refusal may point it at */
@@ -165,7 +166,8 @@ export const COMPONENT_TOOLS: ComponentTool[] = [
       query: z.string().optional().describe('Only components whose name or description contains this'),
       libraries: z.boolean().optional().describe('Also list importable components from other canvases'),
     },
-    run({ query, libraries }, { canvas, readableCanvases }) {
+    async run({ query, libraries }, { canvas, readableCanvases }) {
+      const others = libraries ? await readableCanvases() : []
       const wanted = typeof query === 'string' ? query.toLowerCase() : ''
       const matches = (def: ComponentDef) =>
         !wanted || def.name.toLowerCase().includes(wanted) || def.description.toLowerCase().includes(wanted)
@@ -187,13 +189,17 @@ export const COMPONENT_TOOLS: ComponentTool[] = [
           ...(shared.length ? { workspace_libraries: shared } : {}),
           ...(libraries
             ? {
-                libraries: readableCanvases()
-                  .filter((other) => other.id !== canvas.id && activeComponents(other.components).length)
-                  .map((other) => ({
-                    canvas_id: other.id,
-                    canvas_name: other.name,
-                    components: activeComponents(other.components).filter(matches).map(importableEntry),
-                  })),
+                libraries: others.flatMap((other) => {
+                  const defs = activeComponents(store.getCanvas(other.id)?.components)
+                  if (other.id === canvas.id || !defs.length) return []
+                  return [
+                    {
+                      canvas_id: other.id,
+                      canvas_name: other.name,
+                      components: defs.filter(matches).map(importableEntry),
+                    },
+                  ]
+                }),
               }
             : {}),
           ...(components.length || shared.length
@@ -212,7 +218,9 @@ export const COMPONENT_TOOLS: ComponentTool[] = [
       'Read one component in full: its template (each element keyed with data-doop-part, the keys overrides use), its CSS, props, slots, where it is used, earlier revisions and where it lives in code. Read this before update_component.',
     readOnly: true,
     shape: { component: COMPONENT_REF },
-    run({ component }, { canvas }) {
+    async run({ component }, { canvas }) {
+      /* its earlier revisions are listed with it */
+      await store.loadRevisions(canvas.id)
       const def = findComponent(canvas.id, String(component))
       if (!def) throw new ComponentError(`no component “${String(component)}” on this canvas`)
       return { data: componentDetail(canvas, def) }
@@ -421,6 +429,8 @@ export const COMPONENT_TOOLS: ComponentTool[] = [
       if (input.html !== undefined && input.template !== undefined)
         throw new ComponentError('pass the new markup once, as html or as template, not both')
       const html = input.html ?? input.template
+      /* on a library canvas, who follows it and what this account may open: read before the write */
+      const followers = isLibrary(canvas.id) ? await readableConsumers(canvas, canRead) : undefined
       const result = await runCanvasWrite(canvas.id, {
         type: 'update-component',
         component: String(input.component),
@@ -444,9 +454,7 @@ export const COMPONENT_TOOLS: ComponentTool[] = [
       const { view: written, ...updated } = result
       const view = viewOr(canvas, result.component, written)
       /* on a library canvas the impact above counts this canvas alone: say who else follows it */
-      const shared = isLibrary(canvas.id)
-        ? libraryConsumers(canvas).filter((consumer) => canRead(consumer.canvas_id))
-        : []
+      const shared = followers?.() ?? []
       return {
         data: {
           ok: true,
@@ -661,7 +669,7 @@ export const COMPONENT_TOOLS: ComponentTool[] = [
       const source = String(source_canvas_id)
       /* a workspace library goes by the canvas, like its fonts: whoever may edit here may use it */
       const shared = librariesForCanvas(canvas).some((library) => library.canvasId === source)
-      if (!shared && !canRead(source)) throw new ComponentError('this account cannot read that canvas')
+      if (!shared && !(await canRead(source))) throw new ComponentError('this account cannot read that canvas')
       const before = componentsStamp(canvas.id)
       const { component: def, view } = await runCanvasWrite(canvas.id, {
         type: 'import-component',
@@ -694,7 +702,7 @@ export const COMPONENT_TOOLS: ComponentTool[] = [
       if (component === undefined || component === '') {
         const result = await runCanvasWrite(canvas.id, {
           type: 'sync-library-updates',
-          readable: readableSources(canvas.id, canRead),
+          readable: await readableSources(canvas.id, canRead),
           actor,
           view: true,
         })
@@ -709,7 +717,7 @@ export const COMPONENT_TOOLS: ComponentTool[] = [
       const { view, ...result } = await runCanvasWrite(canvas.id, {
         type: 'sync-component',
         component: ref,
-        readable: readableSources(canvas.id, canRead),
+        readable: await readableSources(canvas.id, canRead),
         actor,
         view: true,
       })
@@ -731,14 +739,14 @@ export const COMPONENT_TOOLS: ComponentTool[] = [
       components: z.array(z.string()).optional().describe('Component names or ids; omit for all'),
       unpublish: z.boolean().optional().describe('Stop sharing instead of publishing'),
     },
-    run({ components, unpublish }, { canvas, actor, canRead, userId }) {
+    async run({ components, unpublish }, { canvas, actor, canRead, userId }) {
       const refs = Array.isArray(components) && components.length ? components.map(String) : undefined
-      /* other canvases by name: only the ones this account can open */
-      const usedBy = () => libraryConsumers(canvas).filter((consumer) => canRead(consumer.canvas_id))
       if (unpublish === true) {
         const result = unpublishFromLibrary(canvas.id, refs, actor, userId)
         return { data: { ok: true, unpublished: result.unpublished, is_library: result.library.library } }
       }
+      /* who uses it and what this account may open, read before the publish */
+      const usedBy = await readableConsumers(canvas, canRead)
       const result = publishToLibrary(canvas.id, refs, actor, userId)
       const unpublished = result.library.changes.filter((entry) => entry.change !== 'unchanged')
       return {
@@ -782,6 +790,18 @@ export const COMPONENT_TOOLS: ComponentTool[] = [
 ]
 
 export const COMPONENT_TOOL_NAMES = COMPONENT_TOOLS.map((tool) => tool.name)
+
+/** The canvases using this library (`consumersAmong`), named only where this account may open
+ *  them. Everything is read here, before a write to the library: the answer, asked after it, waits
+ *  on nothing, so no read happens while the write is open. A write to the library changes what is
+ *  behind, never which canvases link to it. */
+async function readableConsumers(canvas: Canvas, canRead: ToolContext['canRead']) {
+  const inWorkspace = canvas.workspaceId ? await workspaceCanvases(canvas.workspaceId) : []
+  const linked = consumersAmong(canvas, inWorkspace)
+  const opened = await Promise.all(linked.map(async (consumer) => canRead(consumer.canvas_id)))
+  const readable = new Set(linked.filter((_, index) => opened[index]).map((consumer) => consumer.canvas_id))
+  return () => consumersAmong(canvas, inWorkspace).filter((consumer) => readable.has(consumer.canvas_id))
+}
 
 /** Every string a call submits (markup, css, find/replace, prop values), for the base64 check. */
 function submittedText(value: unknown): string {
@@ -851,7 +871,7 @@ export function libraryFeatureEvent(name: string, input: Record<string, unknown>
 
 /** What an agent should hear after writing a frame: what could not be done with its components and,
  *  for a whole-frame write (`review`: create, replace, a finished stream), what it should have reused:
- *  a screen using none of the canvas's components, blocks repeated by hand, colours the canvas has as tokens. */
+ *  a screen using none of the canvas's components, blocks repeated by hand, colors the canvas has as tokens. */
 export function componentWriteNotes(frame: Frame, { review = false }: { review?: boolean } = {}): string[] {
   const notes = actions.takeComponentIssues(frame.id).map((issue) => `COMPONENT: ${issue.message}`)
   const canvas = review ? store.getCanvas(frame.canvasId) : undefined

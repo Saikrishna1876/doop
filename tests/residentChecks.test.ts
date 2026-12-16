@@ -9,7 +9,10 @@ import type { AgentTurnRequest } from '../server/agentModel.ts'
    API path and on the Claude Plan's desktop harness, which learns it from tool results. */
 const mocks = vi.hoisted(() => ({ pickModel: vi.fn() }))
 
+/* access reads from the server's memory: there is no database here */
+vi.mock('../server/accessReads.ts', () => import('./memoryAccess.ts'))
 vi.mock('../server/db/persist.ts', () => ({
+  readTasks: async () => ({ tasks: [], feedback: [] }),
   refreshAssetRefs: () => {},
   saveCanvas: () => {},
   saveFrame: () => {},
@@ -21,6 +24,8 @@ vi.mock('../server/db/persist.ts', () => ({
   saveTask: () => {},
   saveFeedback: () => {},
   saveComment: () => {},
+  readComments: async () => [],
+  hasOpenAgentComments: async () => false,
   saveActivity: () => {},
   saveDecision: () => {},
   saveProposal: () => {},
@@ -113,6 +118,24 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.restoreAllMocks()
+})
+
+it('checks the capture delay before rendering a frame for the agent', async () => {
+  const state = runState()
+  const invalid = await resident.execTool(
+    call('screenshot_frame', { frame_id: notesId, delay_ms: -1 }),
+    canvasId,
+    actor(),
+    state,
+  )
+  expect(invalid.is_error).toBe(true)
+  expect(screenshot.renderFrame).not.toHaveBeenCalled()
+  await exec(state, 'screenshot_frame', { frame_id: notesId, delay_ms: 1500 })
+  expect(screenshot.renderFrame).toHaveBeenCalledWith(
+    expect.objectContaining({ id: notesId }),
+    1,
+    expect.objectContaining({ delayMs: 1500 }),
+  )
 })
 
 describe('what a run still has to check', () => {
@@ -232,16 +255,20 @@ async function runCard(model: unknown): Promise<AgentTask> {
   actions.hydrateLogs({
     tasks: new Map([[canvasId, [card]]]),
     feedback: new Map(),
-    comments: new Map(),
-    activity: new Map(),
     decisions: new Map(),
     proposals: new Map(),
   })
   mocks.pickModel.mockResolvedValue(model)
   resident.onFeedback(canvasId)
-  const settled = () => actions.getTasks(canvasId).find((t) => t.id === id)
-  await vi.waitFor(() => expect(settled()?.endedAt ?? settled()?.failedAt).toBeDefined(), { timeout: 5000 })
-  return settled()!
+  const settled = async () => (await actions.tasks(canvasId)).find((t) => t.id === id)
+  await vi.waitFor(
+    async () => {
+      const card = await settled()
+      expect(card?.endedAt ?? card?.failedAt).toBeDefined()
+    },
+    { timeout: 5000 },
+  )
+  return (await settled())!
 }
 
 const LIMIT: LocalAgentResult = { success: false, text: 'Reached maximum number of turns (200)', limitReached: true }

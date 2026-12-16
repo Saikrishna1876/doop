@@ -15,13 +15,20 @@ import type { Frame } from '../shared/types.ts'
  * frame list quotes the same text under the frame.
  */
 
+/* access reads from the server's memory: there is no database here */
+vi.mock('../server/accessReads.ts', () => import('./memoryAccess.ts'))
 vi.mock('../server/db/index.ts', async () => {
   const { PGlite } = await import('@electric-sql/pglite')
   const { drizzle } = await import('drizzle-orm/pglite')
   const schema = await import('../server/db/schema.ts')
   return { db: drizzle(new PGlite(), { schema }) }
 })
-vi.mock('../server/db/persist.ts', () => ({ saveCanvas: () => {}, saveFrame: () => {}, saveActivity: () => {} }))
+vi.mock('../server/db/persist.ts', () => ({
+  saveCanvas: () => {},
+  saveFrame: () => {},
+  saveActivity: () => {},
+  readTasks: async () => ({ tasks: [], feedback: [] }),
+}))
 
 const CANVAS = 'mcp-images'
 const frame = (id: string, name: string, html: string): Frame => ({

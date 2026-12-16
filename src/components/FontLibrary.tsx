@@ -337,7 +337,13 @@ export function FontLibrary({ workspaceId }: { workspaceId?: string }) {
       <ConfirmDialog
         open={localPick !== null}
         onOpenChange={(open) => !open && setLocalPick(null)}
-        title={localPick ? t('fonts.addLocalTitle', { count: localPick.length, name: localPick[0]?.name ?? '' }) : ''}
+        title={
+          !localPick
+            ? ''
+            : localPick.length === 1
+              ? t('fonts.addLocalFontTitle', { name: localPick[0]!.name })
+              : t('fonts.addLocalFontsTitle', { count: localPick.length })
+        }
         description={t('fonts.addLocalDescription')}
         confirmLabel={t('fonts.addLocalConfirm')}
         onConfirm={() => {

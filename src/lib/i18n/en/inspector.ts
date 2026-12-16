@@ -24,6 +24,7 @@ export const inspector = {
   code: 'Code',
   copyHtmlTitle: 'Copy the frame’s HTML',
   exportHtmlTitle: 'Save the frame’s HTML as a file',
+  saveHtml: 'Save HTML',
   export: 'Export',
   exporting: 'Exporting…',
   exportingTitle: 'This frame is still exporting',
@@ -292,8 +293,9 @@ export const inspector = {
   // property fields
   scrubHint: 'Drag to adjust · Shift: ×10 · Alt/Option: ×0.1 · Esc: cancel',
   pickLabel: 'Pick {label}',
-  pickColour: 'Pick colour',
+  pickColor: 'Pick color',
   colorNone: 'none',
   pageBackground: 'Background',
   pageBackgroundFailed: 'Could not save the page background',
+  deleteFailed: 'Couldn’t delete one or more frames. Please try again.',
 } as const

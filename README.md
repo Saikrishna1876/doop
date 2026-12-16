@@ -39,7 +39,7 @@ Doop Agent runs on **GPT, Claude, Gemini, DeepSeek, Kimi, Mistral or Qwen** mode
   Page edits support Undo/Redo; selected frames can move between pages. Agents can list pages
   with `get_canvas`, manage them with `set_canvas_pages` (passing the original list as
   `expectedPages` to protect collaborators), and target frames with `pageId`. Each page can wear
-  a canvas colour of its own, as in Figma: with nothing selected, the sliders icon on the right
+  a canvas color of its own, as in Figma: with nothing selected, the sliders icon on the right
   opens the Page panel with its Background swatch (agents: `set_page_background`); cleared, the
   page shows the theme paper again.
 - **Clickable prototypes** — wire elements to other frames (click, hover, press, key or delay;
@@ -166,7 +166,7 @@ layers of that frame, so agents read and edit them like any other markup.
   inline formatting; ⌘/Ctrl+⇧+7 or 8 toggles numbered or bulleted lists. Enter continues a list;
   Enter on an empty item leaves it. With a text layer selected on the canvas, ⌘/Ctrl+B, I, U and
   ⌘/Ctrl+⇧+X toggle the whole layer and ⌘/Ctrl+⇧+7 or 8 make it a list, as in Figma. Esc finishes editing; formatting saves with the frame and
-  supports undo/redo. With words selected, the Design panel's font, size, weight and colour edit
+  supports undo/redo. With words selected, the Design panel's font, size, weight and color edit
   that run alone; selecting the whole layer shows **Mixed** where its runs differ, and a value set
   there applies to all of them, as in Figma.
 - **Path editing** — double-click a path to drag its anchors and Bézier handles, switch points
@@ -976,7 +976,7 @@ read-only / destructive / idempotent annotations; the server registers no MCP pr
 | `get_canvas`             | Canvas layout: every frame's position/size/meta                                                                     |
 | `update_canvas`          | Rename a canvas                                                                                                     |
 | `set_canvas_pages`       | Create, rename, reorder or delete canvas pages                                                                      |
-| `set_page_background`    | Paint one page's canvas a colour of its own, or clear it back to the theme paper                                    |
+| `set_page_background`    | Paint one page's canvas a color of its own, or clear it back to the theme paper                                     |
 | **Frames**               |                                                                                                                     |
 | `create_frame`           | Add a frame with HTML (auto-placed if no x/y)                                                                       |
 | `get_frame`              | Read a frame including its HTML                                                                                     |
@@ -1010,7 +1010,7 @@ read-only / destructive / idempotent annotations; the server registers no MCP pr
 | `search_icons`           | 200,000+ open-source icons (Iconify) as hotlinkable SVGs                                                            |
 | `search_logos`           | Real company logos by brand name or domain (Brandfetch, vector marks)                                               |
 | `list_backgrounds`       | Curated hero/section/bento backgrounds (glows, grainy meshes, aurora, painterly) as thumbnails                      |
-| `search_inspiration`     | Curated live landing pages with style, colour, fonts and sections (One Page Love)                                   |
+| `search_inspiration`     | Curated live landing pages with style, color, fonts and sections (One Page Love)                                    |
 | `generate_image`         | Generate an image with the model the user picked in Settings (GPT Image, Nano Banana or Seedream) → asset URL       |
 | `upload_asset`           | Store your own file — from a URL, a one-time local-file upload URL, or inline base64                                |
 | **Web**                  |                                                                                                                     |

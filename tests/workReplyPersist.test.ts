@@ -40,8 +40,8 @@ it('keeps a card’s answer across a reload', async () => {
     const [row] = await db.select().from(t.tasks).where(eq(t.tasks.id, card.id))
     expect(row?.endedAt).toBe(3)
   })
-  const { tasks } = await persist.hydrate()
-  expect(tasks.get(CANVAS)?.find((x) => x.id === card.id)?.reply).toBe('Softened the hero.')
+  const { tasks } = await persist.readTasks(CANVAS)
+  expect(tasks.find((x) => x.id === card.id)?.reply).toBe('Softened the hero.')
 })
 
 it('a reply saved just before completion leaves the feedback completed', async () => {
@@ -64,7 +64,7 @@ it('a reply saved just before completion leaves the feedback completed', async (
     const [row] = await db.select().from(t.feedback).where(eq(t.feedback.id, feedback.id))
     expect(row).toMatchObject({ completedAt: 6, reply: 'Switched the accent to blue.' })
   })
-  const restored = (await persist.hydrate()).feedback.get(CANVAS)?.find((f) => f.id === feedback.id)
+  const restored = (await persist.readTasks(CANVAS)).feedback.find((f) => f.id === feedback.id)
   expect(restored).toMatchObject({ completedAt: 6, reply: 'Switched the accent to blue.' })
   expect(restored?.failedAt).toBeUndefined()
 })
@@ -102,4 +102,15 @@ it('deleting a canvas waits for its queued writes, so no row comes back', async 
   await persist.settleWrites(() => undefined)
   expect(await db.select().from(t.feedback).where(eq(t.feedback.canvasId, canvasId))).toEqual([])
   expect(await db.select().from(t.tasks).where(eq(t.tasks.canvasId, canvasId))).toEqual([])
+})
+
+it('finds the canvases whose agent comment waits for an agent, without opening them', async () => {
+  const row = { snippet: '', fromName: 'Kevin', text: '@Doop make it calmer', at: 1, forAgent: true }
+  await db.insert(t.comments).values([
+    { ...row, id: 'waiting', canvasId: 'canvas-waiting' },
+    { ...row, id: 'taken', canvasId: 'canvas-taken', claimedBy: 'Doop' },
+    { ...row, id: 'note', canvasId: 'canvas-note', forAgent: false },
+  ])
+  const ids = ['canvas-waiting', 'canvas-taken', 'canvas-note']
+  expect([...(await persist.canvasesWithWaitingComments(ids))]).toEqual(['canvas-waiting'])
 })

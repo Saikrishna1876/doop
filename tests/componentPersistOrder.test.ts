@@ -84,8 +84,8 @@ afterEach(() => {
 describe('writes to one component row', () => {
   it('land in the order they were made, even when the first is slow', async () => {
     pool.delays.push(30, 0)
-    persist.saveComponent('canvas-1', blank)
-    persist.saveComponent('canvas-1', filled)
+    persist.saveComponent('canvas-1', blank, true)
+    persist.saveComponent('canvas-1', filled, true)
     await persist.pendingComponentWrites()
     expect(stored()?.template).toBe('<button>Buy</button>')
     expect(stored()?.rev).toBe(1)
@@ -93,9 +93,9 @@ describe('writes to one component row', () => {
 
   it('send only the latest of the states that waited behind a write in flight', async () => {
     pool.delays.push(20)
-    persist.saveComponent('canvas-1', blank)
-    persist.saveComponent('canvas-1', def({ rev: 1, template: '<b>one</b>' }))
-    persist.saveComponent('canvas-1', filled)
+    persist.saveComponent('canvas-1', blank, true)
+    persist.saveComponent('canvas-1', def({ rev: 1, template: '<b>one</b>' }), true)
+    persist.saveComponent('canvas-1', filled, true)
     await persist.pendingComponentWrites()
     expect(pool.sent).toBe(2)
     expect(stored()?.template).toBe('<button>Buy</button>')
@@ -103,7 +103,7 @@ describe('writes to one component row', () => {
 
   it('keep a delete after the save it follows', async () => {
     pool.delays.push(20)
-    persist.saveComponent('canvas-1', filled)
+    persist.saveComponent('canvas-1', filled, true)
     persist.deleteComponent('canvas-1', 'cmp-1')
     await persist.pendingComponentWrites()
     expect(stored()).toBeUndefined()
@@ -113,19 +113,35 @@ describe('writes to one component row', () => {
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
     vi.useFakeTimers()
     pool.failures = 1
-    persist.saveComponent('canvas-1', filled)
+    persist.saveComponent('canvas-1', filled, true)
     await vi.runAllTimersAsync()
     await persist.pendingComponentWrites()
     expect(stored()?.rev).toBe(1)
     expect(logged).toHaveBeenCalledWith(expect.stringContaining('retrying'), expect.any(Error))
   })
 
+  it('count a write given up as unsaved until a later one lands', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.useFakeTimers()
+    pool.failures = 4
+    persist.saveComponent('canvas-1', filled, true)
+    /* the first try and its three retries (35.5 s of waits), each failed */
+    await vi.advanceTimersByTimeAsync(40_000)
+    vi.useRealTimers()
+    expect(stored()).toBeUndefined()
+    /* the store keeps that canvas's revisions in memory meanwhile (store.evictIdle) */
+    expect(persist.componentWritePending('canvas-1')).toBe(true)
+    persist.saveComponent('canvas-1', filled, true)
+    await persist.pendingComponentWrites()
+    expect(persist.componentWritePending('canvas-1')).toBe(false)
+  })
+
   it('give a failed write up for a newer state rather than retry it', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     pool.failures = 1
     pool.delays.push(20)
-    persist.saveComponent('canvas-1', blank)
-    persist.saveComponent('canvas-1', filled)
+    persist.saveComponent('canvas-1', blank, true)
+    persist.saveComponent('canvas-1', filled, true)
     await persist.pendingComponentWrites()
     expect(pool.sent).toBe(2)
     expect(stored()?.template).toBe('<button>Buy</button>')
@@ -135,7 +151,7 @@ describe('writes to one component row', () => {
   it('reach the database at shutdown, a retry waiting out its delay included', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     pool.failures = 1
-    persist.saveComponent('canvas-1', filled)
+    persist.saveComponent('canvas-1', filled, true)
     await vi.waitFor(() => expect(pool.sent).toBe(1))
     const started = Date.now()
     await persist.flush(() => undefined)

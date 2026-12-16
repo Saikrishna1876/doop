@@ -43,7 +43,7 @@
 // has no download bar of its own.
 //
 // The same sources also build the Chromium shell (../src-tauri-chromium, Tauri
-// 3's CEF runtime), which is the macOS app: WebKit runs every sandboxed frame
+// 3's CEF runtime), used on macOS and Linux: WebKit runs every sandboxed frame
 // iframe in the editor's own process, Chromium runs them out of process. Its
 // differences are the `cfg(chromium)` blocks, set by build.rs when the CEF
 // runtime is linked.
@@ -56,8 +56,10 @@ use tauri::Emitter;
 mod app_menu;
 #[cfg(target_os = "linux")]
 mod appimage;
+mod acp;
 mod claude;
 mod claude_extension;
+mod cli_agents;
 mod codex;
 mod external;
 mod fonts;
@@ -67,9 +69,9 @@ mod updates;
 mod view_menu;
 mod vibe;
 #[cfg(all(chromium, target_os = "macos"))]
-mod webview_visibility;
-#[cfg(all(chromium, target_os = "macos"))]
 mod webkit_migration;
+#[cfg(all(chromium, target_os = "macos"))]
+mod webview_visibility;
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -278,9 +280,21 @@ impl MenuEntries {
 /// debugging on the port named by DOOP_CEF_DEBUG_PORT (chrome://inspect, or a
 /// CDP client), which is how the frames' renderer processes are inspected;
 /// release builds never listen.
+///
+/// On macOS the cookie key lives in a keychain item of Doop's own. Chromium's
+/// default item, "Chromium Safe Storage", is shared by every unbranded
+/// Chromium build: reading it asks the user for access to other apps' key,
+/// and denying that leaves Doop without a key, signed out on every restart.
 #[cfg(chromium)]
 fn chromium_runtime() -> tauri_runtime_cef::Cef {
     let mut cef = tauri_runtime_cef::Cef::default().persist_session_cookies(true);
+    #[cfg(target_os = "macos")]
+    {
+        cef = cef.with_settings(|settings| {
+            settings.keychain_service_name = "doop Safe Storage".into();
+            settings.keychain_account_name = "doop".into();
+        });
+    }
     if let Some(profile) = chromium_profile_dir() {
         cef = cef.root_cache_path(profile);
     }
@@ -297,24 +311,18 @@ fn chromium_runtime() -> tauri_runtime_cef::Cef {
     }
 }
 
-/// Application Support/<identifier>/cef, worked out by hand: the runtime is
+/// Resolve the profile under the platform data directory. The runtime is
 /// configured before the app (and its path resolver) exists. Keep the
 /// identifier in step with both tauri.conf.json files.
 #[cfg(chromium)]
 fn chromium_profile_dir() -> Option<PathBuf> {
     const IDENTIFIER: &str = "design.doop.desktop";
-    let home = std::env::var_os("HOME")?;
     let profile = if cfg!(debug_assertions) {
         "cef-dev"
     } else {
         "cef"
     };
-    Some(
-        PathBuf::from(home)
-            .join("Library/Application Support")
-            .join(IDENTIFIER)
-            .join(profile),
-    )
+    Some(dirs::data_dir()?.join(IDENTIFIER).join(profile))
 }
 
 // CEF starts its renderer, GPU and utility processes from this same binary;
@@ -329,6 +337,7 @@ fn main() {
     // the deep-link plugin through the `deep-link` feature.
     let builder = builder
         .manage(claude::ClaudeState::default())
+        .manage(cli_agents::CliAgentState::default())
         .manage(fonts::LocalFonts::default())
         .manage(app_menu::AppMenu::default())
         .invoke_handler(tauri::generate_handler![
@@ -342,6 +351,10 @@ fn main() {
             claude::claude_run,
             claude::claude_stop,
             claude_extension::claude_add_extension,
+            cli_agents::cli_agent_status,
+            cli_agents::cli_agent_connect,
+            cli_agents::cli_agent_run,
+            cli_agents::cli_agent_stop,
             codex::codex_add_mcp,
             vibe::vibe_add_mcp,
             external::open_external,
@@ -410,6 +423,9 @@ fn main() {
             let focus_handle = app.handle().clone();
             app.deep_link().on_open_url(move |_event| focus_main_window(&focus_handle));
             updates::start(app.handle());
+            // before the page builds its menu bar: a pick says whether a key fired it
+            #[cfg(target_os = "macos")]
+            app_menu::hear_keys();
             server::grant(app.handle())?;
 
             let handle = app.handle().clone();
@@ -445,12 +461,16 @@ fn main() {
             // (traffic-light inset arrived with the overlay title bar, 0.1.2)
             // and the platform tells it which window framing it lives under.
             let desktop_marker = format!(
-                "window.__DOOP_DESKTOP__ = '{}'; window.__DOOP_DESKTOP_PLATFORM__ = '{}'; window.__DOOP_CLAUDE_CLI__ = true; window.__DOOP_CLAUDE_INSTALL__ = true; window.__DOOP_CLAUDE_CHOOSE__ = true; window.__DOOP_CLAUDE_LOGIN__ = true; window.__DOOP_CLAUDE_EXTENSION__ = {}; window.__DOOP_CODEX_SETUP__ = true; window.__DOOP_VIBE_SETUP__ = true; window.__DOOP_VIEW_MENU__ = true; window.__DOOP_APP_MENU__ = {}; window.__DOOP_LOCAL_FONTS__ = true; window.__DOOP_UPDATE_CARD__ = true; window.__DOOP_SERVER_CHOOSE__ = true; window.__DOOP_OPEN_EXTERNAL__ = true;",
+                "window.__DOOP_DESKTOP__ = '{}'; window.__DOOP_DESKTOP_PLATFORM__ = '{}'; window.__DOOP_CLAUDE_CLI__ = true; window.__DOOP_CLAUDE_INSTALL__ = true; window.__DOOP_CLAUDE_CHOOSE__ = true; window.__DOOP_CLAUDE_LOGIN__ = true; window.__DOOP_CLAUDE_EXTENSION__ = {}; window.__DOOP_CODEX_SETUP__ = true; window.__DOOP_VIBE_SETUP__ = true; window.__DOOP_VIEW_MENU__ = true; window.__DOOP_APP_MENU__ = {}; window.__DOOP_MENU_KEYS__ = {}; window.__DOOP_LOCAL_FONTS__ = true; window.__DOOP_UPDATE_CARD__ = true; window.__DOOP_SERVER_CHOOSE__ = true; window.__DOOP_OPEN_EXTERNAL__ = true; window.__DOOP_CLI_AGENTS__ = {};",
                 app.package_info().version,
                 std::env::consts::OS,
                 cfg!(any(target_os = "macos", target_os = "windows")),
                 // only macOS has a menu bar for the page to build (app_menu.rs)
-                cfg!(target_os = "macos")
+                cfg!(target_os = "macos"),
+                // a menu pick says reliably that a key fired it (app_menu::hear_keys)
+                cfg!(target_os = "macos"),
+                // the CLIs this shell can run tasks on over ACP (cli_agents.rs)
+                serde_json::json!(cli_agents::ids())
             );
             // macOS never reports the saved path on `Finished`, so remember
             // the destinations chosen on `Requested`, keyed by URL. The same
@@ -463,6 +483,12 @@ fn main() {
             let builder =
                 WebviewWindowBuilder::new(app, "main", WebviewUrl::External(first_url))
                     .initialization_script(&desktop_marker)
+                    // Files dropped from the desktop (an image onto the
+                    // canvas, a font, an import) are handled by the page's own
+                    // HTML5 drop listeners. Tauri's handler would swallow
+                    // them: on Windows WebView2 then never fires `drop`, and
+                    // nothing here listens to Tauri's drag-drop events.
+                    .disable_drag_drop_handler()
                     .on_download(move |_webview, event| {
                         match event {
                             DownloadEvent::Requested { url, destination } => {
@@ -541,6 +567,11 @@ fn main() {
                     .inner_size(1440.0, 900.0)
                     .min_inner_size(900.0, 600.0)
                     .on_navigation(move |url| {
+                        // A file dropped where no page listener takes it would
+                        // load in place of the app, which has no Back button.
+                        if url.scheme() == "file" {
+                            return false;
+                        }
                         let in_app = match (url.scheme(), url.host_str()) {
                             ("mailto" | "tel", _) => false,
                             (_, Some(host)) => app_hosts.iter().any(|h| h == host),
@@ -562,6 +593,11 @@ fn main() {
             let builder = builder
                 .title_bar_style(tauri::TitleBarStyle::Overlay)
                 .hidden_title(true);
+            // wry ties WebView2 pinch handling to its zoom hotkeys. Enable
+            // both so the canvas can handle Ctrl+wheel. Other pages retain
+            // WebView2's default zoom behavior.
+            #[cfg(windows)]
+            let builder = builder.zoom_hotkeys_enabled(true);
             let _webview_window = builder.build()?;
             server::check_on_launch(app.handle(), entry.parse()?);
             #[cfg(target_os = "macos")]
@@ -577,6 +613,7 @@ fn main() {
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::ExitRequested { .. }) {
                 claude::shutdown(&app.state::<claude::ClaudeState>());
+                cli_agents::shutdown(&app.state::<cli_agents::CliAgentState>());
                 updates::install_on_quit(app);
             }
         });

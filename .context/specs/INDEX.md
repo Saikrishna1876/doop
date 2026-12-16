@@ -52,3 +52,9 @@ lists every file in this folder.
 - [storybook-import.md](storybook-import.md) - Storybook import: a team's real components from its
   published Storybook (or, through the CLI, one on localhost) as Doop components with variants as
   CSS, tokens light and dark and fonts in the library; sync, fidelity check, REST, MCP and CLI.
+- [canvas-performance.md](canvas-performance.md) - Big canvases that follow the hand, in the browser: the problem
+  measured in November, Kevin's canvas as the reference, improvement without targets, one cause per change, Chromium
+  only, the product rules, and what "worse" means against the benchmark's noise.
+- [folders-and-groups.md](folders-and-groups.md) - Folders and user groups inside a workspace: who
+  sees, edits and approves which canvases, approvers-only sign-off, turning personal canvases off,
+  invite roles, and the offboarding rule.

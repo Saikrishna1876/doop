@@ -36,7 +36,8 @@ export const fonts: Catalog['fonts'] = {
   tooLarge: '{name} passa do limite de 10 MB',
   removeFailed: 'Não foi possível remover essa fonte',
   addLocal: 'Adicionar deste computador',
-  addLocalTitle: { one: 'Adicionar {name} a esta biblioteca?', other: 'Adicionar {count} fontes deste computador?' },
+  addLocalFontTitle: 'Adicionar {name} a esta biblioteca?',
+  addLocalFontsTitle: 'Adicionar {count} fontes deste computador?',
   addLocalDescription:
     'Todos que usam esta biblioteca recebem a fonte, e os frames que a usam a levam para capturas de tela e exportações. Fontes instaladas com o sistema operacional ou compradas para uma máquina costumam ser licenciadas só para o seu uso; verifique a licença da fonte antes de compartilhá-la aqui. O Doop não verifica licenças por você.',
   addLocalConfirm: 'Adicionar fontes',

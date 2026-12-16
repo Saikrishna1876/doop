@@ -34,7 +34,8 @@ const MIME_EXT = {
 type AssetMime = keyof typeof MIME_EXT
 
 /** Raster images a vision model can read; svg is markup, so it is not described. */
-const DESCRIBABLE_MIMES: ReadonlySet<string> = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+export const DESCRIBABLE_IMAGE_MIMES: readonly string[] = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
+const DESCRIBABLE_MIMES: ReadonlySet<string> = new Set(DESCRIBABLE_IMAGE_MIMES)
 
 export function isDescribableImage(mime: string): boolean {
   return DESCRIBABLE_MIMES.has(mime)

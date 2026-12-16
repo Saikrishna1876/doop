@@ -47,7 +47,7 @@ const frame = (id: string, pageId?: string): Frame => ({
 })
 
 beforeEach(() => {
-  for (const canvas of store.allCanvases()) store.deleteCanvas(canvas.id)
+  for (const canvas of [...store.canvases.values()]) store.deleteCanvas(canvas.id)
   rig.savedFrames = []
   rig.duringCopy = null
 })
@@ -162,7 +162,7 @@ it('keeps a page’s background across page-list saves and gives it to copies of
   const [page] = canvasPages(canvas)
   expect(store.setPageBackground(canvas.id, 'missing', '#1e1e1e')).toBeUndefined()
   expect(store.setPageBackground(canvas.id, page!.id, '#1e1e1e')).toEqual([{ ...page, background: '#1e1e1e' }])
-  /* a rename or reorder never touches the colour, whatever the client sends for it */
+  /* a rename or reorder never touches the color, whatever the client sends for it */
   const saved = store.setPages(canvas.id, [
     { id: page!.id, name: 'Renamed', background: '#ffffff' },
     { id: 'second', name: 'Second', background: '#ff0000' },

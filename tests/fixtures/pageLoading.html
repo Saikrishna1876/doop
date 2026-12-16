@@ -42,12 +42,13 @@
       import { createRoot } from 'react-dom/client'
       import { Stage } from '/src/components/Stage.tsx'
       import { useStore } from '/src/lib/store.ts'
+      import { useCamera } from '/src/lib/camera.ts'
       import { connect } from '/src/lib/ws.ts'
       import { TooltipProvider } from '/src/components/ui/tooltip.tsx'
       import '/src/styles.css'
       window.openPage = (pageId) => useStore.getState().setActivePage(pageId)
       window.flyTo = (frameId) => useStore.getState().requestFlyTo(frameId)
-      window.camera = () => useStore.getState().viewport
+      window.camera = () => useCamera.getState().viewport
       window.loadingState = () => {
         const s = useStore.getState()
         return {

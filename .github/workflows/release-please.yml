@@ -58,7 +58,7 @@ jobs:
       version: ${{ steps.release.outputs.version }}
       html_url: ${{ steps.release.outputs.html_url }}
     steps:
-      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+      - uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
         id: release
         with:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
@@ -99,6 +99,34 @@ jobs:
             echo "Relabeling merged desktop release PR #$number as tagged"
             gh pr edit "$number" --repo "$GITHUB_REPOSITORY" \
               --remove-label 'autorelease: pending' --add-label 'autorelease: tagged'
+          done
+
+      # Only a merged Release Please iOS PR requests public review. The standard
+      # token creates the tag without triggering a second upload on push.
+      - name: Tag merged iOS releases and request App Review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repo="$GITHUB_REPOSITORY"
+          gh pr list --repo "$repo" --base main --state merged --label 'autorelease: pending' \
+            --json number,title,headRefName,mergeCommit \
+            --jq '.[] | select(.headRefName == "release-please--branches--main--components--ios") |
+              select(.title | test("^chore\\(main\\): release ios [0-9]+\\.[0-9]+\\.[0-9]+$")) |
+              [.number, .mergeCommit.oid, (.title | split(" ") | last)] | @tsv' |
+          while read -r number sha version; do
+            tag="ios-v$version"
+            actual=$(gh api "repos/$repo/contents/ios/version.txt?ref=$sha" --jq '.content | @base64d')
+            test "$actual" = "$version"
+            if ! gh api "repos/$repo/git/ref/tags/$tag" --silent 2>/dev/null; then
+              gh api "repos/$repo/git/refs" -f ref="refs/tags/$tag" -f sha="$sha" --silent
+            fi
+            test "$(gh api "repos/$repo/git/ref/tags/$tag" --jq .object.sha)" = "$sha"
+            runs=$(gh run list --repo "$repo" --workflow ios-release.yml --branch "$tag" \
+              --event workflow_dispatch --json displayTitle --jq 'map(select(.displayTitle | startswith("App Review - "))) | length')
+            if [ "$runs" -eq 0 ]; then
+              gh workflow run ios-release.yml --repo "$repo" --ref "$tag" -f submit=true
+            fi
+            gh pr edit "$number" --repo "$repo" --remove-label 'autorelease: pending' --add-label 'autorelease: tagged'
           done
 
   announce:

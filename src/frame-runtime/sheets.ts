@@ -1,4 +1,4 @@
-import { editing } from './edit'
+import { editing } from './textSelection'
 import { DOOP_ATTR } from '../../shared/doopAttrs'
 
 /* The runtime's own stylesheets. Each is adopted rather than a <style> tag:

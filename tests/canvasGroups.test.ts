@@ -195,7 +195,7 @@ describe('groupCanvasShapes', () => {
     const restored = useStore.getState().canvas!.frames.find((f) => f.id !== 'b')!
     /* a teammate's save reaches the restored shape */
     useStore.getState().upsertFrame({ ...restored, html: rect('data-edited=""'), updatedAt: 10_000 })
-    noteTheirSave(restored.id, 10_000)
+    noteTheirSave({ ...restored, updatedAt: 10_000 })
     deleteFrame.mockClear()
     await redo()
     expect(deleteFrame).not.toHaveBeenCalled()
@@ -214,7 +214,7 @@ describe('groupCanvasShapes', () => {
     /* the teammate's save lands while the redo writes the group */
     updateFrame.mockImplementationOnce((id, patch) => {
       useStore.getState().upsertFrame({ ...restored, html: rect('data-edited=""'), updatedAt: 20_000 })
-      noteTheirSave(restored.id, 20_000)
+      noteTheirSave({ ...restored, updatedAt: 20_000 })
       return Promise.resolve({ ...frameWith(id, ''), ...patch, updatedAt: ++version } as Frame)
     })
     deleteFrame.mockClear()

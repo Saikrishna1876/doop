@@ -12,13 +12,9 @@
       import { FrameLabelLayer } from '/src/components/FrameLabelLayer.ts'
       import { LayersPanel } from '/src/components/LayersPanel.tsx'
       import { TooltipProvider } from '/src/components/ui/tooltip.tsx'
-      import {
-        ContextMenu,
-        ContextMenuTrigger,
-        ContextMenuContent,
-        ContextMenuItem,
-      } from '/src/components/ui/context-menu.tsx'
+      import { ContextMenuArea } from '/src/components/ui/context-menu.tsx'
       import { useStore } from '/src/lib/store.ts'
+      import { useCamera } from '/src/lib/camera.ts'
       import { clearHistory, undo, redo } from '/src/lib/history.ts'
       import { setActionHost } from '/src/lib/actions/registry.ts'
       import '/src/styles.css'
@@ -57,37 +53,28 @@
 
       function Fixture() {
         const frames = useStore((s) => s.canvas?.frames) ?? []
-        const zoom = useStore((s) => s.viewport.zoom)
+        const zoom = useCamera((s) => s.viewport.zoom)
         /* frame names render into a screen-space layer, as the Stage provides */
         const [labelLayer, setLabelLayer] = React.useState(null)
         return React.createElement(
           TooltipProvider,
           null,
           React.createElement(
-            ContextMenu,
+            ContextMenuArea,
             null,
             React.createElement(
-              ContextMenuTrigger,
-              { asChild: true },
+              'div',
+              { className: 'stage', style: { position: 'absolute', inset: 0 } },
+              React.createElement('div', { style: { position: 'absolute', inset: 0 }, ref: setLabelLayer }),
               React.createElement(
                 'div',
-                { className: 'stage', style: { position: 'absolute', inset: 0 } },
-                React.createElement('div', { style: { position: 'absolute', inset: 0 }, ref: setLabelLayer }),
+                { style: { transform: `scale(${zoom})`, transformOrigin: '0 0' } },
                 React.createElement(
-                  'div',
-                  { style: { transform: `scale(${zoom})`, transformOrigin: '0 0' } },
-                  React.createElement(
-                    FrameLabelLayer.Provider,
-                    { value: labelLayer },
-                    frames.map((frame) => React.createElement(FrameView, { key: frame.id, frame, layoutZoom: 1 })),
-                  ),
+                  FrameLabelLayer.Provider,
+                  { value: labelLayer },
+                  frames.map((frame) => React.createElement(FrameView, { key: frame.id, frame, layoutZoom: 1 })),
                 ),
               ),
-            ),
-            React.createElement(
-              ContextMenuContent,
-              null,
-              React.createElement(ContextMenuItem, null, 'Canvas background'),
             ),
           ),
           React.createElement(

@@ -1,3 +1,4 @@
+import { reportError } from './errorReports.ts'
 import { Router, type Request, type Response } from 'express'
 import type { AgentScope } from '../shared/customAgents.ts'
 import { parseSkillInput, parseSkillPatch } from '../shared/skills.ts'
@@ -25,7 +26,7 @@ function scopeOf(req: Request, res: Response): AgentScope | null {
 function failed(res: Response, e: unknown, what: string) {
   if (e instanceof SkillInputError) res.status(400).json({ error: e.message })
   else {
-    console.error(`[skills] ${what} failed`, e)
+    reportError(e, { where: `skills.${what}`, req: res.req })
     res.status(500).json({ error: `the skill could not be ${what === 'delete' ? 'removed' : 'saved'} — try again` })
   }
 }

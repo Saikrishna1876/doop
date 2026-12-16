@@ -1,12 +1,18 @@
+import { activityOf, saveActivity } from './support/activityLog.ts'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+/* access reads from the server's memory: there is no database here */
+vi.mock('../server/accessReads.ts', () => import('./memoryAccess.ts'))
 vi.mock('../server/db/persist.ts', () => ({
+  readTasks: async () => ({ tasks: [], feedback: [] }),
+  writeCanvasAccess: async () => ({ linkClosed: false }),
+  noteActorSettings: () => {},
   saveCanvas: () => {},
   refreshAssetRefs: () => {},
   saveFrame: () => {},
-  saveActivity: () => {},
+  saveActivity: (...args: Parameters<typeof saveActivity>) => saveActivity(...args),
   saveFrameVersion: () => {},
   saveTask: () => {},
   saveComponent: () => {},
@@ -22,6 +28,8 @@ const policy = vi.hoisted(() => ({ adminsOnly: false, admin: '' }))
 vi.mock('../server/workspaces.ts', async (original) => ({
   ...(await original<typeof import('../server/workspaces.ts')>()),
   getWorkspace: (id: string) => ({ id, name: 'Team' }),
+  /* the account these tests connect as is in every workspace here */
+  isWorkspaceMember: (_id: string, userId: string | undefined) => userId === OWNER,
   isActive: () => true,
   mayPublishLibrary: (_workspaceId: string, userId: string | undefined) =>
     !policy.adminsOnly || userId === policy.admin,
@@ -29,7 +37,6 @@ vi.mock('../server/workspaces.ts', async (original) => ({
 
 import { buildMcpServer } from '../server/mcp.ts'
 import { store } from '../server/store.ts'
-import { getActivity } from '../server/actions.ts'
 import { unpublishLibrary } from '../server/componentLibrary.ts'
 
 /* The workspace library as an agent meets it: the same tools the resident
@@ -61,9 +68,9 @@ async function call(
 let workspaces = 0
 const createWorkspace = (_name: string, _owner: string) => ({ id: `ws-${++workspaces}` })
 
-function workspaceCanvas(name: string, workspaceId: string) {
+async function workspaceCanvas(name: string, workspaceId: string) {
   const canvas = store.createCanvas(name, OWNER)
-  store.setWorkspace(canvas.id, workspaceId)
+  await store.setWorkspace(canvas.id, workspaceId)
   return canvas
 }
 
@@ -80,7 +87,7 @@ async function card(canvasId: string) {
 beforeEach(async () => {
   policy.adminsOnly = false
   policy.admin = ''
-  for (const c of store.allCanvases()) {
+  for (const c of [...store.canvases.values()]) {
     unpublishLibrary(c.id)
     store.canvases.delete(c.id)
   }
@@ -98,8 +105,8 @@ afterEach(async () => {
 describe('workspace library tools', () => {
   it('publishes, lists the library on other canvases, and resolves it by name on write', async () => {
     const workspace = createWorkspace('Team', OWNER)
-    const library = workspaceCanvas('Design system', workspace.id)
-    const consumer = workspaceCanvas('Landing', workspace.id)
+    const library = await workspaceCanvas('Design system', workspace.id)
+    const consumer = await workspaceCanvas('Landing', workspace.id)
     await card(library.id)
 
     expect((await call('get_canvas', { canvas_id: consumer.id })).data.workspaceLibraries).toBeUndefined()
@@ -128,7 +135,7 @@ describe('workspace library tools', () => {
 
   it("refuses to publish or withdraw for someone the workspace's setting leaves out", async () => {
     const workspace = createWorkspace('Team', OWNER)
-    const library = workspaceCanvas('Design system', workspace.id)
+    const library = await workspaceCanvas('Design system', workspace.id)
     await card(library.id)
     expect((await call('publish_library', { canvas_id: library.id })).isError).toBe(false)
     await call('update_component', { canvas_id: library.id, component: 'Card', find: 'Title', replace: 'Heading' })
@@ -151,8 +158,8 @@ describe('workspace library tools', () => {
 
   it('reports an update only after a publish, and sync_component pulls it', async () => {
     const workspace = createWorkspace('Team', OWNER)
-    const library = workspaceCanvas('Design system', workspace.id)
-    const consumer = workspaceCanvas('Landing', workspace.id)
+    const library = await workspaceCanvas('Design system', workspace.id)
+    const consumer = await workspaceCanvas('Landing', workspace.id)
     await card(library.id)
     await call('publish_library', { canvas_id: library.id })
     await call('import_component', { canvas_id: consumer.id, source_canvas_id: library.id, component: 'Card' })
@@ -220,9 +227,9 @@ describe('workspace library tools', () => {
 
   it('brings along what a published component is built from, even from another library', async () => {
     const workspace = createWorkspace('Team', OWNER)
-    const kit = workspaceCanvas('Design system', workspace.id)
-    const pricing = workspaceCanvas('Pricing', workspace.id)
-    const landing = workspaceCanvas('Landing', workspace.id)
+    const kit = await workspaceCanvas('Design system', workspace.id)
+    const pricing = await workspaceCanvas('Pricing', workspace.id)
+    const landing = await workspaceCanvas('Landing', workspace.id)
     await card(kit.id)
     await call('publish_library', { canvas_id: kit.id })
     /* Pricing builds its own component out of the kit's, and publishes that */
@@ -254,12 +261,14 @@ describe('workspace library tools', () => {
 
   it('updates every canvas using the library in one call, only where the account may edit', async () => {
     const workspace = createWorkspace('Team', OWNER)
-    const library = workspaceCanvas('Design system', workspace.id)
-    const landing = workspaceCanvas('Landing', workspace.id)
-    const pricing = workspaceCanvas('Pricing', workspace.id)
-    /* in the workspace, but nothing this account may open: workspace membership is not real here */
+    const library = await workspaceCanvas('Design system', workspace.id)
+    const landing = await workspaceCanvas('Landing', workspace.id)
+    const pricing = await workspaceCanvas('Pricing', workspace.id)
+    /* in the workspace, but nothing this account may open: filed in a folder it cannot reach (one
+       that is not there gives nothing) */
     const theirs = store.createCanvas('Theirs', 'someone-else')
-    store.setWorkspace(theirs.id, workspace.id)
+    await store.setWorkspace(theirs.id, workspace.id)
+    await store.setFolder(theirs.id, 'a-folder-kept-from-them')
     await card(library.id)
     await call('publish_library', { canvas_id: library.id })
     const screen = '<!doctype html><html><head></head><body><doop-use component="Card"></doop-use></body></html>'
@@ -297,7 +306,7 @@ describe('workspace library tools', () => {
         'library_update_available',
       )
       /* one line on each canvas that names the library it came from */
-      expect(getActivity(consumer.id).filter((item) => item.message.includes('“Design system”'))).toHaveLength(1)
+      expect(activityOf(consumer.id).filter((item) => item.message.includes('“Design system”'))).toHaveLength(1)
     }
     expect(store.getComponents(theirs.id)[0]!.template).toContain('Title')
     expect((await call('publish_library', { canvas_id: library.id })).data.used_by).toEqual([
@@ -308,7 +317,7 @@ describe('workspace library tools', () => {
 
   it('refuses to update everywhere from a canvas that has not published', async () => {
     const workspace = createWorkspace('Team', OWNER)
-    const plain = workspaceCanvas('Landing', workspace.id)
+    const plain = await workspaceCanvas('Landing', workspace.id)
     const refused = await call('update_library_everywhere', { canvas_id: plain.id })
     expect(refused.isError).toBe(true)
     expect(refused.text).toContain('has not published a library')
@@ -318,7 +327,7 @@ describe('workspace library tools', () => {
 
   it('follows the library a nested component is linked to, not another publishing the same id', async () => {
     const workspace = createWorkspace('Team', OWNER)
-    const kit = workspaceCanvas('Kit', workspace.id)
+    const kit = await workspaceCanvas('Kit', workspace.id)
     await card(kit.id)
     /* a copied canvas keeps its component ids: two libraries now publish a "Card" under one id */
     const copy = (await store.duplicateCanvas(kit.id, OWNER, 'Owner', { name: 'Kit copy', workspaceId: workspace.id }))!
@@ -326,7 +335,7 @@ describe('workspace library tools', () => {
     await call('publish_library', { canvas_id: kit.id })
     await call('publish_library', { canvas_id: copy.id })
 
-    const pricing = workspaceCanvas('Pricing', workspace.id)
+    const pricing = await workspaceCanvas('Pricing', workspace.id)
     await call('import_component', { canvas_id: pricing.id, source_canvas_id: copy.id, component: 'Card' })
     await call('create_component', {
       canvas_id: pricing.id,
@@ -335,7 +344,7 @@ describe('workspace library tools', () => {
     })
     await call('publish_library', { canvas_id: pricing.id, components: ['Plan'] })
 
-    const landing = workspaceCanvas('Landing', workspace.id)
+    const landing = await workspaceCanvas('Landing', workspace.id)
     await call('import_component', { canvas_id: landing.id, source_canvas_id: pricing.id, component: 'Plan' })
     const nested = (await call('get_component', { canvas_id: landing.id, component: 'Card' })).data
     expect(nested.library.canvas_id).toBe(copy.id)
@@ -344,13 +353,13 @@ describe('workspace library tools', () => {
 
   it('refuses a pull that needs a component this canvas has as its own, and changes nothing', async () => {
     const workspace = createWorkspace('Team', OWNER)
-    const kit = workspaceCanvas('Kit', workspace.id)
+    const kit = await workspaceCanvas('Kit', workspace.id)
     await card(kit.id)
     await call('publish_library', { canvas_id: kit.id })
     /* the consumer is a copy of the kit, so it has its own Card under the kit's id */
     const consumer = (await store.duplicateCanvas(kit.id, OWNER, 'Owner', { name: 'Site', workspaceId: workspace.id }))!
 
-    const pricing = workspaceCanvas('Pricing', workspace.id)
+    const pricing = await workspaceCanvas('Pricing', workspace.id)
     await call('create_component', {
       canvas_id: pricing.id,
       name: 'Plan',
@@ -389,9 +398,9 @@ describe('workspace library tools', () => {
 
   it('asks which library when two publish the same name', async () => {
     const workspace = createWorkspace('Team', OWNER)
-    const first = workspaceCanvas('Web kit', workspace.id)
-    const second = workspaceCanvas('App kit', workspace.id)
-    const consumer = workspaceCanvas('Landing', workspace.id)
+    const first = await workspaceCanvas('Web kit', workspace.id)
+    const second = await workspaceCanvas('App kit', workspace.id)
+    const consumer = await workspaceCanvas('Landing', workspace.id)
     for (const library of [first, second]) {
       await card(library.id)
       await call('publish_library', { canvas_id: library.id })

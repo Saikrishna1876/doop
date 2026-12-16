@@ -1,4 +1,4 @@
-import { bleed, frameHeight, frameWidth } from './bleed'
+import { designRect, frameHeight, frameWidth } from './bleed'
 import { matrixOf, px } from './cssValues'
 import { isLocked } from './dom'
 import type { Rect, Scale, Size } from './types'
@@ -35,11 +35,6 @@ export function cssPath(el: Element | null): string {
     el = el.parentElement
   }
   return parts.join(' > ')
-}
-
-export function designRect(el: Element): Rect {
-  const r = el.getBoundingClientRect()
-  return { x: r.left - bleed, y: r.top - bleed, width: r.width, height: r.height }
 }
 
 /* The element's own turn, in degrees clockwise: its rotate property plus

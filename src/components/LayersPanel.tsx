@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -13,16 +14,19 @@ import type { Frame } from '../../shared/types'
 import type { WireComponentDef } from '../../shared/components'
 import { canEditOpenCanvas, pickedSelectors, useStore } from '../lib/store'
 import { layerPlacement } from '../lib/frameBridge'
-import { currentPageCanvas, usePageCanvas } from '../lib/pages'
+import { currentPageCanvas, usePageFramesIgnoringBoxes } from '../lib/pages'
 import { PagesPanel, sectionHeading } from './PagesPanel'
+import { PageFind } from './PageFind'
 import { getIdentity } from '../lib/identity'
 import { renameComponent, rootPartKey } from '../lib/components'
 import {
   ancestorsOf,
-  buildLayerTree,
   filterLayers,
+  holdingLayerTrees,
   holdsChildren,
+  layerTreeOf,
   outermostSelectors,
+  releaseLayerTrees,
   type DropPlace,
   type DropTarget,
   type LayerNode,
@@ -75,7 +79,7 @@ import { Input } from './ui/input'
 import { Pressable } from './ui/pressable'
 import { Tooltip } from './ui/tooltip'
 import { Toolbar, ToolbarControl } from './ui/toolbar'
-import { ContextMenu, ContextMenuTrigger } from './ui/context-menu'
+import { ContextMenuArea, useContextMenu } from './ui/context-menu'
 import { ElementContextMenu } from './ElementContextMenu'
 import {
   ChevronDownIcon,
@@ -107,18 +111,6 @@ const editorChip =
 
 function rowKey(frameId: string, selector: string) {
   return `${frameId}|${selector}`
-}
-
-/* one parse per frame html, shared between the search filter and the rows —
-   keyed by id and checked against the html, so a drag (a new frame object,
-   same html) never re-parses */
-const treeCache = new Map<string, { html: string; tree: LayerNode[] }>()
-function frameTree(frame: Frame): LayerNode[] {
-  const hit = treeCache.get(frame.id)
-  if (hit && hit.html === frame.html) return hit.tree
-  const tree = buildLayerTree(frame.html)
-  treeCache.set(frame.id, { html: frame.html, tree })
-  return tree
 }
 
 /** One visible line of the tree. The list is flat so the arrow keys can walk
@@ -195,7 +187,7 @@ function targetOf(row: VisibleRow, place: DropPlace): DropTarget {
 function visibleRows(frames: Frame[], query: string, expanded: Set<string>): VisibleRow[] {
   const rows: VisibleRow[] = []
   for (const frame of [...frames].reverse()) {
-    const tree = query ? filterLayers(frameTree(frame), query) : null
+    const tree = query ? filterLayers(layerTreeOf(frame), query) : null
     if (query && !frame.name.toLowerCase().includes(query) && tree?.length === 0) continue
     const walk = (list: LayerNode[], depth: number, parentKey: string, dim: boolean) => {
       for (const node of list) {
@@ -207,7 +199,7 @@ function visibleRows(frames: Frame[], query: string, expanded: Set<string>): Vis
     }
     /* a standalone element is its one layer, at the root */
     const standalone = standaloneSelector(frame)
-    const shape = standalone ? (tree ?? frameTree(frame)).find((n) => n.selector === standalone) : undefined
+    const shape = standalone ? (tree ?? layerTreeOf(frame)).find((n) => n.selector === standalone) : undefined
     if (standalone && shape) {
       const key = rowKey(frame.id, shape.selector)
       const open = shape.children.length > 0 && (!!query || expanded.has(key))
@@ -226,7 +218,7 @@ function visibleRows(frames: Frame[], query: string, expanded: Set<string>): Vis
       continue
     }
     const open = !!query || expanded.has(frame.id)
-    const nodes = open ? (tree ?? frameTree(frame)) : []
+    const nodes = open ? (tree ?? layerTreeOf(frame)) : []
     rows.push({ kind: 'frame', key: frame.id, frame, open, empty: open && nodes.length === 0 })
     walk(nodes, 1, frame.id, !!frame.hidden)
   }
@@ -259,11 +251,12 @@ export function LayersPanel({
   const readOnly = useStore((s) => !canEditOpenCanvas(s))
   /* the Components tab wears a dot while its library waits on someone: changes
      not yet published, or published updates not yet taken */
-  const libraryStatus = useLibraryStatus(useStore((s) => s.canvas?.id))
+  const canvasId = useStore((s) => s.canvas?.id)
+  const libraryStatus = useLibraryStatus(canvasId)
   const attention = libraryAttention(libraryStatus)
   const libraryWaits = !readOnly && attention.unpublished + attention.updates > 0
-  const pageCanvas = usePageCanvas()
-  const frames = useMemo(() => pageCanvas?.frames ?? [], [pageCanvas])
+  /* the rows show no frame's box, so a drag or a resize does not draw the rail again */
+  const frames = usePageFramesIgnoringBoxes()
   const selectedId = useStore((s) => s.selectedId)
   const selectedIds = useStore((s) => s.selectedIds)
   const selectedElement = useStore((s) => s.selectedElement)
@@ -280,6 +273,8 @@ export function LayersPanel({
   const setLayersOpen = useStore((s) => s.setLayersOpen)
   const t = useT()
   const [query, setQuery] = useState('')
+  /* Find across every page, from the Pages heading's magnifier, in place of the two lists */
+  const [finding, setFinding] = useState(false)
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
   /* the row being dragged and where it would land; the pointer handlers are
      bound to the window for the length of the press, so they read the rows
@@ -308,7 +303,7 @@ export function LayersPanel({
     if (selectedElement) {
       const { frameId, selector } = selectedElement
       const frame = frames.find((f) => f.id === frameId)
-      const above = frame ? (ancestorsOf(frameTree(frame), selector) ?? []) : []
+      const above = frame ? (ancestorsOf(layerTreeOf(frame), selector) ?? []) : []
       setExpanded((prev) => {
         const next = new Set(prev).add(frameId)
         for (const node of above) next.add(rowKey(frameId, node.selector))
@@ -336,7 +331,13 @@ export function LayersPanel({
   }
 
   const q = query.trim().toLowerCase()
-  const rows = useMemo(() => visibleRows(frames, q, expanded), [frames, q, expanded])
+  /* the panel holds the trees its rows show, so a read of one frame elsewhere never drops them */
+  const holder = useId()
+  const rows = useMemo(
+    () => holdingLayerTrees(holder, () => visibleRows(frames, q, expanded)),
+    [holder, frames, q, expanded],
+  )
+  useEffect(() => () => releaseLayerTrees(holder), [holder])
   useEffect(() => {
     rowsRef.current = rows
   }, [rows])
@@ -345,14 +346,14 @@ export function LayersPanel({
     ? rowKey(selectedElement.frameId, selectedElement.selector)
     : (rows.find((r) => isRoot(r) && r.frame.id === selectedId)?.key ?? selectedId)
 
-  /* a layer row opens the element properties panel; a frame row closes it
-     and leaves the frame's own inspector to the frame-name click */
+  /* A layer row opens element properties. A frame row updates the frame
+     Inspector if it's already open. */
   function pick(row: VisibleRow, toggle = false) {
     const s = useStore.getState()
     /* ⌘/Ctrl-click on a frame or a canvas shape adds it to the selection,
        or drops it, as ⇧-click does on the canvas */
     if (toggle && isRoot(row)) {
-      s.toggleSelect(row.frame.id)
+      s.toggleSelect(row.frame.id, { keepInspector: row.kind === 'frame' })
       return
     }
     /* ⌘/Ctrl-click adds a layer to the frame's picked set, or drops it */
@@ -360,7 +361,7 @@ export function LayersPanel({
       s.toggleElement({ frameId: row.frame.id, selector: row.node.selector })
       return
     }
-    s.select(row.frame.id)
+    s.select(row.frame.id, { keepInspector: row.kind === 'frame' })
     /* a plain click narrows a multi-element pick to this row, as on the canvas */
     s.pickElement(row.kind === 'node' ? { frameId: row.frame.id, selector: row.node.selector } : null, true)
   }
@@ -384,7 +385,7 @@ export function LayersPanel({
     if (isRoot(anchor) && isRoot(row)) {
       /* the layers of an expanded frame between two root rows are not part of it */
       const ids = between.filter(isRoot).map((r) => r.frame.id)
-      s.selectMany([...ids.filter((id) => id !== row.frame.id), row.frame.id])
+      s.selectMany([...ids.filter((id) => id !== row.frame.id), row.frame.id], { keepInspector: row.kind === 'frame' })
       /* an element pick clears, as a plain root click clears it */
       s.pickElement(null, true)
       return true
@@ -471,7 +472,7 @@ export function LayersPanel({
         /* the band edges mean "beside it, at the root"; the rest is "into it" */
         if (row.kind === 'frame' && fraction < EDGE_BAND) return restackAt(dragged, group, row, 0)
         if (row.kind === 'frame' && !row.open && fraction > 1 - EDGE_BAND) return restackAt(dragged, group, row, 1)
-        if (!takesLayers(row.frame, frameTree(row.frame).length > 0)) return null
+        if (!takesLayers(row.frame, layerTreeOf(row.frame).length > 0)) return null
         return { key: row.key, place: dropOver(row, fraction) }
       }
       return row || inList ? restackAt(dragged, group, row, fraction) : null
@@ -488,7 +489,7 @@ export function LayersPanel({
          layers — out of a frame onto the canvas stays a single layer's
          gesture for now, so it draws no line */
       if (row.kind === 'node' && !!row.standalone) return null
-      if (row.frame.id !== dragged.frame.id && !takesLayers(row.frame, frameTree(row.frame).length > 0)) return null
+      if (row.frame.id !== dragged.frame.id && !takesLayers(row.frame, layerTreeOf(row.frame).length > 0)) return null
       if (
         row.kind === 'node' &&
         row.frame.id === dragged.frame.id &&
@@ -511,7 +512,7 @@ export function LayersPanel({
       return { key: row.key, place: 'root' }
     /* a standalone element is one shape, not a box for others */
     if (standalone) return null
-    if (row.frame.id !== dragged.frame.id && !takesLayers(row.frame, frameTree(row.frame).length > 0)) return null
+    if (row.frame.id !== dragged.frame.id && !takesLayers(row.frame, layerTreeOf(row.frame).length > 0)) return null
     if (row.kind === 'node' && row.frame.id === dragged.frame.id && holds(dragged.node, row.node.selector)) return null
     return { key: row.key, place: dropOver(row, fraction) }
   }
@@ -815,11 +816,14 @@ export function LayersPanel({
           <TokensSection />
         </PanelBody>
       )}
-      {tab === 'layers' && (
+      {tab === 'layers' && finding && canvasId && (
+        <PageFind key={canvasId} canvasId={canvasId} onClose={() => setFinding(false)} />
+      )}
+      {tab === 'layers' && !(finding && canvasId) && (
         <>
           {/* Figma's order: the pages at the top, the frames of the active page
           under them, the search at the bottom within thumb's reach */}
-          {pageCanvas && <PagesPanel key={pageCanvas.id} canvasId={pageCanvas.id} />}
+          {canvasId && <PagesPanel key={canvasId} canvasId={canvasId} onFind={() => setFinding(true)} />}
           <div className={cn('mt-1.5 flex h-6 flex-none items-center justify-between pr-2.5 pl-3.5', sectionHeading)}>
             <span data-slot="frame-section-heading" className={sectionHeading}>
               {t('panels.layersTitle')}
@@ -851,60 +855,63 @@ export function LayersPanel({
               )}
             </span>
           </div>
-          <PanelBody
-            className={cn('px-2 pb-2 outline-none', drag && 'cursor-grabbing')}
-            role="tree"
-            tabIndex={0}
-            onKeyDown={onKeyDown}
-            onClickCapture={(e) => {
-              if (!didDrag.current) return
-              didDrag.current = false
-              e.stopPropagation()
-            }}
-          >
-            {frames.length === 0 && (
-              <div className="px-3 py-6 text-center text-label text-ink-faint">{t('panels.layersEmpty')}</div>
-            )}
-            {frames.length > 0 && rows.length === 0 && (
-              <div className="px-3 py-6 text-center text-label text-ink-faint">
-                {t('panels.layersNoMatch', { query: query.trim() })}
-              </div>
-            )}
-            {rows.map((row) =>
-              row.kind === 'frame' ? (
-                <FrameRow
-                  key={row.key}
-                  row={row}
-                  selected={selectedIds.includes(row.frame.id) && !selectedElement}
-                  current={row.frame.id === selectedId}
-                  reveal={row.key === currentKey}
-                  dragging={dragKeys?.has(row.key) ?? false}
-                  drop={drop?.key === row.key ? drop.place : undefined}
-                  onToggle={() => setOpen(row.key, !row.open)}
-                  onActivate={(mode) => activate(row, mode)}
-                  onPointerDown={(e) => onRowPointerDown(e, row)}
-                />
-              ) : (
-                <NodeRow
-                  key={row.key}
-                  row={row}
-                  selected={
-                    pickedRows.has(row.key) ||
-                    (!!row.standalone && !selectedElement && selectedIds.includes(row.frame.id))
-                  }
-                  reveal={row.key === currentKey}
-                  dragging={dragKeys?.has(row.key) ?? false}
-                  drop={drop?.key === row.key ? drop.place : undefined}
-                  onToggle={() => setOpen(row.key, !row.open)}
-                  onActivate={(mode) => activate(row, mode)}
-                  onPointerDown={(e) => onRowPointerDown(e, row)}
-                />
-              ),
-            )}
-            {drop?.key === ROOT_KEY && (
-              <div aria-hidden className="pointer-events-none mx-1.5 h-0.5 rounded-full bg-brand" />
-            )}
-          </PanelBody>
+          {/* one menu for every row in the tree (useContextMenu) */}
+          <ContextMenuArea>
+            <PanelBody
+              className={cn('px-2 pb-2 outline-none', drag && 'cursor-grabbing')}
+              role="tree"
+              tabIndex={0}
+              onKeyDown={onKeyDown}
+              onClickCapture={(e) => {
+                if (!didDrag.current) return
+                didDrag.current = false
+                e.stopPropagation()
+              }}
+            >
+              {frames.length === 0 && (
+                <div className="px-3 py-6 text-center text-label text-ink-faint">{t('panels.layersEmpty')}</div>
+              )}
+              {frames.length > 0 && rows.length === 0 && (
+                <div className="px-3 py-6 text-center text-label text-ink-faint">
+                  {t('panels.layersNoMatch', { query: query.trim() })}
+                </div>
+              )}
+              {rows.map((row) =>
+                row.kind === 'frame' ? (
+                  <FrameRow
+                    key={row.key}
+                    row={row}
+                    selected={selectedIds.includes(row.frame.id) && !selectedElement}
+                    current={row.frame.id === selectedId}
+                    reveal={row.key === currentKey}
+                    dragging={dragKeys?.has(row.key) ?? false}
+                    drop={drop?.key === row.key ? drop.place : undefined}
+                    onToggle={() => setOpen(row.key, !row.open)}
+                    onActivate={(mode) => activate(row, mode)}
+                    onPointerDown={(e) => onRowPointerDown(e, row)}
+                  />
+                ) : (
+                  <NodeRow
+                    key={row.key}
+                    row={row}
+                    selected={
+                      pickedRows.has(row.key) ||
+                      (!!row.standalone && !selectedElement && selectedIds.includes(row.frame.id))
+                    }
+                    reveal={row.key === currentKey}
+                    dragging={dragKeys?.has(row.key) ?? false}
+                    drop={drop?.key === row.key ? drop.place : undefined}
+                    onToggle={() => setOpen(row.key, !row.open)}
+                    onActivate={(mode) => activate(row, mode)}
+                    onPointerDown={(e) => onRowPointerDown(e, row)}
+                  />
+                ),
+              )}
+              {drop?.key === ROOT_KEY && (
+                <div aria-hidden className="pointer-events-none mx-1.5 h-0.5 rounded-full bg-brand" />
+              )}
+            </PanelBody>
+          </ContextMenuArea>
           <PanelSearch value={query} placeholder={t('panels.layersSearch')} onChange={setQuery} />
         </>
       )}
@@ -916,7 +923,7 @@ export function LayersPanel({
  *  control and the Layers mark. The frame count lives in the tooltip only. */
 export function LayersRailToggle({ docked = false }: { docked?: boolean }) {
   const setLayersOpen = useStore((s) => s.setLayersOpen)
-  const count = usePageCanvas()?.frames.length ?? 0
+  const count = usePageFramesIgnoringBoxes().length
   const t = useT()
   return (
     <Toolbar
@@ -1067,61 +1074,59 @@ function FrameRow({
   /* Paste from this menu lands mid-stage rather than under the rail */
   const pasteAt = useRef({ x: 0, y: 0 })
   const t = useT()
+  const openMenu = useContextMenu(() => <FrameContextMenu frame={frame} at={pasteAt} />)
   return (
     <>
-      <ContextMenu>
-        {/* every item in the frame menu is an edit */}
-        <ContextMenuTrigger asChild disabled={readOnly}>
-          <Row
-            data-row-key={row.key}
-            depth={0}
-            /* an open, empty frame shows the drop as the line its first
+      <Row
+        data-row-key={row.key}
+        depth={0}
+        /* an open, empty frame shows the drop as the line its first
                layer would sit on, under the caption, not as a box */
-            drop={row.empty && drop === 'inside' ? undefined : drop}
-            caret={<Caret open={row.open} present />}
-            onCaret={onToggle}
-            icon={<FrameIcon className="size-3.5" />}
-            label={label}
-            className={cn(current && !selected && 'text-ink', dragging && 'opacity-40')}
-            selected={selected}
-            reveal={reveal}
-            hidden={!!frame.hidden}
-            dimmed={!!frame.hidden}
-            onToggleHidden={readOnly ? undefined : () => setFrameHidden(frame, !frame.hidden)}
-            locked={!!frame.locked}
-            onToggleLocked={readOnly ? undefined : () => setFramesLocked([frame], !frame.locked)}
-            onClick={(e) => onActivate(e.shiftKey ? 'range' : e.metaKey || e.ctrlKey ? 'toggle' : undefined)}
-            onDoubleClick={startRename}
-            onContextMenu={() => {
-              pasteAt.current = { x: window.innerWidth / 2, y: window.innerHeight / 2 }
-              if (!useStore.getState().selectedIds.includes(frame.id)) onActivate()
-            }}
-            onPointerDown={onPointerDown}
-            trailing={
-              <>
-                <FrameApprovalBadge frame={frame} compact />
-                {stream && (
-                  <span className={editorChip} style={{ background: stream.color }}>
-                    <AgentIcon name={stream.name} size={8} color="#fff" />
-                    {t('panels.layersDesigning')}
-                  </span>
-                )}
-                {/* who else is in the frame right now: a colour dot each, no
+        drop={row.empty && drop === 'inside' ? undefined : drop}
+        caret={<Caret open={row.open} present />}
+        onCaret={onToggle}
+        icon={<FrameIcon className="size-3.5" />}
+        label={label}
+        className={cn(current && !selected && 'text-ink', dragging && 'opacity-40')}
+        selected={selected}
+        reveal={reveal}
+        hidden={!!frame.hidden}
+        dimmed={!!frame.hidden}
+        onToggleHidden={readOnly ? undefined : () => setFrameHidden(frame, !frame.hidden)}
+        locked={!!frame.locked}
+        onToggleLocked={readOnly ? undefined : () => setFramesLocked([frame], !frame.locked)}
+        onClick={(e) => onActivate(e.shiftKey ? 'range' : e.metaKey || e.ctrlKey ? 'toggle' : undefined)}
+        onDoubleClick={startRename}
+        onContextMenu={(e) => {
+          /* every item in the frame menu is an edit */
+          if (readOnly) return
+          pasteAt.current = { x: window.innerWidth / 2, y: window.innerHeight / 2 }
+          if (!useStore.getState().selectedIds.includes(frame.id)) onActivate()
+          openMenu(e)
+        }}
+        onPointerDown={onPointerDown}
+        trailing={
+          <>
+            <FrameApprovalBadge frame={frame} compact />
+            {stream && (
+              <span className={editorChip} style={{ background: stream.color }}>
+                <AgentIcon name={stream.name} size={8} color="#fff" />
+                {t('panels.layersDesigning')}
+              </span>
+            )}
+            {/* who else is in the frame right now: a color dot each, no
                     names — the presence pill in the bar says who is who */}
-                {editors.map((p) => (
-                  <span
-                    key={p.clientId}
-                    title={p.name}
-                    className="size-2 flex-none rounded-full"
-                    style={{ background: p.color }}
-                  />
-                ))}
-              </>
-            }
-          />
-        </ContextMenuTrigger>
-        <FrameContextMenu frame={frame} at={pasteAt} />
-      </ContextMenu>
+            {editors.map((p) => (
+              <span
+                key={p.clientId}
+                title={p.name}
+                className="size-2 flex-none rounded-full"
+                style={{ background: p.color }}
+              />
+            ))}
+          </>
+        }
+      />
       {/* the caption stands in for the frame's body, so a layer dragged
           onto it lands in the frame as a drop on the frame row would; the
           drop is drawn as one line between the row and the caption, at the
@@ -1188,97 +1193,93 @@ function NodeRow({
       else renameLayer(frame.id, node.selector, value)
     },
   )
+  /* the menu a right-click on the canvas opens, a shape's included */
+  const openMenu = useContextMenu(() => <ElementContextMenu frame={frame} selector={node.selector} />)
   return (
-    <ContextMenu>
-      <ContextMenuTrigger asChild disabled={readOnly}>
-        <Row
-          data-row-key={row.key}
-          depth={row.depth}
-          drop={drop}
-          caret={<Caret open={row.open} present={hasChildren} />}
-          onCaret={hasChildren ? onToggle : undefined}
-          icon={
-            node.component === 'main' ? (
-              <ComponentIcon width={14} height={14} className="text-brand" data-component-icon="main" />
-            ) : node.component === 'instance' ? (
-              <InstanceIcon width={14} height={14} className="text-brand" data-component-icon="instance" />
-            ) : (
-              <LayerKindIcon kind={node.kind} />
-            )
-          }
-          label={label}
-          detail={standalone || componentName ? undefined : node.detail}
-          selected={selected}
-          reveal={reveal}
-          /* a standalone element is hidden by its frame or by its own
+    <Row
+      data-row-key={row.key}
+      depth={row.depth}
+      drop={drop}
+      caret={<Caret open={row.open} present={hasChildren} />}
+      onCaret={hasChildren ? onToggle : undefined}
+      icon={
+        node.component === 'main' ? (
+          <ComponentIcon width={14} height={14} className="text-brand" data-component-icon="main" />
+        ) : node.component === 'instance' ? (
+          <InstanceIcon width={14} height={14} className="text-brand" data-component-icon="instance" />
+        ) : (
+          <LayerKindIcon kind={node.kind} />
+        )
+      }
+      label={label}
+      detail={standalone || componentName ? undefined : node.detail}
+      selected={selected}
+      reveal={reveal}
+      /* a standalone element is hidden by its frame or by its own
              attribute (⌘⇧H sets the latter): the row shows either, and its
              eye clears both or hides the frame */
-          hidden={standalone ? !!frame.hidden || node.hidden : node.hidden}
-          dimmed={row.dim || node.hidden}
-          onToggleHidden={
-            readOnly
-              ? undefined
-              : standalone
-                ? () => {
-                    if (frame.hidden || node.hidden) {
-                      if (node.hidden) setLayerHidden(frame, node.selector, false)
-                      if (frame.hidden) setFrameHidden(frame, false)
-                    } else setFrameHidden(frame, true)
-                  }
-                : () => setLayerHidden(frame, node.selector, !node.hidden)
-          }
-          /* a standalone element is locked by its frame or by its own
+      hidden={standalone ? !!frame.hidden || node.hidden : node.hidden}
+      dimmed={row.dim || node.hidden}
+      onToggleHidden={
+        readOnly
+          ? undefined
+          : standalone
+            ? () => {
+                if (frame.hidden || node.hidden) {
+                  if (node.hidden) setLayerHidden(frame, node.selector, false)
+                  if (frame.hidden) setFrameHidden(frame, false)
+                } else setFrameHidden(frame, true)
+              }
+            : () => setLayerHidden(frame, node.selector, !node.hidden)
+      }
+      /* a standalone element is locked by its frame or by its own
              attribute (⌘⇧L sets the latter): the row shows either, and its
              lock clears both or locks the frame */
-          locked={standalone ? !!frame.locked || node.locked : node.locked}
-          onToggleLocked={
-            readOnly
-              ? undefined
-              : standalone
-                ? () => {
-                    if (frame.locked || node.locked) {
-                      if (node.locked) setLayerLocked(frame, node.selector, false)
-                      if (frame.locked) setFramesLocked([frame], false)
-                    } else setFramesLocked([frame], true)
-                  }
-                : () => setLayerLocked(frame, node.selector, !node.locked)
-          }
-          className={cn(dragging && 'opacity-40')}
-          onClick={(e) => onActivate(e.shiftKey ? 'range' : e.metaKey || e.ctrlKey ? 'toggle' : undefined)}
-          onDoubleClick={() => {
-            if (!isLayerLocked(frame, node.selector)) startRename()
-          }}
-          onContextMenu={() => {
-            /* a right-click inside a multi-selection keeps the selection, so
+      locked={standalone ? !!frame.locked || node.locked : node.locked}
+      onToggleLocked={
+        readOnly
+          ? undefined
+          : standalone
+            ? () => {
+                if (frame.locked || node.locked) {
+                  if (node.locked) setLayerLocked(frame, node.selector, false)
+                  if (frame.locked) setFramesLocked([frame], false)
+                } else setFramesLocked([frame], true)
+              }
+            : () => setLayerLocked(frame, node.selector, !node.locked)
+      }
+      className={cn(dragging && 'opacity-40')}
+      onClick={(e) => onActivate(e.shiftKey ? 'range' : e.metaKey || e.ctrlKey ? 'toggle' : undefined)}
+      onDoubleClick={() => {
+        if (!isLayerLocked(frame, node.selector)) startRename()
+      }}
+      onContextMenu={(e) => {
+        if (readOnly) return
+        openMenu(e)
+        /* a right-click inside a multi-selection keeps the selection, so
                the menu's commands act on all of it, with the clicked layer
                its primary, as a right-click on the canvas does */
-            const s = useStore.getState()
-            const kept = standalone ? s.selectedIds.length > 1 && s.selectedIds.includes(frame.id) : selected
-            if (!kept) return onActivate()
-            if (standalone) return
-            const picked = pickedSelectors(s)
-            s.pickElements(frame.id, [...picked.filter((sel) => sel !== node.selector), node.selector])
-          }}
-          onPointerDown={onPointerDown}
-          /* the row under the pointer is outlined on the canvas too, as a
+        const s = useStore.getState()
+        const kept = standalone ? s.selectedIds.length > 1 && s.selectedIds.includes(frame.id) : selected
+        if (!kept) return onActivate()
+        if (standalone) return
+        const picked = pickedSelectors(s)
+        s.pickElements(frame.id, [...picked.filter((sel) => sel !== node.selector), node.selector])
+      }}
+      onPointerDown={onPointerDown}
+      /* the row under the pointer is outlined on the canvas too, as a
              hover over the frame itself would */
-          onPointerEnter={() => useStore.getState().setHoveredLayer({ frameId: frame.id, selector: node.selector })}
-          onPointerLeave={() => {
-            const s = useStore.getState()
-            if (s.hoveredLayer?.frameId === frame.id && s.hoveredLayer.selector === node.selector)
-              s.setHoveredLayer(null)
-          }}
-        />
-      </ContextMenuTrigger>
-      {/* the menu a right-click on the canvas opens, a shape's included */}
-      <ElementContextMenu frame={frame} selector={node.selector} />
-    </ContextMenu>
+      onPointerEnter={() => useStore.getState().setHoveredLayer({ frameId: frame.id, selector: node.selector })}
+      onPointerLeave={() => {
+        const s = useStore.getState()
+        if (s.hoveredLayer?.frameId === frame.id && s.hoveredLayer.selector === node.selector) s.setHoveredLayer(null)
+      }}
+    />
   )
 }
 
-/* Radix's context-menu trigger (asChild) hands its own handlers and data
-   attributes down through these props, so everything unknown is spread onto
-   the div and our handlers compose with, rather than replace, its own. */
+/* Everything unknown is spread onto the div, a caller's data attributes and
+   handlers included. */
 type RowProps = Omit<HTMLAttributes<HTMLDivElement>, 'onClick'> & {
   depth: number
   caret: ReactNode

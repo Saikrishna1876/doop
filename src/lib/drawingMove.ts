@@ -1,3 +1,6 @@
+import type { EditorSession } from './editorSession'
+import { commitVersionedFrame, frameConflict } from './frameMutations'
+import { prepareCaptureStyles } from './captureStyleAssets'
 import type { Frame } from '../../shared/types'
 import { framePageId } from '../../shared/pages'
 import { api, ApiError } from './api'
@@ -130,13 +133,16 @@ export function moveDrawing(
      is never a place anyone means; its size is its own and stays */
   const rect = { ...dropped, x: Math.round(dropped.x), y: Math.round(dropped.y) }
   let landed: string | undefined
-  const save = async () => {
+  const save = async (session: EditorSession) => {
+    const ready = prepareCaptureStyles(pressed.html)
+    if (ready) await ready
     /* where the destination's body places absolute layers from, asked before
        anything is read, so no edit lands in between */
     const asked = targetId && targetId !== pressed.id ? bodyPlacementOrigin(targetId) : undefined
     const destinationOrigin = asked instanceof Promise ? await asked : asked
     const s = useStore.getState()
-    const canvas = s.canvas?.id === pressed.canvasId ? s.canvas : await api.getCanvas(pressed.canvasId)
+    const canvas =
+      !session.disposed && s.canvas?.id === pressed.canvasId ? s.canvas : await api.getCanvas(pressed.canvasId)
     const source = canvas.frames.find((f) => f.id === pressed.id)
     if (
       !source ||
@@ -163,7 +169,7 @@ export function moveDrawing(
     ) {
       throw new Error('The destination frame is no longer available.')
     }
-    const active = () => useStore.getState().canvas?.id === source.canvasId
+    const active = () => !session.disposed && useStore.getState().canvas?.id === source.canvasId
     /* `insert` adds a frame the store does not hold yet (a new destination);
        a conflict refresh passes false, so a frame the room has deleted in the
        meantime cannot come back from a late 409 */
@@ -176,10 +182,8 @@ export function moveDrawing(
       try {
         return await request
       } catch (error) {
-        if (error instanceof ApiError && error.status === 409) {
-          const remote = error.body.frame as Frame | undefined
-          if (remote?.id === frame.id && remote.canvasId === frame.canvasId) updateLocal(remote, false)
-        }
+        const remote = frameConflict(error)
+        if (remote?.id === frame.id && remote.canvasId === frame.canvasId) updateLocal(remote, false)
         throw error
       }
     }
@@ -192,10 +196,8 @@ export function moveDrawing(
       const position = hit
         ? { x: round(rect.x - hit.rect.x), y: round(rect.y - hit.rect.y), width: source.width, height: source.height }
         : rect
-      const saved = await conditional(source, api.updateFrame(source.id, position, source.updatedAt))
-      updateLocal(saved)
+      const saved = await commitVersionedFrame(source, position, session)
       landed = saved.id
-      if (active()) recordUpdates([{ frameId: source.id, before: source, after: position }])
       select(saved)
       return
     }
@@ -223,10 +225,8 @@ export function moveDrawing(
         style.top = `${round(rect.y - source.y - at.y - (hit?.geometry.offsetY ?? 0))}px`
       }
       const html = serialize(sourceDoc)
-      const saved = await conditional(source, api.updateFrame(source.id, { html }, source.updatedAt))
-      updateLocal(saved)
+      const saved = await commitVersionedFrame(source, { html }, session)
       landed = saved.id
-      if (active()) recordUpdates([{ frameId: source.id, before: { html: source.html }, after: { html } }])
       return
     }
     /* the CSS the element relies on in its source comes along, scoped to
@@ -324,5 +324,5 @@ export function moveDrawing(
     select(destination, target ? el.id : undefined)
     landed = destination.id
   }
-  return queueDrawingSave(save, 'Couldn’t move the drawing. Please try again.').then(() => landed)
+  return queueDrawingSave(pressed.canvasId, save, 'Couldn’t move the drawing. Please try again.').then(() => landed)
 }

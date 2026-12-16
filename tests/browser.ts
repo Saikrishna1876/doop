@@ -396,3 +396,19 @@ export async function editingFrame(page: Page, title?: string): Promise<Frame> {
   if (!(await frame.$('style[data-v-edit]'))) throw new Error('editingFrame: the outlined frame is not in text editing')
   return frame
 }
+
+/** Wait for the initial camera fit to finish changing the visible iframe's pixel
+ * density before sending pointer input at measured screen coordinates. */
+export async function waitForFrameZoom(page: Page, selector: string) {
+  await page.waitForFunction(
+    (selector) => {
+      const frame = document.querySelector<HTMLElement>(selector)
+      const stage = frame?.closest<HTMLElement>('.stage')
+      if (!frame || !stage || stage.style.viewTransitionName) return false
+      const zoom = Number(stage.style.getPropertyValue('--zoom'))
+      return zoom > 0 && Number(frame.style.zoom || 1) === Math.max(1, Math.ceil(zoom - 0.001))
+    },
+    {},
+    selector,
+  )
+}

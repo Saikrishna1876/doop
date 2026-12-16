@@ -105,7 +105,7 @@ export function PropertyRow({ label, children }: { label: string; children: Reac
  *  the field shows the name in place of the value, and a click detaches it. */
 export interface FieldToken {
   name: string
-  /** the resolved colour, for a swatch */
+  /** the resolved color, for a swatch */
   swatch?: string
   onDetach: () => void
 }
@@ -506,7 +506,7 @@ export function SelectField<T extends string>({
 }
 
 /** Swatch + hex. Typing a hex or picking from the swatch commits; clearing
- *  the text removes the colour. */
+ *  the text removes the color. */
 export function ColorField({
   value,
   label,
@@ -523,7 +523,7 @@ export function ColorField({
   label?: string
   mixed?: boolean
   commitPickerOnChange?: boolean
-  /** shown for a null value in place of "none" (a mixed colour) */
+  /** shown for a null value in place of "none" (a mixed color) */
   placeholder?: string
   className?: string
   /** a control after the hex: the token menu */
@@ -571,7 +571,7 @@ export function ColorField({
           <input
             key={commitPickerOnChange ? shown : undefined}
             type="color"
-            aria-label={label ? t('inspector.pickLabel', { label: label.toLowerCase() }) : t('inspector.pickColour')}
+            aria-label={label ? t('inspector.pickLabel', { label: label.toLowerCase() }) : t('inspector.pickColor')}
             className="absolute -inset-1 cursor-pointer opacity-0"
             defaultValue={commitPickerOnChange ? (value ?? '#ffffff') : undefined}
             value={commitPickerOnChange ? undefined : (value ?? '#ffffff')}

@@ -1,11 +1,11 @@
 import type { CanvasPageInfo } from './types.ts'
 
-/** A page's own canvas colour: a lowercase `#rrggbb`. Unset, the page shows
+/** A page's own canvas color: a lowercase `#rrggbb`. Unset, the page shows
  *  the viewer's theme paper. */
 const PAGE_BACKGROUND_RE = /^#[0-9a-f]{6}$/
 
-/** The stored form of a typed colour (`#FFF`, `fff`, `#ffffff` all become
- *  `#ffffff`), or null for anything that is not a hex colour. */
+/** The stored form of a typed color (`#FFF`, `fff`, `#ffffff` all become
+ *  `#ffffff`), or null for anything that is not a hex color. */
 export function normalizePageBackground(value: unknown): string | null {
   if (typeof value !== 'string') return null
   const trimmed = value.trim().toLowerCase()
@@ -19,7 +19,7 @@ export function pageBackground(page: Pick<CanvasPageInfo, 'background'> | undefi
   return page?.background ?? null
 }
 
-/** WCAG relative luminance of a `#rrggbb` colour, 0 (black) to 1 (white). */
+/** WCAG relative luminance of a `#rrggbb` color, 0 (black) to 1 (white). */
 export function relativeLuminance(hex: string): number {
   const channel = (at: number) => {
     const c = parseInt(hex.slice(at, at + 2), 16) / 255
@@ -28,7 +28,7 @@ export function relativeLuminance(hex: string): number {
   return 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5)
 }
 
-/** Whether light or dark ink reads on the colour: the luminance at which
+/** Whether light or dark ink reads on the color: the luminance at which
  *  black and white text contrast equally. */
 export function backgroundTone(hex: string): 'light' | 'dark' {
   return relativeLuminance(hex) > 0.179 ? 'light' : 'dark'

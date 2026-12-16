@@ -1,6 +1,7 @@
 import { AGENT_ROLES, DEFAULT_ROLE_ID, normalizePipeline, roleById, type Roster } from './agents.ts'
 import { isAgentHandle } from './customAgents.ts'
 import type { FrameApproval } from './types.ts'
+import { approvalCategory, frameStatusOf, isReopened, type FrameStatus } from './frameStatuses.ts'
 
 /** Scheduled or approval-triggered workflows. Every step names a canvas;
  * approval workflows use the watched canvas and carry only the signed-off sources.
@@ -38,7 +39,20 @@ export interface PullStep {
   canvasId: string
 }
 
-export type AutomationTrigger = { type: 'schedule' } | { type: 'approval'; canvasId: string }
+/** `approval` fires when a frame on the canvas enters a status: one of
+ *  `statusIds` (shared/frameStatuses.ts), or any approved status when unset. */
+export type AutomationTrigger = { type: 'schedule' } | { type: 'approval'; canvasId: string; statusIds?: string[] }
+
+/** Does a frame's status fire an approval trigger? */
+export function triggerMatchesStatus(
+  trigger: Extract<AutomationTrigger, { type: 'approval' }>,
+  approval: FrameApproval | null | undefined,
+  statuses: readonly FrameStatus[],
+): boolean {
+  if (!approval || isReopened(approval)) return false
+  if (trigger.statusIds?.length) return trigger.statusIds.includes(frameStatusOf(approval, statuses).id)
+  return approvalCategory(approval) === 'approved'
+}
 
 export interface SlackStep {
   id: string
@@ -133,7 +147,12 @@ export function normalizeTrigger(raw: unknown): AutomationTrigger | string {
   if (!raw || typeof raw !== 'object') return 'Choose a schedule or approval trigger'
   const r = raw as Record<string, unknown>
   if (r.type === 'schedule') return { type: 'schedule' }
-  if (r.type === 'approval' && typeof r.canvasId === 'string') return { type: 'approval', canvasId: r.canvasId.trim() }
+  if (r.type === 'approval' && typeof r.canvasId === 'string') {
+    const statusIds = Array.isArray(r.statusIds)
+      ? [...new Set(r.statusIds.filter((id): id is string => typeof id === 'string' && !!id.trim()))].slice(0, 20)
+      : []
+    return { type: 'approval', canvasId: r.canvasId.trim(), ...(statusIds.length ? { statusIds } : {}) }
+  }
   return 'Choose a schedule or approval trigger'
 }
 
@@ -448,7 +467,7 @@ export const AUTOMATION_EXAMPLES: AutomationExample[] = [
         type: 'agent',
         title: 'Make variants',
         prompt:
-          'For every ad creative pulled in today, make five variants as new frames next to it: a stronger headline, a different visual hierarchy, a bolder colour treatment, a shorter copy version, and one that leads with social proof. Keep the brand intact.',
+          'For every ad creative pulled in today, make five variants as new frames next to it: a stronger headline, a different visual hierarchy, a bolder color treatment, a shorter copy version, and one that leads with social proof. Keep the brand intact.',
         roles: ['doop'],
       },
     ],

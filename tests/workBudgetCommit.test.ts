@@ -21,7 +21,12 @@ const db = vi.hoisted(() => ({
   tokens: new Map<string, { canvasId: string; row: string }>(),
 }))
 
+/* access reads from the server's memory: there is no database here */
+vi.mock('../server/accessReads.ts', () => import('./memoryAccess.ts'))
 vi.mock('../server/db/persist.ts', () => ({
+  readTasks: async () => ({ tasks: [], feedback: [] }),
+  writeCanvasAccess: async () => ({ linkClosed: false }),
+  noteActorSettings: () => {},
   saveCanvas: (c: Canvas) => void db.pages.set(c.id, JSON.stringify(c.pages ?? null)),
   refreshAssetRefs: () => {},
   saveFrame: (f: Frame) =>
@@ -48,6 +53,8 @@ vi.mock('../server/db/persist.ts', () => ({
   deleteToken: (canvasId: string, name: string) => void db.tokens.delete(`${canvasId}:${name}`),
   saveFeedback: () => {},
   saveComment: () => {},
+  readComments: async () => [],
+  hasOpenAgentComments: async () => false,
   saveDecision: () => {},
   saveProposal: () => {},
   saveGuideline: () => {},
@@ -152,13 +159,13 @@ actions.wire(
 
 let workspaces = 0
 
-function setup() {
+async function setup() {
   const canvas = store.createCanvas('commit order test')
   /* in a workspace whose library publishes a Badge this canvas has not used yet */
   const workspaceId = `ws-commit-${++workspaces}`
-  store.setWorkspace(canvas.id, workspaceId)
+  await store.setWorkspace(canvas.id, workspaceId)
   const library = store.createCanvas('commit order library')
-  store.setWorkspace(library.id, workspaceId)
+  await store.setWorkspace(library.id, workspaceId)
   const badge = blankComponent({ name: 'Badge', by: 'Tester' })
   store.saveComponent(library.id, badge)
   const badgeMain = actions.createFrame(library.id, { name: 'Badge', html: '' }, actor)!
@@ -222,17 +229,17 @@ function setup() {
   return { canvas, def, mainFrame, page, more, source, sourceMains, library, badgeMain }
 }
 
-type Made = ReturnType<typeof setup>
+type Made = Awaited<ReturnType<typeof setup>>
 
 /** Everything of a canvas a refused operation must leave exactly as it was, in memory. */
-function memory(canvas: Canvas) {
+async function memory(canvas: Canvas) {
   return structuredClone({
     frames: canvas.frames.map((frame) => ({ id: frame.id, name: frame.name, html: frame.html, at: frame.updatedAt })),
     components: canvas.components ?? [],
     pages: canvasPages(canvas),
     tokens: canvas.tokens ?? [],
-    activity: actions.getActivity(canvas.id).map((item) => item.id),
-    tasks: actions.getTasks(canvas.id).map((task) => JSON.stringify(task)),
+    activity: [...(db.activity.get(canvas.id) ?? [])],
+    tasks: (await actions.tasks(canvas.id)).map((task) => JSON.stringify(task)),
     streaming: canvas.frames.filter((frame) => actions.isFrameStreaming(frame.id)).map((frame) => frame.id),
     published: publishedOn(canvas.id).map((entry) => `${entry.id}:${entry.rev}`),
     queued: propagation.pendingFrames(canvas.id),
@@ -267,7 +274,7 @@ function stored(canvas: Canvas) {
  *  row, which holds references, reads back at the current one: the two agree once the frame
  *  in memory is brought up to its components, which is what `wakingHtml` does to instances
  *  left behind (and nothing, to a frame that is up to date). */
-function storedFrom(canvas: Canvas): ReturnType<typeof stored> {
+async function storedFrom(canvas: Canvas): Promise<ReturnType<typeof stored>> {
   return {
     frames: sorted(
       canvas.frames.map((frame) => ({
@@ -278,9 +285,9 @@ function storedFrom(canvas: Canvas): ReturnType<typeof stored> {
     ),
     components: sorted((canvas.components ?? []).map((def) => JSON.stringify(def))),
     pages: JSON.stringify(canvas.pages ?? null),
-    activity: actions.getActivity(canvas.id).map((item) => item.id),
+    activity: [...(db.activity.get(canvas.id) ?? [])],
     published: sorted(publishedOn(canvas.id).map((entry) => `${entry.id}:${entry.rev}`)),
-    tasks: sorted(actions.getTasks(canvas.id).map((task) => JSON.stringify(task))),
+    tasks: sorted((await actions.tasks(canvas.id)).map((task) => JSON.stringify(task))),
     tokens: sorted((canvas.tokens ?? []).map((token) => JSON.stringify(token))),
   }
 }
@@ -301,7 +308,7 @@ function viewing(canvas: Canvas): Viewed {
     frames: Object.fromEntries(canvas.frames.map((frame) => [frame.id, frame.html])),
     components: Object.fromEntries((canvas.components ?? []).map((def) => [def.id, componentKey(def)])),
     pages: JSON.stringify(canvasPages(canvas)),
-    activity: actions.getActivity(canvas.id).map((item) => item.id),
+    activity: [...(db.activity.get(canvas.id) ?? [])],
   }
 }
 
@@ -326,7 +333,7 @@ const context = (canvas: Canvas): ToolContext => ({
   actor,
   canRead: () => true,
   canEdit: () => true,
-  readableCanvases: () => [canvas],
+  readableCanvases: async () => [canvas],
   userId: undefined,
 })
 
@@ -705,17 +712,19 @@ describe('the time budget', () => {
 
 /** One run of a case with its Nth parse slow (0: none), and what it left. */
 async function attempt(name: string, at: number) {
-  const made = setup()
+  const made = await setup()
   await idle()
   const prepared = await OPERATIONS[name]!.prepare?.(made)
   await idle()
   const canvases = OPERATIONS[name]!.canvases?.(made) ?? [made.canvas]
-  const before = canvases.map((canvas) => ({
-    canvas,
-    memory: memory(canvas),
-    stored: stored(canvas),
-    view: viewing(canvas),
-  }))
+  const before = await Promise.all(
+    canvases.map(async (canvas) => ({
+      canvas,
+      memory: await memory(canvas),
+      stored: stored(canvas),
+      view: viewing(canvas),
+    })),
+  )
   for (const canvas of canvases) told.delete(canvas.id)
   slow.parses = 0
   slow.offset = 0
@@ -733,9 +742,9 @@ async function attempt(name: string, at: number) {
 }
 
 /** Whatever happened, the three copies of a canvas agree: memory, the database, a viewer. */
-function expectConsistent(before: Awaited<ReturnType<typeof attempt>>['before'], label: string) {
+async function expectConsistent(before: Awaited<ReturnType<typeof attempt>>['before'], label: string) {
   for (const { canvas, view } of before) {
-    expect(stored(canvas), `the database, ${label}`).toEqual(storedFrom(canvas))
+    expect(stored(canvas), `the database, ${label}`).toEqual(await storedFrom(canvas))
     const viewer = replay(view, told.get(canvas.id) ?? [])
     const server = viewing(canvas)
     /* a frame mid-stream or mid-reveal is shown as far as it has got, healed */
@@ -756,7 +765,7 @@ describe('an operation that runs out of budget at any parse', () => {
       /* how many parses it takes when nothing is slow, its background work included */
       const rehearsal = await attempt(name, 0)
       expect(rehearsal.refused, 'with nothing slow').toBeUndefined()
-      expectConsistent(rehearsal.before, 'with nothing slow')
+      await expectConsistent(rehearsal.before, 'with nothing slow')
 
       let stopped = 0
       for (let at = 1; at <= rehearsal.parses; at++) {
@@ -765,7 +774,7 @@ describe('an operation that runs out of budget at any parse', () => {
         const { before, refused } = await attempt(name, at)
         /* a frame of the queue, or an idle stream, that was skipped for its budget */
         if (refused || logged.mock.calls.some(([line]) => /was stopped/.test(String(line)))) stopped += 1
-        expectConsistent(before, label)
+        await expectConsistent(before, label)
         if (!refused) continue
         expect(refused.message, label).toContain('was stopped')
         /* it kept part of its work, by design, and says so: the copies agree, checked above */
@@ -774,7 +783,7 @@ describe('an operation that runs out of budget at any parse', () => {
           continue
         }
         for (const { canvas, memory: was, stored: rows } of before) {
-          expect(memory(canvas), `memory, ${label}`).toEqual(was)
+          expect(await memory(canvas), `memory, ${label}`).toEqual(was)
           expect(stored(canvas), `the database, ${label}`).toEqual(rows)
           /* and nobody watching was told anything at all */
           expect(told.get(canvas.id) ?? [], `the room, ${label}`).toEqual([])
@@ -801,15 +810,14 @@ describe('what the write boundary closed', () => {
     expect(refusals).toBeGreaterThan(0)
   })
 
-  it('a refused write leaves no line in the activity feed, in memory or stored', async () => {
+  it('a refused write leaves no line in the activity feed', async () => {
     ownClock()
     let refusals = 0
     for (let at = 1; at <= 12; at++) {
       const { before, refused } = await attempt('update_component: markup, css and props', at)
       if (!refused) continue
       refusals += 1
-      const [{ canvas, memory: was, stored: rows }] = before as [(typeof before)[number]]
-      expect(actions.getActivity(canvas.id).map((item) => item.id)).toEqual(was.activity)
+      const [{ canvas, stored: rows }] = before as [(typeof before)[number]]
       expect(db.activity.get(canvas.id) ?? []).toEqual(rows.activity)
     }
     expect(refusals).toBeGreaterThan(0)
@@ -831,10 +839,10 @@ describe('what the write boundary closed', () => {
 })
 
 describe('a refusal while a main is being updated', () => {
-  it('saves no props, name or revision when the template cannot be read within budget', () => {
-    const { canvas, def } = setup()
+  it('saves no props, name or revision when the template cannot be read within budget', async () => {
+    const { canvas, def } = await setup()
     stubEnv('DOOP_WORK_BUDGET_PARSE_MB', '1')
-    const before = memory(canvas)
+    const before = await memory(canvas)
     /* all but a few bytes of the budget are gone before the update begins */
     const filler = `<p>${'x'.repeat(1024 * 1024 - 20)}</p>`.slice(0, 1024 * 1024 - 4)
     expect(() =>
@@ -848,7 +856,7 @@ describe('a refusal while a main is being updated', () => {
         )
       }),
     ).toThrow(WorkBudgetError)
-    expect(memory(canvas)).toEqual(before)
+    expect(await memory(canvas)).toEqual(before)
   })
 })
 
@@ -857,7 +865,7 @@ describe('work that is optional once a change has landed', () => {
     ownClock()
     let applied = 0
     for (let at = 1; at <= 30; at++) {
-      const { canvas, page } = setup()
+      const { canvas, page } = await setup()
       await propagation.whenIdle()
       slow.parses = 0
       slow.offset = 0

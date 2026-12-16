@@ -1,4 +1,5 @@
-import { setBleed, viewX } from './bleed'
+import { candidate } from './textCandidate'
+import { designRect, setBleed, viewX } from './bleed'
 import {
   adoptRuntimePort,
   apply,
@@ -13,21 +14,25 @@ import {
 } from './channel'
 import { isLocked, styleTarget } from './dom'
 import { layerPlacement, moveTarget, placementOrigin } from './drop'
-import { activate, activeEl, candidate, deactivate, editing, editsSent, selectAllIn, setEdit } from './edit'
-import { designRect, elementGeometry, ownRotation, renderedBox, sizable } from './geometry'
+import { activeEl, editing } from './textSelection'
+import { activate, deactivate, editsSent, placeCaret, selectAllIn, setEdit } from './edit'
+import { elementGeometry, ownRotation, renderedBox, sizable } from './geometry'
+import { setHeld } from './hold'
 import {
   contextHit,
   describe,
   drawingHit,
   hitInfo,
   hoverProbe,
+  textHoverProbe,
   linkHrefAt,
   measure,
   moveHit,
   probe,
   probeTarget,
 } from './hit'
-import { imageCropTarget, replaceImage, setCropEditing } from './images'
+import { setCropEditing } from './cropVisibility'
+import { imageCropTarget, replaceImage } from './images'
 import { inspect, rootFill } from './inspect'
 import { render } from './morph'
 import { editGeometry } from './move'
@@ -46,7 +51,7 @@ import {
   styleSavePending,
 } from './styles'
 import { firstTextRun, formatLayers, formatText, runDecoration } from './text'
-import { setActivePreview } from './timers'
+import { cancelAnimationFrame, requestAnimationFrame, setActivePreview } from './timers'
 import type { Rect } from './types'
 import { DOOP_ATTR } from '../../shared/doopAttrs'
 
@@ -211,6 +216,24 @@ function answer<K extends FrameRequestType>(
 }
 type EditorReply = Parameters<typeof postToEditor>[0]
 
+/* A frame-updated message only means the DOM changed. Wait for two
+   animation callbacks with recent timestamps, ignoring older ticks queued
+   while the overview was rendering. This estimates readiness, not paint
+   completion. A newer request supersedes any outstanding sample. */
+let zoomSample = 0
+function zoomReady({ since, timeout, reqId }: EditorMessageOf<'doop:zoom-ready'>) {
+  cancelAnimationFrame(zoomSample)
+  let fresh = 0
+  function sample(time: number) {
+    const now = performance.now()
+    if (performance.timeOrigin + now - since >= timeout) return
+    fresh = time + performance.timeOrigin >= since && now - time < 45 ? fresh + 1 : 0
+    if (fresh < 2) zoomSample = requestAnimationFrame(sample)
+    else answer('doop:zoom-ready-result', reqId, {})
+  }
+  zoomSample = requestAnimationFrame(sample)
+}
+
 /* The prototype's own messages are proto.ts's to hear, session replay's
    replay.ts's; everything else the editor sends is handled here. */
 type CommandType = Exclude<EditorMessage['type'], ProtoMessageType | 'doop:replay'>
@@ -224,6 +247,8 @@ const handlers: { [T in CommandType]: (d: EditorMessageOf<T>, ev: MessageEvent) 
     if (!runtimePort && ev.ports && ev.ports[0]) adoptRuntimePort(ev.ports[0])
   },
   'doop:inspect': (d) => answer('doop:inspect-result', d.reqId, { info: inspect(d.selector) }),
+  /* one Design panel edit across every layer picked in this frame: begun,
+     previewed and committed as one undo step, then read back per layer */
   'doop:design-selection': (d) => {
     const selectors = d.targets.map((target) => target.selector)
     if (d.phase === 'begin' || d.phase === 'apply') beginPanelEdit(selectors)
@@ -245,6 +270,7 @@ const handlers: { [T in CommandType]: (d: EditorMessageOf<T>, ev: MessageEvent) 
   },
   'doop:root-fill': (d) => answer('doop:root-fill-result', d.reqId, { fill: rootFill() }),
   'doop:outlines': (d) => setOutlines(d.on === true),
+  'doop:hold': (d) => setHeld(d.on === true),
   'doop:bleed': (d) => {
     if (typeof d.px === 'number') setBleed(d.px)
   },
@@ -325,7 +351,9 @@ const handlers: { [T in CommandType]: (d: EditorMessageOf<T>, ev: MessageEvent) 
       const dblEl = candidate(document.elementFromPoint(viewX(d.x), viewX(d.y)))
       if (dblEl) {
         activate(dblEl, d.x, d.y, true)
-        selectAllIn(dblEl)
+        /* the Text tool's click puts the caret where it landed; a double-click selects the whole text */
+        if (d.caret) placeCaret(d.x, d.y)
+        else selectAllIn(dblEl)
       }
     }
   },
@@ -366,7 +394,8 @@ const handlers: { [T in CommandType]: (d: EditorMessageOf<T>, ev: MessageEvent) 
     setMovingDrawing(d.selector || null)
     answer('doop:drawing-moving-result', d.reqId, {})
   },
-  'doop:hover': (d) => answer('doop:hover-result', d.reqId, { hit: hoverProbe(d.x, d.y, d.selected) }),
+  'doop:hover': (d) =>
+    answer('doop:hover-result', d.reqId, { hit: d.text ? textHoverProbe(d.x, d.y) : hoverProbe(d.x, d.y, d.selected) }),
   'doop:measure': (d) => answer('doop:measure-result', d.reqId, { measure: measure(d.selector, d.x, d.y, d.selected) }),
   'doop:select': (d) => answer('doop:select-result', d.reqId, { hit: describe(d.selector) }),
   'doop:snapshot': (d) => {
@@ -382,6 +411,7 @@ const handlers: { [T in CommandType]: (d: EditorMessageOf<T>, ev: MessageEvent) 
     }
   },
   'doop:locate': locate,
+  'doop:zoom-ready': zoomReady,
 }
 
 function handle(d: EditorMessage, ev: MessageEvent): void {

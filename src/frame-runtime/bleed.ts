@@ -1,5 +1,5 @@
 import { postToEditor } from './channel'
-import { designRect } from './geometry'
+import type { Rect } from './types'
 import { requestAnimationFrame } from './timers'
 import { DOOP_ATTR } from '../../shared/doopAttrs'
 
@@ -18,6 +18,11 @@ export let bleedSheet: CSSStyleSheet | null = null
 /** a design-px coordinate (either axis) as the viewport sees it */
 export function viewX(x: number): number {
   return x + bleed
+}
+
+export function designRect(el: Element): Rect {
+  const r = el.getBoundingClientRect()
+  return { x: r.left - bleed, y: r.top - bleed, width: r.width, height: r.height }
 }
 
 export function frameWidth(): number {

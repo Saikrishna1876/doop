@@ -46,6 +46,9 @@ export interface Server {
    *  awaits before it stops the server to read or reboot its database, instead of sleeping past
    *  the debounce. */
   settleWrites(): Promise<void>
+  /** Runs one SQL statement on the server's database and resolves with its rows: a test stands in
+   *  for someone changing the database by hand (POST /test/sql). */
+  sql(statement: string): Promise<Record<string, unknown>[]>
 }
 
 /** An OS-assigned port, released again so a child can bind it. */
@@ -182,6 +185,15 @@ export async function boot(
         /* under the 30 s test timeout, so a write that never lands fails here, by name */
         const res = await fetch(`${base}/test/settle-writes`, { method: 'POST', signal: AbortSignal.timeout(25_000) })
         if (!res.ok) throw new Error(`settling the server's writes failed: ${res.status} ${await res.text()}`)
+      },
+      async sql(statement: string) {
+        const res = await fetch(`${base}/test/sql`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sql: statement }),
+        })
+        if (!res.ok) throw new Error(`the statement failed: ${res.status} ${await res.text()}`)
+        return ((await res.json()) as { rows: Record<string, unknown>[] }).rows
       },
     }
   }

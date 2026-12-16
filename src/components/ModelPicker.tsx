@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useState } from 'react'
 import { posthog } from '../lib/posthog'
-import { navigate } from '../App'
+import { navigate } from '../lib/navigate'
 import { cn } from '@/lib/utils'
 import { BrandMark, type Brand } from './ui/brand-mark'
 import { EffortSlider } from './ConnectionTable'
@@ -14,6 +14,7 @@ import {
   type RunnerOption,
   type RunnerProvider,
 } from '../../shared/agentRunner'
+import { isLocalProvider } from '../../shared/localAgent'
 import { useT, type PlainMessageKey } from '@/lib/i18n'
 import {
   DropdownMenu,
@@ -30,6 +31,7 @@ import { MenuButton } from './ui/menu-button'
 /* the brand mark each connection's models wear in the picker */
 const PROVIDER_MARK: Partial<Record<RunnerProvider, Brand>> = {
   'claude-local': 'claude',
+  'opencode-local': 'opencode',
   'anthropic-key': 'claude',
   chatgpt: 'openai',
   'openai-key': 'openai',
@@ -87,7 +89,7 @@ export function ModelPicker({ disabled = false }: { disabled?: boolean }) {
   const resolved = resolveRunnerPick(runners, stored)
   /* the picked account's live catalog, asked for once the menu opens; the
      other connections show their curated menus */
-  const liveKind = resolved && resolved.runner.provider !== 'claude-local' ? resolved.runner.provider : undefined
+  const liveKind = resolved && !isLocalProvider(resolved.runner.provider) ? resolved.runner.provider : undefined
   const catalog = useAgentModels(liveKind, open)
   /* The live catalog is also the metadata used when the composer submits a
      task. Keep that external store current when a model's efforts change. */

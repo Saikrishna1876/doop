@@ -520,7 +520,7 @@ INSERT INTO tasks (id, canvas_id, agent_name, owner, color, status, started_at, 
 
 INSERT INTO comments (id, canvas_id, snippet, x, y, from_name, from_user_id, text, at)
   SELECT p.canvas_id || '_c' || g, p.canvas_id, '', g * 40, g * 30, 'Bench User', p.owner_id,
-    'Could the hero use the brand colour, and the pricing cards line up with the grid? ' || g, p.updated_at - g::bigint * 3600000
+    'Could the hero use the brand color, and the pricing cards line up with the grid? ' || g, p.updated_at - g::bigint * 3600000
   FROM bench_plan p, generate_series(1, p.comments) g;
 
 INSERT INTO decisions (id, canvas_id, text, source, from_name, at)

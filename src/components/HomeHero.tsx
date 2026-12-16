@@ -426,7 +426,13 @@ function DraftsMenu({ drafts, onPick }: { drafts: DraftCount; onPick: (n: DraftC
           }}
         >
           {DRAFT_OPTIONS.map((n) => (
-            <DropdownMenuRadioItem key={n} value={String(n)} description={t('home.draftsDescription', { count: n })}>
+            <DropdownMenuRadioItem
+              key={n}
+              value={String(n)}
+              description={
+                n === 1 ? t('home.singleDraftDescription') : t('home.multipleDraftsDescription', { count: n })
+              }
+            >
               {t('home.drafts', { count: n })}
             </DropdownMenuRadioItem>
           ))}

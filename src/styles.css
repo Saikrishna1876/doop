@@ -1,6 +1,7 @@
 @import 'tailwindcss';
 @import 'tw-animate-css';
 @import 'shadcn/tailwind.css';
+@import './fonts.css';
 
 @custom-variant dark (&:where(.dark, .dark *));
 
@@ -198,12 +199,12 @@
   --warning-ink: #a8481a;
   /* the silver hairline an active agent's avatar wears in the presence pill */
   --glaze-ring: #c9c9cd;
-  --font-ui: 'Inter', 'Doop Keys', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  --font-ui: 'Inter', 'Doop Keys', 'Inter Fallback', 'Helvetica Neue', Helvetica, Arial, sans-serif;
   /* Display is the SAME sans as the UI — the chrome is quiet by design. The
      home greeting's Hanken Grotesk Light is the one other face (`font-hero`). */
-  --font-display: 'Inter', 'Doop Keys', 'Helvetica Neue', Helvetica, Arial, sans-serif;
-  --font-hero: 'Hanken Grotesk', 'Inter', 'Doop Keys', 'Helvetica Neue', Helvetica, Arial, sans-serif;
-  --font-mono: 'Geist Mono', 'Doop Keys', ui-monospace, monospace;
+  --font-display: 'Inter', 'Doop Keys', 'Inter Fallback', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  --font-hero: 'Hanken Grotesk', 'Inter', 'Doop Keys', 'Inter Fallback', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  --font-mono: 'Geist Mono', 'Doop Keys', 'Geist Mono Fallback', ui-monospace, monospace;
   /* Ring system: no CSS borders on controls and panels — a 1px shadow ring
      draws the edge, and a soft two-step drop lifts it. --shadow-ring is a
      resting control (inputs, chips, buttons), --shadow-float a panel that
@@ -300,7 +301,7 @@
   corner-shape: superellipse(1.4);
 }
 /* The Comment tool's cursor: a small copy of the comment pin in the viewer's
-   own colour, built by src/lib/commentCursor.ts and set as --comment-cursor
+   own color, built by src/lib/commentCursor.ts and set as --comment-cursor
    on the surface that shows it; crosshair where it is not set. */
 @utility cursor-comment {
   cursor: var(--comment-cursor, crosshair);
@@ -434,7 +435,7 @@
   button {
     font-family: inherit;
   }
-  /* Windows draws a native select's popup from the select's own colours: a
+  /* Windows draws a native select's popup from the select's own colors: a
      transparent select gets a white list while its options inherit the dark
      theme's light ink. Paint the options from the tokens instead. */
   option {
@@ -450,7 +451,7 @@
      shadcn tokens above resolve through these, so only the primitives and
      the shadows are redefined. */
   --paper: #141414;
-  --canvas: var(--paper);
+  --canvas: #2e2e2e;
   --paper-deep: #2a2a2a;
   --surface: #1c1c1c;
   --sub: #242424;
@@ -864,7 +865,7 @@ body[data-panel-resizing] * {
    rest between hops); the gradient wave behind the composer is a strip of
    blurred bars laid out twice and slid by one copy, so the loop is seamless,
    while each bar swells on its own clock; the suggestion chip that is "on"
-   wears a beam — blurred colour blobs pinned just outside its edge, hue
+   wears a beam — blurred color blobs pinned just outside its edge, hue
    cycling and drifting, over a plain white pill. Registered properties let
    the blob offsets and the hue tween like any other value. */
 @keyframes disc-hop {
@@ -1008,7 +1009,7 @@ body[data-panel-resizing] * {
     );
   filter: hue-rotate(var(--beam-hue)) brightness(1.3) saturate(1.9);
 }
-/* the rim layer: masked so the colour gathers at the edge */
+/* the rim layer: masked so the color gathers at the edge */
 .chip-beam::before {
   opacity: 0.12;
   -webkit-mask:
@@ -1031,6 +1032,19 @@ body[data-panel-resizing] * {
   .chip-beam {
     animation: none;
   }
+}
+
+/* Keep the last complete stage visible for the first few paints at a new
+   iframe density. A crossfade would show the incomplete paint through it.
+   Stage clips the capture to the viewport, including on a very large board. */
+.zoom-settle::view-transition {
+  pointer-events: none;
+}
+.zoom-settle::view-transition-group(*) {
+  animation-duration: 64ms;
+}
+.zoom-settle::view-transition-old(*) {
+  animation-timing-function: step-end;
 }
 
 /* Rail icons move once when their row is hovered or focused, each glyph in

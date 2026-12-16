@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef } from 'react'
-import { navigate } from '../App'
+import { navigate } from '../lib/navigate'
 import { api } from '../lib/api'
 import { useT } from '../lib/i18n'
 import { useStore } from '../lib/store'

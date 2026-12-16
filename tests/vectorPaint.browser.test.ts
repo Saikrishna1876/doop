@@ -119,7 +119,7 @@ describe.skipIf(!findBrowserPath())('vector paint in the Design panel', { timeou
     await expect.poll(savedHtml).toMatch(/stroke="#0000ff"[^>]*style="stroke-width: 9px;"/)
   })
 
-  it('reports an imported fill-opacity apart from the fill colour', async () => {
+  it('reports an imported fill-opacity apart from the fill color', async () => {
     await page.evaluate(
       (html) => document.querySelector('iframe')!.contentWindow!.postMessage({ type: 'doop:html', html }, '*'),
       PATH_HTML.replace('fill="none"', 'fill="red" fill-opacity="0.5"'),

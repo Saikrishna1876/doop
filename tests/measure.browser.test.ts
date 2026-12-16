@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { Page } from 'puppeteer-core'
 import { findBrowserPath } from '../server/screenshot'
-import { pagePerTest } from './browser'
+import { pagePerTest, waitForFrameZoom } from './browser'
 import { canvasFrame, openCanvasPage } from './canvasPageFixture'
 
 const BOXES = `<!doctype html><html><head><style>
@@ -23,6 +23,10 @@ describe.skipIf(!findBrowserPath())('⌥ distances', () => {
     page.setDefaultTimeout(10_000)
     await page.setViewport({ width: 1600, height: 1000 })
     await openCanvasPage(page, [LEFT, RIGHT])
+    // Frame titles can mount before the document is ready to answer hit tests.
+    const left = await (await page.waitForSelector('iframe[title="Left"]'))!.contentFrame()
+    await left!.waitForSelector('#a')
+    await waitForFrameZoom(page, 'iframe[title="Left"]')
   })
 
   /** a design point of a frame, on screen */
@@ -51,6 +55,7 @@ describe.skipIf(!findBrowserPath())('⌥ distances', () => {
 
   it('measures the gap from the selected frame to the one under the pointer', async () => {
     await page.click('[data-frame-title]')
+    await page.waitForSelector('[data-frame-selection]')
     await moveTo(1, 100, 50)
     expect(await distances()).toEqual([])
     await page.keyboard.down('Alt')

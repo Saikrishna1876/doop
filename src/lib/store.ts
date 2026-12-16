@@ -1,10 +1,12 @@
 import { create } from 'zustand'
+import type { FrameStatus } from '../../shared/frameStatuses'
 import { canvasPages, framePageId } from '../../shared/pages'
 import { openingPageId } from './pageLink'
 import { sortByStack } from '../../shared/frameStack'
 import { sourceOf, type SharedComponent } from '../../shared/frameCompose'
 import type { DesignToken } from '../../shared/designTokens'
 import type { AgentRole } from '../../shared/agents'
+import { ACTIVITY_SHOWN } from '../../shared/types'
 import type {
   ActivityItem,
   AgentTask,
@@ -27,12 +29,7 @@ import type { SnapGuide } from './snap'
 import { isDrawingTool, type Tool } from './tools'
 import { setOutlines } from './frameBridge'
 import { readViewOptions, writeViewOptions, type ViewOption, type ViewOptions } from './viewOptions'
-
-export interface Viewport {
-  x: number
-  y: number
-  zoom: number
-}
+import { useCamera, type Viewport } from './camera'
 
 export type PanelTab = 'tasks' | 'comments' | 'activity' | 'memory'
 
@@ -44,8 +41,12 @@ export type ComposerSend =
   | { canvasId: string; status: 'sent'; at: number }
   | { canvasId: string; status: 'error'; message: string; at: number }
 
-/** Who is streaming into a frame: enough to name, colour and identify them. */
+/** Who is streaming into a frame: enough to name, color and identify them. */
 type StreamActor = { name: string; color: string; agentKey?: string }
+
+/** A frame title or Layers frame row can carry an open Inspector to the
+ *  next frame. Surface picks, paste and undo still clear it. */
+type SelectionOptions = { keepInspector?: boolean }
 
 export interface State {
   canvas: ClientCanvas | null
@@ -53,9 +54,13 @@ export interface State {
   cursors: Record<string, { x: number; y: number }>
   /** peers' cameras, keyed by clientId. Kept out of `presences` on purpose:
    *  a camera moves many times a second, and a new presences map re-renders
-   *  everything that reads the roster (every FrameView among them). */
+   *  components that read the whole roster. */
   peerViewports: Record<string, PeerViewport>
   activity: ActivityItem[]
+  /** the Activity tab has read the canvas's lines since the room last joined */
+  activityRead: boolean
+  /** counts the room's joins: a read answered for an earlier one is dropped */
+  activityJoin: number
   /** agent task history (newest first) — every set_status becomes a task */
   tasks: AgentTask[]
   /** human feedback on tasks (newest first) */
@@ -128,7 +133,6 @@ export interface State {
   /** Prototype mode: the element panel shows its Interactions tab and the
    *  stage draws each interaction's connector to its target frame */
   prototypeMode: boolean
-  viewport: Viewport
   /** live alignment guide lines while a frame drag is snapped to a neighbour */
   snapGuides: SnapGuide[]
   /** ⇧R — the rulers along the stage's top and left edges; the choice sticks */
@@ -229,7 +233,10 @@ export interface State {
   /** camera write that keeps the follow alive — only the follow loop uses it */
   setViewportFollowing(v: Viewport): void
   setStatus(clientId: string, status: string | null): void
-  setActivity(items: ActivityItem[]): void
+  /** the room (re)joined: the Activity tab reads the canvas's lines again when shown */
+  resetActivity(): void
+  /** the lines the Activity tab read during join `join`, joined to those the room sent meanwhile */
+  takeActivity(items: ActivityItem[], join: number): void
   pushActivity(item: ActivityItem): void
   setTasks(tasks: AgentTask[]): void
   upsertTask(task: AgentTask): void
@@ -241,8 +248,12 @@ export interface State {
    *  loaded page it lands on is loaded no more until it is read again */
   upsertFrame(f: Frame | WireFrame): void
   patchFrameLocal(frameId: string, patch: Partial<Frame>): void
+  /** several frames patched (keyed by id) and, when given, the snap guides set, in one store
+   *  update: a drag step moves its whole group without every subscriber checking once per frame */
+  patchFramesLocal(patches: Readonly<Record<string, Partial<Frame>>>, snapGuides?: SnapGuide[]): void
   removeFrame(frameId: string): void
   renameCanvasLocal(name: string): void
+  setThumbnailLocal(frameId: string | null): void
   closeSharingLocal(): void
   /** upsert (doc set) or remove (doc null) a style guide on the open canvas */
   setGuidelineLocal(name: string, doc: GuidelineDoc | null): void
@@ -256,6 +267,8 @@ export interface State {
   setTokensLocal(tokens: DesignToken[], themes: string[]): void
   /** the canvas's Doop Agent team changed (a room `team` message) */
   setTeamLocal(team: AgentRole[]): void
+  /** the canvas's workspace changed its frame statuses */
+  setFrameStatusesLocal(statuses: FrameStatus[]): void
   /** pin (reference set) or unpin (null) a Memory reference on the open canvas */
   setReferenceLocal(id: string, reference: MemoryReference | null): void
   setDecisions(decisions: DesignDecision[]): void
@@ -283,16 +296,17 @@ export interface State {
   requestComposerFocus(): void
   setComposerDraft(canvasId: string, text: string): void
   setComposerSend(send: ComposerSend | null): void
-  select(id: string | null): void
+  select(id: string | null, opts?: SelectionOptions): void
   /** ⇧-click: add the frame to the selection, or drop it if already in */
-  toggleSelect(id: string): void
+  toggleSelect(id: string, opts?: SelectionOptions): void
   /** marquee: replace the selection with these frames */
-  selectMany(ids: string[]): void
+  selectMany(ids: string[], opts?: SelectionOptions): void
   /** picks a tool the caller's role allows; drawing needs edit, the
    *  Comment tool needs comment — anything else is ignored */
   setTool(tool: Tool): void
-  /** the share link changed under an open canvas: the caller's role now */
-  setRole(role: CanvasRole): void
+  /** the share link, a folder or a setting changed under an open canvas: the
+   *  caller's role now, and whether they may approve frames */
+  setRole(role: CanvasRole, approver: boolean): void
   setPanMode(v: boolean): void
   setFileDragging(v: boolean): void
   setInspectorOpen(v: boolean): void
@@ -402,6 +416,8 @@ export const useStore = create<State>((set, get) => ({
   cursors: {},
   peerViewports: {},
   activity: [],
+  activityRead: false,
+  activityJoin: 0,
   tasks: [],
   feedback: [],
   comments: [],
@@ -436,7 +452,6 @@ export const useStore = create<State>((set, get) => ({
   layersTab: 'layers',
   uiHidden: false,
   prototypeMode: false,
-  viewport: { x: 0, y: 0, zoom: 1 },
   snapGuides: [],
   rulers: readFlag(RULERS_KEY, false),
   viewOptions: readViewOptions(),
@@ -505,23 +520,25 @@ export const useStore = create<State>((set, get) => ({
       if (!s.canvas || s.stalePages[pageId] || !canvasPages(s.canvas).some((p) => p.id === pageId)) return {}
       return { stalePages: { ...s.stalePages, [pageId]: true as const } }
     }),
-  setActivePage: (id, opts) =>
-    set((s) => {
-      if (!s.canvas || !canvasPages(s.canvas).some((p) => p.id === id) || s.activePageId === id) return {}
-      return {
-        activePageId: id,
-        selectedId: null,
-        selectedIds: [],
-        selectedElement: null,
-        elementPanelOpen: false,
-        inspectorOpen: false,
-        ctxMenu: null,
-        ...(opts?.keepFollow ? {} : UNFOLLOW),
-        snapGuides: [],
-        selectedGuideId: null,
-        viewport: { x: 0, y: 0, zoom: 1 },
-      }
-    }),
+  setActivePage: (id, opts) => {
+    const s = get()
+    if (!s.canvas || !canvasPages(s.canvas).some((p) => p.id === id) || s.activePageId === id) return
+    /* the page switch lands before the camera resets, so a subscriber that sees the page change (the Stage keeps
+       each page's camera) still reads the outgoing page's camera */
+    set({
+      activePageId: id,
+      selectedId: null,
+      selectedIds: [],
+      selectedElement: null,
+      elementPanelOpen: false,
+      inspectorOpen: false,
+      ctxMenu: null,
+      ...(opts?.keepFollow ? {} : UNFOLLOW),
+      snapGuides: [],
+      selectedGuideId: null,
+    })
+    useCamera.setState({ viewport: { x: 0, y: 0, zoom: 1 } })
+  },
   setPageBackgroundLocal: (pageId, background) =>
     set((s) => {
       if (!s.canvas) return {}
@@ -608,7 +625,7 @@ export const useStore = create<State>((set, get) => ({
     if (pageId) get().setActivePage(pageId)
     set({ following: leader || !following ? following : null, followedAgent: leader?.kind === 'agent' ? leader : null })
   },
-  setViewportFollowing: (viewport) => set({ viewport }),
+  setViewportFollowing: (viewport) => useCamera.setState({ viewport }),
   setCursor: (clientId, x, y) => set((s) => ({ cursors: { ...s.cursors, [clientId]: { x, y } } })),
   setEditing: (clientId, frameId) =>
     set((s) => {
@@ -622,9 +639,19 @@ export const useStore = create<State>((set, get) => ({
       if (!p) return {}
       return { presences: { ...s.presences, [clientId]: { ...p, status: status ?? undefined } } }
     }),
-  setActivity: (activity) => set({ activity }),
+  resetActivity: () => set((s) => ({ activity: [], activityRead: false, activityJoin: s.activityJoin + 1 })),
+  takeActivity: (items, join) =>
+    set((s) => {
+      /* asked before the room joined again: lines sent while it was away may be missing */
+      if (join !== s.activityJoin) return {}
+      const known = new Set(s.activity.map((a) => a.id))
+      const joined = [...s.activity, ...items.filter((a) => !known.has(a.id))].sort((a, b) => b.at - a.at)
+      return { activity: joined.slice(0, ACTIVITY_SHOWN), activityRead: true }
+    }),
   pushActivity: (item) =>
-    set((s) => (s.activity.some((a) => a.id === item.id) ? {} : { activity: [item, ...s.activity].slice(0, 100) })),
+    set((s) =>
+      s.activity.some((a) => a.id === item.id) ? {} : { activity: [item, ...s.activity].slice(0, ACTIVITY_SHOWN) },
+    ),
   setTasks: (tasks) => set({ tasks }),
   upsertTask: (task) =>
     set((s) => {
@@ -680,12 +707,23 @@ export const useStore = create<State>((set, get) => ({
           : {}),
       }
     }),
-  patchFrameLocal: (frameId, patch) =>
+  patchFrameLocal: (frameId, patch) => get().patchFramesLocal({ [frameId]: patch }),
+  patchFramesLocal: (patches, snapGuides) =>
     set((s) => {
-      if (!s.canvas) return {}
-      const local = asSource(patch, s.canvas.components)
-      const frames = s.canvas.frames.map((f) => (f.id === frameId ? { ...f, ...local } : f))
-      return { canvas: { ...s.canvas, frames: 'z' in patch ? sortByStack(frames) : frames } }
+      /* no guides before and none now keeps the array, so the guide layer does not render again */
+      const guides = snapGuides && (snapGuides.length || s.snapGuides.length) ? { snapGuides } : {}
+      const { canvas } = s
+      if (!canvas) return guides
+      const locals = new Map<string, Partial<Frame>>()
+      for (const [frameId, patch] of Object.entries(patches)) {
+        locals.set(frameId, asSource(patch, canvas.components))
+      }
+      const frames = canvas.frames.map((f) => {
+        const local = locals.get(f.id)
+        return local ? { ...f, ...local } : f
+      })
+      const restack = Object.values(patches).some((patch) => 'z' in patch)
+      return { canvas: { ...canvas, frames: restack ? sortByStack(frames) : frames }, ...guides }
     }),
   removeFrame: (frameId) =>
     set((s) => {
@@ -703,6 +741,8 @@ export const useStore = create<State>((set, get) => ({
       }
     }),
   renameCanvasLocal: (name) => set((s) => (s.canvas ? { canvas: { ...s.canvas, name } } : {})),
+  setThumbnailLocal: (frameId) =>
+    set((s) => (s.canvas ? { canvas: { ...s.canvas, thumbnailFrameId: frameId ?? undefined } } : {})),
   closeSharingLocal: () =>
     set((s) =>
       s.canvas
@@ -738,6 +778,7 @@ export const useStore = create<State>((set, get) => ({
   setTokensLocal: (tokens, themes) =>
     set((s) => (s.canvas ? { canvas: { ...s.canvas, tokens, tokenThemes: themes } } : {})),
   setTeamLocal: (team) => set((s) => (s.canvas ? { canvas: { ...s.canvas, team } } : {})),
+  setFrameStatusesLocal: (frameStatuses) => set((s) => (s.canvas ? { canvas: { ...s.canvas, frameStatuses } } : {})),
   setReferenceLocal: (id, reference) =>
     set((s) => {
       if (!s.canvas) return {}
@@ -805,46 +846,25 @@ export const useStore = create<State>((set, get) => ({
       composerSend: s.composerSend?.status === 'error' ? null : s.composerSend,
     })),
   setComposerSend: (composerSend) => set({ composerSend }),
-  /* selecting a different frame (or deselecting) closes the Inspector — the
-     panel must not follow surface clicks, paste, or undo onto another frame.
-     Re-selecting the same frame keeps an open panel open. */
-  select: (selectedId) => {
-    const state = get()
-    const frame = state.canvas?.frames.find((f) => f.id === selectedId)
-    if (frame && state.canvas) state.setActivePage(framePageId(state.canvas, frame))
-    set((s) => {
-      const selectedIds = selectedId ? [selectedId] : []
-      return s.selectedId === selectedId
-        ? { selectedId, selectedIds }
-        : { selectedId, selectedIds, inspectorOpen: false, selectedElement: null, elementPanelOpen: false }
-    })
-  },
-  toggleSelect: (id) =>
+  select: (id, opts) => get().selectMany(id ? [id] : [], opts),
+  toggleSelect: (id, opts) =>
     set((s) => {
       const selectedIds = s.selectedIds.includes(id) ? s.selectedIds.filter((x) => x !== id) : [...s.selectedIds, id]
-      const selectedId = selectedIds[selectedIds.length - 1] ?? null
-      return selectedId === s.selectedId
-        ? { selectedIds }
-        : { selectedIds, selectedId, inspectorOpen: false, selectedElement: null, elementPanelOpen: false }
+      return frameSelection(s, selectedIds, opts)
     }),
-  selectMany: (ids) => {
+  selectMany: (ids, opts) => {
     const state = get()
     const frame = state.canvas?.frames.find((f) => f.id === ids[ids.length - 1])
     if (frame && state.canvas) state.setActivePage(framePageId(state.canvas, frame))
-    set((s) => {
-      const selectedId = ids[ids.length - 1] ?? null
-      return selectedId === s.selectedId
-        ? { selectedIds: ids }
-        : { selectedIds: ids, selectedId, inspectorOpen: false, selectedElement: null, elementPanelOpen: false }
-    })
+    set((s) => frameSelection(s, ids, opts))
   },
   setTool: (tool) => set((s) => (toolAllowed(tool, roleOf(s)) ? { tool } : {})),
-  setRole: (role) =>
+  setRole: (role, approver) =>
     set((s) => {
       if (!s.canvas) return {}
       const demoted = !roleAllows(role, 'edit')
       return {
-        canvas: { ...s.canvas, role },
+        canvas: { ...s.canvas, role, approver },
         tool: toolAllowed(s.tool, role) ? s.tool : 'select',
         /* an open Design panel or Inspector would keep offering edits */
         ...(demoted ? { inspectorOpen: false, elementPanelOpen: false } : {}),
@@ -937,7 +957,11 @@ export const useStore = create<State>((set, get) => ({
   toggleUiHidden: () => set((s) => ({ uiHidden: !s.uiHidden, ...(s.uiHidden ? {} : { selectedGuideId: null }) })),
   setPrototypeMode: (prototypeMode) => set({ prototypeMode }),
   /* every ordinary camera move (pan, zoom, fit, fly-to) is ours, so it ends a follow */
-  setViewport: (viewport) => set({ viewport, ...UNFOLLOW }),
+  setViewport: (viewport) => {
+    useCamera.setState({ viewport })
+    const s = get()
+    if (s.following || s.followedAgent) set(UNFOLLOW)
+  },
   /* fires on every pointermove during a drag — skip the no-op transitions
      so unsnapped drags don't render the (empty) guide layer each frame */
   setSnapGuides: (snapGuides) =>
@@ -996,6 +1020,18 @@ export const useStore = create<State>((set, get) => ({
   },
 }))
 
+function frameSelection(s: State, selectedIds: string[], opts?: SelectionOptions): Partial<State> {
+  const selectedId = selectedIds.at(-1) ?? null
+  if (selectedId === s.selectedId) return { selectedIds }
+  return {
+    selectedIds,
+    selectedId,
+    inspectorOpen: !!selectedId && !!opts?.keepInspector && s.inspectorOpen,
+    selectedElement: null,
+    elementPanelOpen: false,
+  }
+}
+
 /** The picked elements' selectors in `selectedElement`'s frame, the primary
  *  last; empty when nothing is picked. A path that set the primary alone
  *  leaves a stale list behind, which counts as a set of one. */
@@ -1019,6 +1055,12 @@ export function canEditOpenCanvas(s: Pick<State, 'canvas'>): boolean {
 /** May the caller comment on the open canvas? */
 export function canCommentOpenCanvas(s: Pick<State, 'canvas'>): boolean {
   return roleAllows(roleOf(s), 'comment')
+}
+
+/** May the caller mark the open canvas's frames approved? Editors may, unless
+ *  the workspace keeps approval to approvers (server/access.ts canApproveCanvas). */
+export function canApproveOpenCanvas(s: Pick<State, 'canvas'>): boolean {
+  return canEditOpenCanvas(s) && s.canvas?.approver !== false
 }
 
 /** Select, Hand and the Comment tool for commenters; every tool for editors. */

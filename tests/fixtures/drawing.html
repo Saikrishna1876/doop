@@ -11,6 +11,7 @@
       import { createRoot } from 'react-dom/client'
       import { Stage } from '/src/components/Stage.tsx'
       import { useStore } from '/src/lib/store.ts'
+      import { useCamera } from '/src/lib/camera.ts'
       import { undo, redo } from '/src/lib/history.ts'
       import { formatSelectionText } from '/src/lib/layerEdits.ts'
       import { TooltipProvider } from '/src/components/ui/tooltip.tsx'
@@ -23,7 +24,7 @@
         seed: (canvas) => useStore.getState().setCanvas(canvas),
         comments: (comments) => useStore.getState().setComments(comments),
         viewport: (viewport) => useStore.getState().setViewport(viewport),
-        camera: () => useStore.getState().viewport,
+        camera: () => useCamera.getState().viewport,
         /* a collaborator's cursor at a world point */
         peer: (cursor) =>
           useStore.setState({

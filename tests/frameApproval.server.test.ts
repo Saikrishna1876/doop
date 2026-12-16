@@ -86,6 +86,8 @@ it('attributes approvals to the signed-in person, broadcasts them and records ac
     const approved: Frame = await response.json()
     expect(approved.approval).toEqual({
       status: 'ready_for_dev',
+      statusId: 'approved',
+      category: 'approved',
       approvedBy: 'Review Owner',
       approvedByUserId: canvas.ownerId,
       approvedAt: expect.any(Number),
@@ -96,7 +98,7 @@ it('attributes approvals to the signed-in person, broadcasts them and records ac
       .poll(() => messages.some((m) => m.type === 'frame:updated' && m.frame.approval?.status === 'ready_for_dev'))
       .toBe(true)
     await expect
-      .poll(() => messages.some((m) => m.type === 'activity' && m.item.message.includes('ready for dev')))
+      .poll(() => messages.some((m) => m.type === 'activity' && m.item.message.includes('to Approved')))
       .toBe(true)
     const draft: Frame = await (await approval(approved, 'draft')).json()
     expect(draft.approval).toBeNull()
@@ -127,7 +129,9 @@ it.each([{ html: '<p>Updated design</p>' }, { width: 800 }, { height: 600 }])(
     const { frame } = await create()
     const approved = await approve(frame)
     const edited: Frame = await (await owner.patch(`/api/frames/${frame.id}`, patch)).json()
-    expect(edited.approval).toEqual({ ...approved.approval, status: 'needs_review' })
+    /* back to the first review status, the sign-off it lost kept as attribution */
+    const { statusId: _statusId, ...signOff } = approved.approval!
+    expect(edited.approval).toEqual({ ...signOff, status: 'needs_review', category: 'review', reopened: true })
     const again = await approve(edited)
     expect(again.approval).toMatchObject({ status: 'ready_for_dev', approvedFrameUpdatedAt: edited.updatedAt })
   },

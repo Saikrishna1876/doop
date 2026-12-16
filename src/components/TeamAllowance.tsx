@@ -3,13 +3,14 @@ import { api, ApiError } from '../lib/api'
 import type { Allowance } from '../lib/api'
 import { posthog } from '../lib/posthog'
 import { useStore } from '../lib/store'
-import { navigate } from '../App'
+import { navigate } from '../lib/navigate'
 import { Button } from './ui/button'
 import { Pressable } from './ui/pressable'
 import { Modal, ModalActions, ModalLede, ModalTitle } from './ui/modal'
 import { ACCOUNT_KIND_LABELS } from '../../shared/modelMenu'
-import type { RunnerProvider } from '../../shared/agentRunner'
+import { RUNNER_NAMES, type RunnerProvider } from '../../shared/agentRunner'
 import { isCustomProviderKind } from '../../shared/customProvider'
+import { isLocalProvider } from '../../shared/localAgent'
 import { t as translate, useT, type Translate } from '../lib/i18n'
 
 /**
@@ -43,6 +44,7 @@ function byoText(allowance: Allowance, t: Translate, provider: RunnerProvider | 
   const kind = provider ?? allowance.byoKind
   if (kind === 'gemini-cloud') return t('home.meterGeminiCloud')
   if (kind === 'claude-local') return t('home.meterClaudeLocal')
+  if (isLocalProvider(kind)) return t('home.meterCliAgent', { agent: RUNNER_NAMES[kind] })
   if (kind === 'chatgpt' || !kind) return t('home.meterChatgpt')
   if (isCustomProviderKind(kind)) {
     const custom = (provider ? name : undefined) ?? allowance.byoName
@@ -109,7 +111,7 @@ export function LimitWall({
             onClick={() => {
               posthog.capture('resident_limit_connect_clicked')
               /* carry the canvas so Settings can send them straight back */
-              navigate(`/settings?from=${encodeURIComponent(`/c/${canvasId}`)}`)
+              navigate(`/settings?pane=agent&from=${encodeURIComponent(`/c/${canvasId}`)}`)
             }}
           >
             {t('home.wallConnectButton')}

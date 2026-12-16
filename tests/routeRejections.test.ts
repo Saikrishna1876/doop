@@ -66,6 +66,21 @@ describe('an async handler that rejects', () => {
         throw new Error('in a router')
       }),
     )
+    const canvasRoutes = express.Router()
+    canvasRoutes.get('/', async () => {
+      await Promise.resolve()
+      throw new Error('at a router’s root')
+    })
+    canvasRoutes.post('/:id/pages/:pageId/duplicate', async () => {
+      await Promise.resolve()
+      throw new Error('in a router, under a canvas')
+    })
+    app.use('/api/canvases', canvasRoutes)
+    app.delete('/api/canvases/:id/guides/:guideId', async () => {
+      await Promise.resolve()
+      throw new Error('on the app, under a canvas')
+    })
+    app.get('/api/stale/:id', (_req, _res, next) => next())
     app.use('/middleware', async () => {
       await Promise.resolve()
       throw new Error('in middleware')
@@ -98,7 +113,7 @@ describe('an async handler that rejects', () => {
     const logged = vi.mocked(console.error)
     logged.mockClear()
     await fetchWithin('/rejects?code=secret-sign-in-code')
-    expect(logged).toHaveBeenCalledWith('[route-error] GET /rejects', expect.any(Error))
+    expect(logged).toHaveBeenCalledWith('[error] route.unhandled GET /rejects', expect.any(Error))
     expect(JSON.stringify(logged.mock.calls)).not.toContain('secret-sign-in-code')
   })
 
@@ -113,6 +128,39 @@ describe('an async handler that rejects', () => {
       const res = await fetchWithin(path)
       expect(res.status, path).toBe(500)
       expect(await res.json()).toEqual({ error: INTERNAL_ERROR })
+    }
+  })
+
+  /* Express restores `baseUrl` and `params` when an error leaves a router, and keeps only the
+     router-relative `route.path`: the report must still name the whole route and the canvas */
+  it.each([
+    /* a mount the route list does not know keeps the route, and no word of its own */
+    ['GET', '/mounted/rejects', '[error] route.unhandled GET /:id/rejects'],
+    ['GET', '/api/canvases?x=1', '[error] route.unhandled GET /api/canvases'],
+    [
+      'POST',
+      '/api/canvases/Ab3_xY-9kQ/pages/p_1/duplicate',
+      '[error] route.unhandled POST /api/canvases/:id/pages/:pageId/duplicate canvas=Ab3_xY-9kQ',
+    ],
+    [
+      'DELETE',
+      '/api/canvases/Ab3_xY-9kQ/guides/g_1',
+      '[error] route.unhandled DELETE /api/canvases/:id/guides/:guideId canvas=Ab3_xY-9kQ',
+    ],
+    /* no route matched: the path with its ids taken out, never as it was asked for */
+    ['GET', '/middleware/Ab3_xY-9kQ/reviewer', '[error] route.unhandled GET /:id/:id/:id'],
+    /* a route that passed the request on is not the one that failed */
+    ['GET', '/api/stale/Ab3_xY-9kQ', null],
+  ])('logs %s %s under its whole route', async (method, path, line) => {
+    const logged = vi.mocked(console.error)
+    logged.mockClear()
+    const res = await fetchWithin(path, { method })
+    if (line === null) {
+      expect(res.status).toBe(404)
+      expect(logged).not.toHaveBeenCalled()
+    } else {
+      expect(res.status).toBe(500)
+      expect(logged).toHaveBeenCalledWith(line, expect.any(Error))
     }
   })
 

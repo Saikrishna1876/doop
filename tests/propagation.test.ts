@@ -1,15 +1,17 @@
+import { activityOf, saveActivity } from './support/activityLog.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../server/db/persist.ts', () => ({
   saveCanvas: () => {},
   refreshAssetRefs: () => {},
   saveFrame: () => {},
-  saveActivity: () => {},
+  saveActivity: (...args: Parameters<typeof saveActivity>) => saveActivity(...args),
   saveFrameVersion: () => {},
   saveTask: () => {},
   saveComponent: () => {},
   deleteComponent: () => {},
   frameWritePending: () => false,
+  componentWritePending: () => false,
 }))
 
 /* what a write landing while a frame is being prepared looks like: the hook runs inside the prepare */
@@ -288,7 +290,7 @@ describe('the propagation queue', () => {
     expect(perFrame.size).toBe(7)
     expect([...perFrame.values()].every((count) => count === 1)).toBe(true)
     expect(framed(frames[1]!.id)).toContain('btn e')
-    const lines = actions.getActivity(canvas.id).filter((item) => item.message.startsWith('updated “Button”'))
+    const lines = activityOf(canvas.id).filter((item) => item.message.startsWith('updated “Button”'))
     expect(lines).toHaveLength(1)
     expect(lines[0]!.message).toBe('updated “Button” in 7 frames')
   })

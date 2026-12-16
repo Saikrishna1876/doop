@@ -10,8 +10,10 @@ import {
 import { sameMarkup, sameMarkupList } from '../shared/attrAngles.ts'
 import type { Canvas } from '../shared/types.ts'
 import { libraryLandingPageId } from '../shared/pages.ts'
+import { workspaceCanvasIds } from './accessReads.ts'
 import * as persist from './db/persist.ts'
 import { afterCommit, recordUndo } from './journal.ts'
+import * as folders from './folders.ts'
 import { store } from './store.ts'
 import { getWorkspace, isActive } from './workspaces.ts'
 
@@ -19,7 +21,8 @@ import { getWorkspace, isActive } from './workspaces.ts'
  * Workspace component libraries: what each library canvas has published, and
  * how a canvas in the same workspace takes a published component up. A canvas
  * is a library while it has published snapshots; it serves the workspace it is
- * in. Mirrored in memory like components, since frame writes read it.
+ * in, unless it sits in a private folder: then only that folder (`serves`).
+ * Mirrored in memory like components, since frame writes read it.
  * Spec: .context/specs/workspace-component-library.md.
  */
 
@@ -56,6 +59,13 @@ export function isLibrary(canvasId: string): boolean {
   return publishedOn(canvasId).length > 0
 }
 
+/** Every canvas of a workspace, listed from Postgres: the canvases asked whether they use one
+ *  of its libraries (server/componentActions.ts `libraryConsumers`). */
+export async function workspaceCanvases(workspaceId: string): Promise<Canvas[]> {
+  const ids = await workspaceCanvasIds(workspaceId)
+  return ids.flatMap((id) => store.getCanvas(id) ?? [])
+}
+
 /** Where a library canvas opens: see `libraryLandingPageId`. Reads frame
  *  metadata only, so it needs no frame HTML loaded. */
 export function landingPageOf(canvas: Canvas): string | undefined {
@@ -84,27 +94,54 @@ export interface Library {
   components: LibraryComponent[]
 }
 
+type LibraryUser = Pick<Canvas, 'id' | 'workspaceId' | 'folderId'>
+
+/** The top-level folder a canvas is filed under: null on its workspace's top
+ *  level, undefined when its folder is gone. */
+function rootOf(canvas: Pick<Canvas, 'folderId'>) {
+  return canvas.folderId ? folders.rootFolder(canvas.folderId) : null
+}
+
+/** Does this library canvas serve that one? Only inside one workspace, and
+ *  never past the folder that hides it: a library the whole workspace can open
+ *  (its top level, or a top-level folder open to everyone) serves all of it,
+ *  one in a private folder only the canvases under that same folder, so its
+ *  components never reach people the folder keeps it from. It goes by the
+ *  canvas, like fonts, so a guest editing a canvas has its libraries too. */
+export function serves(source: Pick<Canvas, 'workspaceId' | 'folderId'>, canvas: LibraryUser): boolean {
+  if (!canvas.workspaceId || source.workspaceId !== canvas.workspaceId) return false
+  const root = rootOf(source)
+  if (root === null) return true
+  if (!root) return false
+  return root.access !== 'none' || rootOf(canvas)?.id === root.id
+}
+
 /** The libraries a canvas designs with: every other canvas of its workspace
- *  that has published. It goes by the canvas, like fonts, so a guest editing a
- *  workspace canvas has its library too. */
-export function librariesForCanvas(canvas: Pick<Canvas, 'id' | 'workspaceId'>): Library[] {
+ *  that has published and serves it (`serves`). */
+export function librariesForCanvas(canvas: LibraryUser): Library[] {
   if (libraryBlock(canvas)) return []
-  const libraries: Library[] = []
+  return libraries(canvas.workspaceId, (source) => source.id !== canvas.id && serves(source, canvas))
+}
+
+/** Every library of a workspace, wherever it is filed, for its settings page,
+ *  which shows each person the ones they can open. */
+export function librariesOfWorkspace(workspaceId: string): Library[] {
+  if (libraryBlock({ workspaceId })) return []
+  return libraries(workspaceId, () => true)
+}
+
+function libraries(workspaceId: string | undefined, keep: (source: Canvas) => boolean): Library[] {
+  const found: Library[] = []
   for (const [canvasId, components] of published) {
-    if (canvasId === canvas.id || !components.length) continue
+    if (!components.length) continue
     const source = store.getCanvas(canvasId)
-    if (!source || source.workspaceId !== canvas.workspaceId) continue
+    if (!source || source.workspaceId !== workspaceId || !keep(source)) continue
     /* a component its library has deleted is published only as what others are built from
        (see `publication`): it comes along with them, and is not offered on its own */
     const offered = components.filter((entry) => !isDeleted(source.components?.find((def) => def.id === entry.id)))
-    if (offered.length) libraries.push({ canvasId, name: source.name, components: offered })
+    if (offered.length) found.push({ canvasId, name: source.name, components: offered })
   }
-  return libraries.sort((a, b) => a.name.localeCompare(b.name))
-}
-
-/** Every library of a workspace, for its settings page. */
-export function librariesOfWorkspace(workspaceId: string): Library[] {
-  return librariesForCanvas({ id: '', workspaceId })
+  return found.sort((a, b) => a.name.localeCompare(b.name))
 }
 
 function matches(snapshot: LibraryComponent, ref: string): boolean {
@@ -112,7 +149,7 @@ function matches(snapshot: LibraryComponent, ref: string): boolean {
 }
 
 /** Published components a canvas could use under this name or id, across its libraries. */
-export function findInLibraries(canvas: Pick<Canvas, 'id' | 'workspaceId'>, ref: string): LibraryComponent[] {
+export function findInLibraries(canvas: LibraryUser, ref: string): LibraryComponent[] {
   return librariesForCanvas(canvas).flatMap((library) => library.components.filter((entry) => matches(entry, ref)))
 }
 
@@ -121,10 +158,10 @@ function publishedSnapshot(canvasId: string, componentId: string): LibraryCompon
 }
 
 /** The snapshot a linked definition follows, while its library still serves this canvas. */
-export function originOf(canvas: Pick<Canvas, 'id' | 'workspaceId'>, def: ComponentDef): LibraryComponent | undefined {
+export function originOf(canvas: LibraryUser, def: ComponentDef): LibraryComponent | undefined {
   if (!def.source?.library) return undefined
   const source = store.getCanvas(def.source.canvasId)
-  if (!source || source.workspaceId !== canvas.workspaceId || !canvas.workspaceId) return undefined
+  if (!source || !serves(source, canvas)) return undefined
   return publishedSnapshot(def.source.canvasId, def.source.componentId)
 }
 

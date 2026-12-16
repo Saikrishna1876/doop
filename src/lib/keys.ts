@@ -51,8 +51,10 @@ export function isMenuTarget(target: EventTarget | null): boolean {
 
 /** ⌘. (Ctrl+. elsewhere): Figma's "hide UI" — only the bare chord, so
  *  ⌘⇧. and ⌥-variants stay free for the browser and the OS. */
-export function isHideUiShortcut(e: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'>) {
-  return e.key === '.' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey
+export function isHideUiShortcut(
+  e: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'> & { code?: string },
+) {
+  return pressedKey(e) === '.' && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey
 }
 
 /** An Enter that only confirms an IME composition (Chinese, Japanese,
@@ -100,11 +102,35 @@ export function isControlTarget(target: EventTarget | null): boolean {
   )
 }
 
-/** The event's key, lowercased; '' when it carries none. Chrome's autofill and
- *  password managers dispatch `keydown` / `keyup` events with no `key` at all,
- *  despite the DOM type saying it is always a string. */
-export function pressedKey(e: { key?: string }): string {
-  return (e.key ?? '').toLowerCase()
+/** The Latin character of each printable physical key, as a US keyboard types it. */
+const LATIN_BY_CODE: Readonly<Record<string, string>> = {
+  ...Object.fromEntries(Array.from('abcdefghijklmnopqrstuvwxyz', (c) => [`Key${c.toUpperCase()}`, c])),
+  ...Object.fromEntries(Array.from('0123456789', (d) => [`Digit${d}`, d])),
+  Backquote: '`',
+  Minus: '-',
+  Equal: '=',
+  BracketLeft: '[',
+  BracketRight: ']',
+  Backslash: '\\',
+  Semicolon: ';',
+  Quote: "'",
+  Comma: ',',
+  Period: '.',
+  Slash: '/',
+}
+
+/** The key a shortcut reads, lowercased; '' when the event carries none
+ *  (Chrome's autofill and password managers dispatch `keydown` / `keyup`
+ *  events with no `key` at all, despite the DOM type). A Latin character is
+ *  taken as typed, so AZERTY's A and Dvorak's J are their own letters. A
+ *  character outside ASCII (a Cyrillic or Greek layout, a ⌥ symbol on a Mac)
+ *  falls back to the Latin label of the physical key, as Figma reads it, so
+ *  ⇧R on a Russian keyboard (⇧К) is still ⇧R. Named keys (Escape, Enter)
+ *  pass through. */
+export function pressedKey(e: { key?: string; code?: string }): string {
+  const key = (e.key ?? '').toLowerCase()
+  if (key.length !== 1 || key <= '~') return key
+  return (e.code && Object.hasOwn(LATIN_BY_CODE, e.code) && LATIN_BY_CODE[e.code]) || key
 }
 
 type Chord = Pick<KeyboardEvent, 'key' | 'code' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'>
@@ -121,8 +147,9 @@ export type ReorderMove = 'forward' | 'backward' | 'front' | 'back'
  *  held macOS types another character for the bracket keys. */
 export function reorderShortcut(e: Chord): ReorderMove | null {
   if (!(e.metaKey || e.ctrlKey) || e.shiftKey) return null
-  const right = e.key === ']' || e.code === 'BracketRight'
-  const left = e.key === '[' || e.code === 'BracketLeft'
+  const key = pressedKey(e)
+  const right = key === ']' || e.code === 'BracketRight'
+  const left = key === '[' || e.code === 'BracketLeft'
   if (!right && !left) return null
   if (e.altKey) return right ? 'front' : 'back'
   return right ? 'forward' : 'backward'

@@ -14,6 +14,8 @@ const hooks = vi.hoisted(() => ({
   deleteWebhook: vi.fn(async (_userId: string, _id: string, _canvasId?: string) => true),
   testWebhook: vi.fn(async (_userId: string, _id: string, _canvasId?: string) => ({ ok: true, status: 200 })),
 }))
+/* access reads from the server's memory: there is no database here */
+vi.mock('../server/accessReads.ts', () => import('./memoryAccess.ts'))
 vi.mock('../server/webhooks.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../server/webhooks.ts')>()),
   ...hooks,

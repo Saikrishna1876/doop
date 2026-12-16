@@ -9,14 +9,14 @@ import storybookLogo from './brand/storybook.svg'
 /**
  * Every third-party logo the product wears, from one place. A mark is a
  * square `size` px box with the brand's glyph centred in it, drawn in the
- * brand's own colours where it has them (Figma, Google, Gemini, Meta,
+ * brand's own colors where it has them (Figma, Google, Gemini, Meta,
  * Photoshop, Canva, Slack, Linear, Microsoft) and in `currentColor` where the brand
- * itself asks for the text colour (GitHub, OpenAI, Cursor, OpenRouter, Apple,
+ * itself asks for the text color (GitHub, OpenAI, Cursor, OpenRouter, Apple,
  * Grok, opencode, Pi).
- * DeepSeek wears its whale blue; Kimi's K takes the text colour beside its
+ * DeepSeek wears its whale blue; Kimi's K takes the text color beside its
  * blue dot.
  * Claude's default is Anthropic's terracotta; `color` overrides any of the
- * single-colour marks.
+ * single-color marks.
  *
  * Paths: Simple Icons (CC0) for Claude, OpenAI, Cursor and GitHub; Lobe Icons
  * (MIT) for DeepSeek and Kimi; the
@@ -53,7 +53,7 @@ export interface BrandMarkProps {
   brand: Brand
   /** the square the mark fills, in px: 16 in logo rows, 18 on sign-in buttons, 24 on picker tiles */
   size?: number
-  /** fill for the single-colour marks; the multi-colour ones ignore it */
+  /** fill for the single-color marks; the multi-color ones ignore it */
   color?: string
   className?: string
 }
@@ -123,7 +123,7 @@ const GROK_PATH =
 /** Pi's three blocks (pi.dev favicon). */
 const PI_PATH = 'M420 280H280V140H0V0H420V280ZM560 560H420V280H560V560ZM140 560H0V140H140V280H280V420H140V560Z'
 
-/** Mistral's stacked-bar M, in its own five colours from gold to red (the
+/** Mistral's stacked-bar M, in its own five colors from gold to red (the
  *  brand's 2025 mark; the rows as separate paths so the gradient reads at
  *  any size). */
 const MISTRAL_M: ReadonlyArray<readonly [string, string]> = [
@@ -143,7 +143,7 @@ interface GlyphProps {
   className?: string
 }
 
-/** a single-path mark on the 24 grid, in `color` or the text colour */
+/** a single-path mark on the 24 grid, in `color` or the text color */
 function path(d: string, defaultColor = 'currentColor') {
   return function Glyph({ size, color, className }: GlyphProps) {
     return (
@@ -184,7 +184,7 @@ function tiled(src: string, background: string, ratio: number) {
   }
 }
 
-/** a single-colour mark drawn on its own grid, in `color` or the text colour */
+/** a single-color mark drawn on its own grid, in `color` or the text color */
 function grid(d: string, viewBox: string) {
   return function Glyph({ size, color, className }: GlyphProps) {
     return (
@@ -203,7 +203,7 @@ function grid(d: string, viewBox: string) {
 }
 
 /** opencode's frame with the lower block filled in a quiet step of the same
- *  colour, as its light and dark logos draw it (opencode brand assets); the
+ *  color, as its light and dark logos draw it (opencode brand assets); the
  *  240×300 mark is padded to a square. */
 function OpenCode({ size, color, className }: GlyphProps) {
   return (
@@ -221,7 +221,7 @@ function OpenCode({ size, color, className }: GlyphProps) {
   )
 }
 
-/** Mistral's M in its five row colours, on the 24 grid. */
+/** Mistral's M in its five row colors, on the 24 grid. */
 function Mistral({ size, className }: GlyphProps) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" className={cn('flex-none', className)} aria-hidden>
@@ -304,7 +304,7 @@ function GeminiGradient({ id }: { id: string }) {
   )
 }
 
-/** OpenRouter's OR in the text colour; its black tile is the AppIcon's. */
+/** OpenRouter's OR in the text color; its black tile is the AppIcon's. */
 function OpenRouter({ size, color = 'currentColor', className }: GlyphProps) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" className={cn('flex-none', className)} aria-hidden>
@@ -313,7 +313,7 @@ function OpenRouter({ size, color = 'currentColor', className }: GlyphProps) {
   )
 }
 
-/** Kimi's K in the text colour under its blue dot. */
+/** Kimi's K in the text color under its blue dot. */
 function Kimi({ size, color = 'currentColor', className }: GlyphProps) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" className={cn('flex-none', className)} aria-hidden>
@@ -380,6 +380,7 @@ export type AppIconBrand =
   | 'codex'
   | 'cursor'
   | 'mistral'
+  | 'opencode'
   | 'mcp'
   | 'headless'
   | 'github'
@@ -402,7 +403,8 @@ const APP_TILE_SHADOW =
 /** A tile's fill and what it carries: a `glyph` drawn on the 24 grid at 56%
  *  of the side, or `art` that sizes itself (a chrome glyph, a full-bleed mark). */
 type AppTile =
-  { tile: string; glyph: (gradientId: string) => JSX.Element } | { tile: string; art: (side: number) => JSX.Element }
+  | { tile: string; glyph: (gradientId: string) => JSX.Element }
+  | { tile: string; art: (side: number) => JSX.Element }
 
 /** A chrome glyph on a tile (white unless told), at the chrome's own hairline. */
 function chromeGlyph(Glyph: typeof WebIcon, color = '#fff') {
@@ -467,12 +469,14 @@ const APP_TILES: Record<AppIconBrand, AppTile> = {
       </>
     ),
   },
+  /* opencode's frame reversed out of its near-black */
+  opencode: { tile: '#131010', art: (side) => <OpenCode size={Math.round(side * 0.56)} color="#fff" /> },
   /* any other MCP client: no brand of its own, so a plain tile */
   mcp: { tile: '#fff', art: chromeGlyph(PuzzleIcon, '#111') },
   /* a headless agent or server: a plain tile, like any other MCP client */
   headless: { tile: '#fff', art: chromeGlyph(ServerIcon, '#111') },
   github: { tile: '#111', glyph: () => <path fill="#fff" d={GITHUB_PATH} /> },
-  /* Figma's own app icon: the five colours on near-black */
+  /* Figma's own app icon: the five colors on near-black */
   figma: { tile: '#1e1e1e', art: (side) => <Figma size={Math.round(side * 0.56)} /> },
   /* the letters alone on Adobe's tile, at the size the app icon draws them */
   photoshop: {

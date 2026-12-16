@@ -56,7 +56,7 @@ const render = () =>
 const field = () => host.querySelector<HTMLInputElement>('input[aria-label="Background"]')!
 const background = (id: string) => useStore.getState().canvas?.pages?.find((p) => p.id === id)?.background
 
-it('shows the active page and its colour, and follows the page in view', async () => {
+it('shows the active page and its color, and follows the page in view', async () => {
   await render()
   expect(host.textContent).toContain('Home')
   expect(field().value).toBe('#1e1e1e')

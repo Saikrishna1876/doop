@@ -16,7 +16,7 @@ const ICONIFY_ENDPOINT = 'https://api.iconify.design'
 const FETCH_TIMEOUT_MS = 10_000
 const MAX_ICON_BYTES = 256 * 1024
 const CACHE_LIMIT = 4000
-/** Iconify fetches at once, and how many more may wait: a burst of new colours cannot pile up work. */
+/** Iconify fetches at once, and how many more may wait: a burst of new colors cannot pile up work. */
 const MAX_ACTIVE = 16
 const MAX_WAITING = 64
 

@@ -1,4 +1,5 @@
 import type express from 'express'
+import { reportError } from './errorReports.ts'
 
 /* What every route shares at the HTTP edge. Express 5 passes a rejected promise from any handler
    or middleware on to the error handlers (a handler that catches its own errors answers as it
@@ -46,8 +47,9 @@ function errorBody(error: unknown, status: number): { error: string } {
 export const routeErrorAnswer: express.ErrorRequestHandler = (error, req, res, next) => {
   if (res.headersSent && !res.writableEnded) return next(error)
   const status = errorStatus(error)
-  /* the path only: a query can carry secrets (an OAuth callback's code and state) */
-  if (status >= 500) console.error(`[route-error] ${req.method} ${req.originalUrl.split('?')[0]}`, error)
+  /* logged and reported with the route's pattern only: a query can carry secrets (an OAuth
+     callback's code and state) */
+  if (status >= 500) reportError(error, { where: 'route.unhandled', req, status })
   if (res.writableEnded) return
   res.status(status).json(errorBody(error, status))
 }

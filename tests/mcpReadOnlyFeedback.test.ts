@@ -9,13 +9,18 @@ import type { Canvas, Frame, TaskFeedback } from '../shared/types.ts'
 /* A tool annotated readOnlyHint: true must not write. Claiming human feedback
  * writes (deliveredAt, claimedBy, a broadcast), so reads only announce it and
  * the tools that change the canvas keep claiming. */
+/* access reads from the server's memory: there is no database here */
+vi.mock('../server/accessReads.ts', () => import('./memoryAccess.ts'))
 vi.mock('../server/db/persist.ts', () => ({
+  readTasks: async () => ({ tasks: [], feedback: [] }),
   refreshAssetRefs: () => {},
   saveFrame: () => {},
   saveCanvas: () => {},
   saveTask: () => {},
   saveFeedback: () => {},
   saveComment: () => {},
+  readComments: async () => [],
+  hasOpenAgentComments: async () => false,
   saveActivity: () => {},
   saveDecision: () => {},
   saveProposal: () => {},
@@ -78,7 +83,7 @@ beforeEach(() => {
   vi.spyOn(store, 'getCanvas').mockImplementation((id: string) => (id === CANVAS.id ? CANVAS : undefined))
   vi.spyOn(store, 'getFrame').mockImplementation((id: string) => (id === FRAME.id ? FRAME : undefined))
   vi.spyOn(actions, 'heartbeatAgent').mockImplementation(() => {})
-  vi.spyOn(actions, 'getTasks').mockReturnValue([])
+  vi.spyOn(actions, 'tasks').mockResolvedValue([])
 })
 
 describe('human feedback on read-only MCP tools', () => {
@@ -86,7 +91,7 @@ describe('human feedback on read-only MCP tools', () => {
     ['get_canvas', { canvas_id: CANVAS.id, agent_name: 'Claude' }],
     ['get_frame', { frame_id: FRAME.id, agent_name: 'Claude' }],
   ])('%s announces open feedback without claiming it', async (tool, args) => {
-    vi.spyOn(actions, 'openFeedbackFor').mockReturnValue([FEEDBACK])
+    vi.spyOn(actions, 'openFeedbackFor').mockResolvedValue([FEEDBACK])
     const take = vi.spyOn(actions, 'takeFeedbackFor')
     const { client, close } = await connect()
     try {
@@ -102,7 +107,7 @@ describe('human feedback on read-only MCP tools', () => {
 
   it('still claims and delivers feedback on a tool that changes the canvas', async () => {
     vi.spyOn(actions, 'updateFrame').mockReturnValue(FRAME)
-    const take = vi.spyOn(actions, 'takeFeedbackFor').mockReturnValue([FEEDBACK])
+    const take = vi.spyOn(actions, 'takeFeedbackFor').mockResolvedValue([FEEDBACK])
     const { client, close } = await connect()
     try {
       const raw = await callText(client, 'edit_frame_html', {
@@ -142,7 +147,7 @@ describe('human feedback on read-only MCP tools', () => {
     vi.spyOn(actions, 'renameCanvas').mockReturnValue(CANVAS)
     vi.spyOn(actions, 'setPageBackground').mockReturnValue([{ id: 'c1:page1', name: 'Page 1' }])
     vi.spyOn(actions, 'setFlowStart').mockReturnValue([{ id: 'c1:page1', name: 'Page 1', startFrameId: FRAME.id }])
-    const take = vi.spyOn(actions, 'takeFeedbackFor').mockReturnValue([FEEDBACK])
+    const take = vi.spyOn(actions, 'takeFeedbackFor').mockResolvedValue([FEEDBACK])
     const { client, close } = await connect()
     try {
       const raw = await callText(client, tool, args)
@@ -158,21 +163,19 @@ describe('human feedback on read-only MCP tools', () => {
 })
 
 describe('openFeedbackFor', () => {
-  it('lists what takeFeedbackFor would claim and leaves it unclaimed', () => {
+  it('lists what takeFeedbackFor would claim and leaves it unclaimed', async () => {
     const entry: TaskFeedback = { ...FEEDBACK, id: 'fb-real', canvasId: 'c-open' }
     const empty = new Map()
     actions.hydrateLogs({
       tasks: empty,
       feedback: new Map([['c-open', [entry]]]),
-      comments: empty,
-      activity: empty,
       decisions: empty,
       proposals: empty,
     })
-    expect(actions.openFeedbackFor('c-open', { name: 'Claude' }).map((f) => f.id)).toEqual(['fb-real'])
+    expect((await actions.openFeedbackFor('c-open', { name: 'Claude' })).map((f) => f.id)).toEqual(['fb-real'])
     expect(entry.deliveredAt).toBeUndefined()
-    expect(actions.takeFeedbackFor('c-open', { name: 'Claude' }).map((f) => f.id)).toEqual(['fb-real'])
+    expect((await actions.takeFeedbackFor('c-open', { name: 'Claude' })).map((f) => f.id)).toEqual(['fb-real'])
     expect(entry.claimedBy).toBe('Claude')
-    expect(actions.openFeedbackFor('c-open', { name: 'Claude' })).toEqual([])
+    expect(await actions.openFeedbackFor('c-open', { name: 'Claude' })).toEqual([])
   })
 })

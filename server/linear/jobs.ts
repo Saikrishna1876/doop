@@ -240,10 +240,10 @@ async function dispatch(session: Session) {
     })
     if (!committed) return
     store.init([canvas])
-    actions.publishQueuedCard(canvas.id, card)
+    await actions.publishQueuedCard(canvas.id, card)
     const [latest] = await db.select().from(linearSessions).where(eq(linearSessions.id, session.id))
     if (latest?.status !== 'running') {
-      actions.failCard(canvas.id, card.id, 'The Linear design session was stopped.')
+      await actions.failCard(canvas.id, card.id, 'The Linear design session was stopped.')
       return
     }
     const { onFeedback } = await import('../resident.ts')
@@ -284,7 +284,7 @@ async function processSession(session: Session) {
     if (await isBanned(installation.userId)) {
       // Access was revoked after the request was queued: stop the installer's work and say why.
       const rows = await db.transaction((tx) => cancelStoredSessions(tx, installation.organizationId, SUSPENDED))
-      stopPublishedCards(rows, SUSPENDED)
+      await stopPublishedCards(rows, SUSPENDED)
       const [latest] = await db.select().from(linearSessions).where(eq(linearSessions.id, session.id))
       if (!latest) return
       session = latest
@@ -317,7 +317,7 @@ async function processSession(session: Session) {
         )
         await db.update(linearSessions).set({ linked: true }).where(eq(linearSessions.id, session.id))
       }
-      const card = actions.getTasks(session.canvasId).find((task) => task.id === session.taskId)
+      const card = await actions.task(session.canvasId, session.taskId)
       // The run's hour starts at dispatch: a request may queue behind the concurrency limit for longer.
       if (
         card?.failedAt ||
@@ -332,7 +332,7 @@ async function processSession(session: Session) {
           error: success ? null : 'The design did not finish. Open the canvas to inspect the work and retry in Doop.',
         }
         if (!success && card && !card.failedAt && !card.endedAt) {
-          actions.failCard(session.canvasId!, card.id, 'Linear design session timed out.')
+          await actions.failCard(session.canvasId!, card.id, 'Linear design session timed out.')
         }
         const updated = await db
           .update(linearSessions)
@@ -382,16 +382,16 @@ async function cancelStoredSessions(tx: Pick<Db, 'update'>, organizationId: stri
   return rows
 }
 
-function stopPublishedCards(rows: Session[], reason: string) {
+async function stopPublishedCards(rows: Session[], reason: string) {
   for (const session of rows) {
-    if (session.canvasId && session.taskId) actions.failCard(session.canvasId, session.taskId, reason)
+    if (session.canvasId && session.taskId) await actions.failCard(session.canvasId, session.taskId, reason)
   }
 }
 
 /** A stop affects only this installation's own persisted jobs. */
 export async function cancelSessions(organizationId: string, reason: string, id?: string) {
   const rows = await db.transaction((tx) => cancelStoredSessions(tx, organizationId, reason, id))
-  stopPublishedCards(rows, reason)
+  await stopPublishedCards(rows, reason)
 }
 
 export async function disconnectAgent(userId: string) {
@@ -409,7 +409,7 @@ export async function disconnectAgent(userId: string) {
     await tx.delete(linearInstallations).where(eq(linearInstallations.organizationId, row.organizationId))
     return stopped
   })
-  stopPublishedCards(rows, reason)
+  await stopPublishedCards(rows, reason)
 }
 
 /** Durable inbox/outbox: retries notifications, never automatically re-runs a failed design. */

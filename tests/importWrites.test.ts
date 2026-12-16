@@ -4,7 +4,10 @@ import type { Actor, ServerMessage } from '../shared/types'
 /* persistence is not under test: what the canvas write entry does with an import's writes is.
    Frame rows are only counted, to show what an undone write never stored */
 const rows = vi.hoisted(() => ({ saved: [] as string[] }))
+/* access reads from the server's memory: there is no database here */
+vi.mock('../server/accessReads.ts', () => import('./memoryAccess.ts'))
 vi.mock('../server/db/persist.ts', () => ({
+  readTasks: async () => ({ tasks: [], feedback: [] }),
   saveTask: () => {},
   saveActivity: () => {},
   saveCanvas: () => {},
@@ -14,6 +17,7 @@ vi.mock('../server/db/persist.ts', () => ({
   saveFrameVersion: () => {},
   deleteFrame: () => {},
   frameWritePending: () => false,
+  componentWritePending: () => false,
   getFrameVersion: async () => undefined,
   saveToken: () => {},
   deleteToken: () => {},
@@ -22,6 +26,8 @@ vi.mock('../server/db/persist.ts', () => ({
   settleActorFrame: () => {},
   saveFeedback: () => {},
   saveComment: () => {},
+  readComments: async () => [],
+  hasOpenAgentComments: async () => false,
   saveCommentNow: async () => {},
   saveDecision: () => {},
   saveProposal: () => {},

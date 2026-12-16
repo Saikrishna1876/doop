@@ -1,6 +1,6 @@
 [package]
 name = "doop-desktop"
-version = "0.15.2"
+version = "0.17.1"
 description = "Desktop shell for doop — a thin webview over the hosted app"
 edition = "2021"
 
@@ -37,9 +37,20 @@ rustls = { version = "0.23", default-features = false, features = ["ring"] }
 # Repositioning the traffic lights over the web app's tab strip (main.rs);
 # AppKit resets them on window events, so the shell moves them itself.
 [target.'cfg(target_os = "macos")'.dependencies]
-# MainThreadMarker, to read the event behind a menu pick (src/app_menu.rs)
+# MainThreadMarker, to read the event behind a menu pick, and the key
+# monitor that hears what fired one (src/app_menu.rs)
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSButton", "NSControl", "NSEvent", "NSResponder", "NSView", "NSWindow"] }
+objc2-app-kit = { version = "0.3", features = [
+  "NSApplication",
+  "NSButton",
+  "NSControl",
+  "NSEvent",
+  "NSResponder",
+  "NSView",
+  "NSWindow",
+  "block2",
+] }
+block2 = "0.6"
 
 [profile.release]
 strip = true

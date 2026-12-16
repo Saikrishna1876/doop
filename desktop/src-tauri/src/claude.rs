@@ -213,7 +213,7 @@ fn winget_packages(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
-type Version = (u64, u64, u64);
+pub(crate) type Version = (u64, u64, u64);
 
 /// The oldest Claude Code the runner will drive. Anything 2.1 and later is
 /// taken to speak `auth status` and `-p` stream-json with the flags run_cli
@@ -227,12 +227,12 @@ fn supported(version: Option<Version>) -> bool {
 }
 
 /// "2.1.281 (Claude Code)" -> (2, 1, 281); None for anything else.
-fn parse_version(line: &str) -> Option<Version> {
+pub(crate) fn parse_version(line: &str) -> Option<Version> {
     let mut parts = line.split_whitespace().next()?.split('.').map(|n| n.parse::<u64>().ok());
     Some((parts.next()??, parts.next()??, parts.next()??))
 }
 
-fn version_text((a, b, c): Version) -> String {
+pub(crate) fn version_text((a, b, c): Version) -> String {
     format!("{a}.{b}.{c}")
 }
 
@@ -292,6 +292,11 @@ fn shell_view(fresh: bool) -> ShellView {
         *cached = Some(login_shell().map(|shell| probe_shell(&shell, SHELL_TIMEOUT)).unwrap_or_default());
     }
     cached.clone().unwrap_or_default()
+}
+
+/// The login shell's PATH, for the other CLIs the shell starts (src/cli_agents.rs).
+pub(crate) fn shell_path(fresh: bool) -> Option<OsString> {
+    shell_view(fresh).path
 }
 
 #[cfg(unix)]

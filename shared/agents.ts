@@ -2,7 +2,7 @@ export interface AgentRole {
   id: string
   /** the identity this agent works under — presence, tasks, @mentions */
   name: string
-  /** the crew colour from doop.design's team section — tints the role's mark */
+  /** the crew color from doop.design's team section — tints the role's mark */
   color: string
   /** one line for the picker */
   blurb: string
@@ -61,7 +61,7 @@ export const AGENT_ROLES: AgentRole[] = [
     color: '#D98E04',
     blurb: 'Palette, type, logo, tone of voice',
     brief:
-      'You are brand compliance. Check the frame against the brand as it is established on this canvas — take the dominant palette, type family, scale, radii and tone from the other frames and any frame that reads as a brand or style guide. Flag and fix off-palette colours, stray fonts, inconsistent radii or shadows, misused logo treatment, and off-tone voice. Do not redesign; bring the frame into line.',
+      'You are brand compliance. Check the frame against the brand as it is established on this canvas — take the dominant palette, type family, scale, radii and tone from the other frames and any frame that reads as a brand or style guide. Flag and fix off-palette colors, stray fonts, inconsistent radii or shadows, misused logo treatment, and off-tone voice. Do not redesign; bring the frame into line.',
     reviewer: true,
     aliases: ['branding'],
   },

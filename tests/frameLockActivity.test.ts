@@ -1,3 +1,4 @@
+import { activityOf, saveActivity } from './support/activityLog.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Actor } from '../shared/types'
 
@@ -6,7 +7,9 @@ vi.mock('../server/db/persist.ts', () => ({
   saveTask: () => {},
   saveFeedback: () => {},
   saveComment: () => {},
-  saveActivity: () => {},
+  readComments: async () => [],
+  hasOpenAgentComments: async () => false,
+  saveActivity: (...args: Parameters<typeof saveActivity>) => saveActivity(...args),
   saveDecision: () => {},
   saveProposal: () => {},
   saveCanvas: () => {},
@@ -22,7 +25,7 @@ const agent: Actor = { name: 'Claude', kind: 'agent', color: '#e5533c' }
 let canvasId: string
 
 function messages(): string[] {
-  return actions.getActivity(canvasId).map((item) => item.message)
+  return activityOf(canvasId).map((item) => item.message)
 }
 
 beforeEach(() => {
@@ -33,8 +36,6 @@ beforeEach(() => {
   actions.hydrateLogs({
     tasks: new Map(),
     feedback: new Map(),
-    comments: new Map(),
-    activity: new Map(),
     decisions: new Map(),
     proposals: new Map(),
   })

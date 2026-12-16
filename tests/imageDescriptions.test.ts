@@ -17,6 +17,7 @@ import {
   describerFor,
   enqueueDescription,
   enqueuePending,
+  pendingIds,
   onCanvasEvent as queueOnCanvasEvent,
   startImageDescriptions,
 } from '../server/imageDescriptions.ts'
@@ -239,7 +240,82 @@ describe('the worker', () => {
     const asset = await createAsset(png, { canvasId: canvas('quiet'), uploadedBy: 'alice' })
     expect(await describeAsset(asset.id)).toBe('skipped')
     expect(mocks.run).not.toHaveBeenCalled()
-    expect((await row(asset.id)).describeAttempts).toBe(0)
+    expect(await row(asset.id)).toMatchObject({ describeAttempts: 0, describeSkipped: 'off' })
+  })
+
+  it('marks an image no model can describe once, and no later boot queues it again', async () => {
+    mocks.server.mockReturnValue(null)
+    const asset = await createAsset(png, { canvasId: canvas(), uploadedBy: 'alice' })
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      enqueueDescription(asset.id)
+      await describeIdle()
+      expect(await row(asset.id)).toMatchObject({ description: null, describeSkipped: 'no-model' })
+      expect(log.mock.calls.flat().join('\n')).not.toContain(asset.id)
+    } finally {
+      log.mockRestore()
+    }
+    /* a model connected afterwards describes new uploads, not this one */
+    mocks.server.mockReturnValue(fake('Doop (haiku)'))
+    const later = await createAsset(png, { canvasId: canvas(), uploadedBy: 'alice' })
+    const queued = await pendingIds()
+    expect(queued).toContain(later.id)
+    expect(queued).not.toContain(asset.id)
+    expect(await describeAsset(asset.id)).toBe('skipped')
+    expect(mocks.run).not.toHaveBeenCalled()
+  })
+
+  it('marks an image whose canvas is gone', async () => {
+    const canvasId = canvas()
+    const asset = await createAsset(png, { canvasId, uploadedBy: 'alice' })
+    store.canvases.delete(canvasId)
+    expect(await describeAsset(asset.id)).toBe('skipped')
+    expect(await row(asset.id)).toMatchObject({ describeSkipped: 'no-canvas', describeAttempts: 0 })
+  })
+
+  it('queues at boot only raster images on a canvas', async () => {
+    const svg = await createAsset(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'), {
+      canvasId: canvas(),
+      uploadedBy: 'a',
+    })
+    const loose = await createAsset(png, { uploadedBy: 'a' })
+    const font = await storeAsset(
+      Buffer.from('wOFF'),
+      { mime: 'font/woff', ext: 'woff' },
+      { canvasId: canvas(), uploadedBy: 'a' },
+    )
+    const raster = await createAsset(png, { canvasId: canvas(), uploadedBy: 'a' })
+    const queued = await pendingIds()
+    expect(queued).toContain(raster.id)
+    expect(queued).not.toContain(svg.id)
+    expect(queued).not.toContain(loose.id)
+    expect(queued).not.toContain(font.id)
+  })
+
+  it('says what became of the boot backlog in one line', async () => {
+    await describeIdle()
+    mocks.server.mockReturnValue(null)
+    await createAsset(png, { canvasId: canvas(), uploadedBy: 'alice' })
+    await createAsset(png, { canvasId: canvas(), uploadedBy: 'alice' })
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      const pending = await enqueuePending()
+      await describeIdle()
+      const lines = log.mock.calls.map((call) => String(call[0])).filter((line) => line.startsWith('[describe]'))
+      expect(lines).toHaveLength(1)
+      /* the tests above leave images of their own: count what was said, not a fixed line */
+      const [, total, counts] = /^\[describe\] the (\d+) image\(s\) from an earlier run are checked: (.*)$/.exec(
+        lines[0]!,
+      )!
+      const said = new Map(
+        counts!.split(', ').map((part) => [part.replace(/ \d+$/, ''), Number(/\d+$/.exec(part)![0])]),
+      )
+      expect(Number(total)).toBe(pending)
+      expect([...said.values()].reduce((sum, n) => sum + n, 0)).toBe(pending)
+      expect(said.get('no-model')).toBeGreaterThanOrEqual(2)
+    } finally {
+      log.mockRestore()
+    }
   })
 
   it('picks up the backlog an earlier process left', async () => {

@@ -3,7 +3,7 @@ import type { Canvas } from '../shared/types.ts'
 import { authoredCss, hexesIn } from './reuseNotes.ts'
 
 /**
- * What an agent should know before adding to a canvas that already has a look: the colours
+ * What an agent should know before adding to a canvas that already has a look: the colors
  * and fonts its frames share. Without it an agent asked
  * for "one more page" copies hex values and redraws the nav by hand, and the canvas ends up
  * with seven copies of a header instead of a component and a set of tokens.
@@ -11,13 +11,13 @@ import { authoredCss, hexesIn } from './reuseNotes.ts'
 
 /** Below this many frames there is no established style to read, only a first frame. */
 const MIN_FRAMES = 2
-const MAX_COLOURS = 8
+const MAX_COLORS = 8
 const MAX_FONTS = 4
 
 export interface ExistingStyle {
   frames: number
   /** most shared first; only filled when the canvas has no tokens */
-  colours: { value: string; frames: number }[]
+  colors: { value: string; frames: number }[]
   fonts: { family: string; frames: number }[]
 }
 
@@ -73,9 +73,9 @@ export function existingStyle(canvas: Canvas): ExistingStyle | null {
   const frames = canvas.frames.filter((frame) => !frame.demo && !library.has(framePageId(canvas, frame)))
   if (frames.length < MIN_FRAMES) return null
   /* with tokens the palette is already named: nothing to read off the frames */
-  if ((canvas.tokens ?? []).length) return { frames: frames.length, colours: [], fonts: [] }
+  if ((canvas.tokens ?? []).length) return { frames: frames.length, colors: [], fonts: [] }
   const css = frames.map((frame) => authoredCss(frame.html))
-  const colours = tally(
+  const colors = tally(
     css.map(
       ({ sheets, inline }) =>
         new Set([
@@ -83,13 +83,13 @@ export function existingStyle(canvas: Canvas): ExistingStyle | null {
           ...inline.flatMap((style) => [...hexesIn(style, { sheet: false })]),
         ]),
     ),
-    MAX_COLOURS,
+    MAX_COLORS,
   )
   const fonts = tally(
     css.map(({ sheets, inline }) => new Set([...sheets, ...inline].flatMap((block) => [...fontsIn(block)]))),
     MAX_FONTS,
   ).map(({ value, frames }) => ({ family: value, frames }))
-  return { frames: frames.length, colours, fonts }
+  return { frames: frames.length, colors, fonts }
 }
 
 /** What to do with it, in the words both get_canvas and the resident kickoff use. */
@@ -98,12 +98,12 @@ export function existingStyleBrief(style: ExistingStyle, { tokens }: { tokens: b
     `This canvas already has a style: ${style.frames} frames set it. New work follows it rather than a fresh brief.`,
   ]
   if (!tokens) {
-    const colours = style.colours.map((colour) => `${colour.value} (${colour.frames} frames)`).join(', ')
+    const colors = style.colors.map((color) => `${color.value} (${color.frames} frames)`).join(', ')
     const fonts = style.fonts.map((font) => `${font.family} (${font.frames} frames)`).join(', ')
     lines.push(
       'It has no design tokens yet. Before your first new frame, read its values off the existing frames' +
-        (colours
-          ? ` (shared colours: ${colours}` + (fonts ? `; fonts: ${fonts})` : ')')
+        (colors
+          ? ` (shared colors: ${colors}` + (fonts ? `; fonts: ${fonts})` : ')')
           : fonts
             ? ` (fonts: ${fonts})`
             : '') +

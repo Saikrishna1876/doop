@@ -30,6 +30,7 @@
       window.seed = (canvas) => useStore.getState().setCanvas(canvas)
       window.selectFrame = (id) => useStore.getState().select(id)
       window.pickElement = (el) => useStore.getState().pickElement(el, true)
+      window.setViewport = (viewport) => useStore.getState().setViewport(viewport)
       window.seedComments = (comments) => useStore.getState().setComments(comments)
       window.editFrame = (id, html) => {
         const frame = useStore.getState().canvas.frames.find((f) => f.id === id)

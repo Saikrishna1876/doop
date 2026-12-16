@@ -22,8 +22,8 @@ import { DOOP_ATTR } from '../shared/doopAttrs.ts'
 
 const BLUE = 'rgb(0, 0, 255)'
 const GREEN = 'rgb(0, 255, 0)'
-const badge = (colour: string) =>
-  `<span class="badge" style="display:block;height:40px;background:${colour}"><b data-doop-prop="label">Hi</b></span>`
+const badge = (color: string) =>
+  `<span class="badge" style="display:block;height:40px;background:${color}"><b data-doop-prop="label">Hi</b></span>`
 const page = (label: string) =>
   `<!doctype html><html><head><style>body{margin:0}</style></head><body><doop-use component="Badge" label="${label}"></doop-use><p>below</p></body></html>`
 
@@ -265,8 +265,8 @@ describe.each([
     expect(restored.frame.html).toBe(original.html)
   }, 60_000)
 
-  /** the colour at the top of a frame's image: the Badge */
-  async function badgeColour(frameId: string): Promise<string> {
+  /** the color at the top of a frame's image: the Badge */
+  async function badgeColor(frameId: string): Promise<string> {
     const response = await fetch(`http://127.0.0.1:${server.port}/i/${frameId}.png?scale=1`)
     expect(response.status).toBe(200)
     const { data } = await sharp(Buffer.from(await response.arrayBuffer()))
@@ -284,7 +284,7 @@ describe.each([
       /* nothing in memory, then one browser with the first page up */
       const rowsBefore = await restart()
       const renders = !!findBrowserPath()
-      if (renders) expect(await badgeColour(closed.id)).toBe(BLUE)
+      if (renders) expect(await badgeColor(closed.id)).toBe(BLUE)
       const room = new Room(first)
       try {
         const init = await room.next('init')
@@ -317,7 +317,7 @@ describe.each([
         expect(saved.status).toBe(200)
 
         /* the frame nobody had open: its image is fresh, with its page still not read */
-        if (renders) expect(await badgeColour(closed.id)).toBe(GREEN)
+        if (renders) expect(await badgeColor(closed.id)).toBe(GREEN)
         const opened = room.messages.length
         room.send({ type: 'page:load', pageId: second })
         const read = await room.next('page:frames', (message) => message.pageId === second, opened)

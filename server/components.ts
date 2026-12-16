@@ -279,23 +279,6 @@ function prepareMains(
   return { html: edits.length ? splice(html, edits) : html, changed, moved }
 }
 
-/**
- * Re-derive these definitions from their mains in this frame, as a write of the frame would,
- * and nothing else: no other main is looked at and no instance is rendered again. `html` is
- * the frame as the pass would leave it; it differs only where a main needed part keys.
- */
-export function rederiveFromMains(
-  canvas: Canvas,
-  frameId: string,
-  ids: ReadonlySet<string>,
-  by: string,
-): { html: string; saved: ComponentDef[] } {
-  const frame = store.getFrame(frameId)
-  if (!frame) return { html: '', saved: [] }
-  const mains = prepareMains(canvas, frameId, frame.html, by, contextFor(canvas.id), ids)
-  return { html: mains.html, saved: [...mains.changed, ...mains.moved] }
-}
-
 export interface PreparedHtml {
   html: string
   issues: ComponentIssue[]

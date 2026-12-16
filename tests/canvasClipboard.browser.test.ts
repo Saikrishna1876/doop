@@ -279,6 +279,29 @@ describe.skipIf(!findBrowserPath() || !CLIPBOARD_IS_RELIABLE)('canvas clipboard 
     expect(await count('section')).toBe(1)
   })
 
+  it('pastes an immediate cut back into the same frame after loading its styles', async () => {
+    await page.evaluate((frame) => {
+      let resolveStyles!: (value: Response) => void
+      const css = new Promise<Response>((resolve) => {
+        resolveStyles = resolve
+      })
+      const fetch = window.fetch.bind(window)
+      window.fetch = (input, init) => (String(input).endsWith('/a/quick-cut.css') ? css : fetch(input, init))
+      const html = frame.html
+        .replace('<html>', '<html><head><link rel="stylesheet" href="/a/quick-cut.css"></head>')
+        .replace('<section id="card"', '<section data-capture-style="a" id="card"')
+      window.canvasClipboardHarness.seed([{ ...frame, html }])
+      window.canvasClipboardHarness.pick('#card')
+      const clipboardData = new DataTransfer()
+      window.dispatchEvent(new ClipboardEvent('cut', { clipboardData, cancelable: true }))
+      window.dispatchEvent(new ClipboardEvent('paste', { clipboardData, cancelable: true }))
+      resolveStyles(new Response('[data-capture-style="a"]{color:tomato}', { headers: { 'content-type': 'text/css' } }))
+    }, FRAME)
+    await expect.poll(() => count('section[data-doop-carried-scope]')).toBe(1)
+    expect(await count('#other')).toBe(1)
+    expect(await count('section')).toBe(1)
+  })
+
   it('cuts a selected frame and pastes it as a new frame', async () => {
     await clickFrameTitle()
     await chord('x')

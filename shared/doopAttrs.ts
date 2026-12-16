@@ -107,6 +107,8 @@ export const DOOP_ATTR = {
   protoFrame: 'data-doop-proto-frame',
   /** the session replay recorder's `<script>` inside a frame */
   replay: 'data-doop-replay',
+  /** the park, where far frames' iframes wait out of sight (`useParkedFrames`); session replay records nothing in it */
+  park: 'data-doop-park',
   /** the `<style>` of rules a layer pasted into another frame carried with it */
   carried: 'data-doop-carried',
   /** the scope a carried layer's rules are cut to */

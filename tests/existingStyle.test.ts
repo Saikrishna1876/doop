@@ -5,6 +5,8 @@ vi.mock('../server/db/persist.ts', () => ({
   saveTask: () => {},
   saveFeedback: () => {},
   saveComment: () => {},
+  readComments: async () => [],
+  hasOpenAgentComments: async () => false,
   saveActivity: () => {},
   saveDecision: () => {},
   saveProposal: () => {},
@@ -26,7 +28,7 @@ const { COMPONENTS, DESIGN_BRIEF } = await import('../server/guide.ts')
 
 /**
  * An agent asked for one more page on a canvas that already has a look should reuse that look:
- * the colours and fonts the pages share as tokens, the nav they all repeat as a component,
+ * the colors and fonts the pages share as tokens, the nav they all repeat as a component,
  * and the existing pages left alone until the human asks for the clean-up.
  */
 
@@ -50,10 +52,10 @@ describe('the existing style of a canvas', () => {
     expect(existingStyle(store.getCanvas(canvasWithPages(1))!)).toBeNull()
   })
 
-  it('lists the colours and fonts the pages share and the blocks they repeat', () => {
+  it('lists the colors and fonts the pages share and the blocks they repeat', () => {
     const style = existingStyle(store.getCanvas(canvasWithPages(3))!)!
     expect(style.frames).toBe(3)
-    expect(style.colours).toEqual(
+    expect(style.colors).toEqual(
       expect.arrayContaining([
         { value: '#1a1a1a', frames: 3 },
         { value: '#e5533c', frames: 3 },
@@ -67,7 +69,7 @@ describe('the existing style of a canvas', () => {
     const canvasId = canvasWithPages(2)
     actions.createTokens(canvasId, [{ name: '--color-ink', type: 'color', value: '#1a1a1a' }], human)
     const style = existingStyle(store.getCanvas(canvasId)!)!
-    expect(style.colours).toEqual([])
+    expect(style.colors).toEqual([])
     expect(style.fonts).toEqual([])
   })
 
@@ -92,7 +94,7 @@ describe('the existing style of a canvas', () => {
 
 describe('the guide on adding to an established canvas', () => {
   it('turns established frames into tokens and keeps rewriting the pages for an asked-for clean-up', () => {
-    expect(DESIGN_BRIEF).toContain("get_canvas's existingStyle lists the colours")
+    expect(DESIGN_BRIEF).toContain("get_canvas's existingStyle lists the colors")
     expect(DESIGN_BRIEF).toContain('Leave the existing frames as they are unless asked')
     expect(COMPONENTS).toContain('make the block a component from one existing copy')
     expect(COMPONENTS).toContain('do it\n  when the human asked for that clean-up')

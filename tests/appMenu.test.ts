@@ -112,8 +112,35 @@ describe('nativeMenus', () => {
 
   it('marks toggles as checkable', () => {
     const view = nativeMenus().find((m) => m.id === 'view')!
-    expect(items(view).find((i) => i.id === 'rulers')).toMatchObject({ checkable: true, accelerator: 'Shift+KeyR' })
+    expect(items(view).find((i) => i.id === 'rulers')).toMatchObject({ checkable: true })
     expect(items(view).find((i) => i.id === 'zoom-in')).toMatchObject({ checkable: false })
+  })
+
+  /* the menu fires a key equivalent whenever the page leaves the key alone,
+     and the page takes every shortcut it runs: one that types (N, ⇧N, ⌫)
+     fires only while someone types, and a shell that often called such a pick
+     a click sent N typed fast into a frame's text to the next frame */
+  it('gives a shell that cannot tell a key from a click no key equivalent that types', () => {
+    const view = nativeMenus().find((m) => m.id === 'view')!
+    expect(items(view).find((i) => i.id === 'zoom-next-frame')).toMatchObject({ accelerator: null })
+    expect(items(view).find((i) => i.id === 'zoom-previous-frame')).toMatchObject({ accelerator: null })
+    expect(items(view).find((i) => i.id === 'rulers')).toMatchObject({ accelerator: null })
+    expect(items(view).find((i) => i.id === 'zoom-in')!.accelerator).toMatch(/Cmd/)
+    const typing = nativeMenus()
+      .flatMap(items)
+      .filter((i) => i.accelerator && !/(^|\+)(Cmd|Ctrl|Alt)\+/.test(i.accelerator))
+      .map((i) => `${i.id}: ${i.accelerator}`)
+    expect(typing).toEqual([])
+  })
+
+  it('gives a shell that hears its keys every key equivalent, hints included', () => {
+    vi.stubGlobal('__DOOP_MENU_KEYS__', true)
+    const view = nativeMenus().find((m) => m.id === 'view')!
+    expect(items(view).find((i) => i.id === 'zoom-next-frame')).toMatchObject({ accelerator: 'KeyN' })
+    expect(items(view).find((i) => i.id === 'zoom-previous-frame')).toMatchObject({ accelerator: 'Shift+KeyN' })
+    expect(items(view).find((i) => i.id === 'rulers')).toMatchObject({ accelerator: 'Shift+KeyR' })
+    const arrange = nativeMenus().flatMap(items)
+    expect(arrange.find((i) => i.id === 'bring-to-front')).toMatchObject({ accelerator: 'BracketRight' })
   })
 })
 

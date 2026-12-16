@@ -114,6 +114,76 @@ describe('transferLayer', () => {
     clearHistory()
   })
 
+  it.each(['single', 'group'])('discards a late %s rollback after reopening the same canvas', async (mode) => {
+    const source = frameWith('f1', page('<div><p>A</p><p>B</p></div>'))
+    const dest = frameWith('f2', page('<section></section>'))
+    holdCanvas(source, dest)
+    let reject!: (error: Error) => void
+    const pending = new Promise<Frame>((_, fail) => {
+      reject = fail
+    })
+    updateFrame.mockReturnValueOnce(pending)
+    const target = { selector: SECTION, place: 'inside' } as const
+    const accepted =
+      mode === 'single'
+        ? transferLayer(source, P_B, dest, target)
+        : transferLayers([{ pressed: source, selectors: [P_B] }], dest, target)
+    expect(accepted).toBe(true)
+    const moved = useStore.getState().canvas!.frames
+    clearHistory()
+    holdCanvas(...structuredClone(moved))
+    const previous = useStore.getState().notice
+    reject(new Error('offline'))
+    await pending.catch(() => {})
+    await undo()
+    expect(useStore.getState().canvas?.frames).toEqual(moved)
+    expect(useStore.getState().notice).toBe(previous)
+    expect(updateFrame).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a newer destination edit if a move fails', async () => {
+    const source = frameWith('f1', page('<div><p>A</p><p>B</p></div>'))
+    const dest = frameWith('f2', page('<section></section>'))
+    holdCanvas(source, dest)
+    updateFrame.mockRejectedValueOnce(new Error('offline'))
+    expect(transferLayer(source, P_B, dest, { selector: SECTION, place: 'inside' })).toBe(true)
+    const newer = page('<section>new</section>')
+    useStore.getState().patchFrameLocal(dest.id, { html: newer })
+    await undo()
+    expect(html(dest.id)).toBe(newer)
+    expect(html(source.id)).toBe(source.html)
+  })
+
+  it('keeps the original during a failed stylesheet read and retries the move with scoped CSS', async () => {
+    const source = frameWith(
+      'f1',
+      '<html><head><link rel="stylesheet" href="/a/move.css"></head><body><div data-capture-style="0"><p>A</p><p data-capture-style="1">B</p></div></body></html>',
+    )
+    const dest = frameWith('f2', page('<section></section>'))
+    holdCanvas(source, dest)
+    const fetcher = vi
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(
+        new Response(
+          ':where([data-capture-style]){color:inherit}[data-capture-style="0"]{color:red}[data-capture-style="1"]{padding:13px}',
+          { headers: { 'Content-Type': 'text/css' } },
+        ),
+      )
+    try {
+      transferLayer(source, P_B, dest, { selector: SECTION, place: 'inside' })
+      await vi.waitFor(() => expect(useStore.getState().notice?.text).toContain('Could not load'))
+      expect(html('f1')).toBe(source.html)
+      expect(html('f2')).toBe(dest.html)
+      transferLayer(source, P_B, dest, { selector: SECTION, place: 'inside' })
+      await vi.waitFor(() => expect(html('f2')).toContain('13px'))
+      expect(html('f2')).toContain('red')
+      expect(html('f1')).not.toContain('>B</p>')
+    } finally {
+      fetcher.mockRestore()
+    }
+  })
+
   it('takes a standalone element into a frame and removes its shell, undone together', async () => {
     const shape = frameWith('f1', STANDALONE('<div data-doop-drawing="rect" style="position:absolute">x</div>'))
     const dest = frameWith('f2', page('<section></section>'))
@@ -453,6 +523,44 @@ describe('detachLayer', () => {
   beforeEach(() => {
     updateFrame.mockClear()
     createFrame.mockClear()
+    deleteFrame.mockClear()
+    clearHistory()
+  })
+
+  it('discards a detach copy that arrived after reopening the canvas', async () => {
+    const source = frameWith('f1', page('<div><p>A</p><p>B</p></div>'))
+    holdCanvas(source)
+    createFrame.mockImplementationOnce(async (canvasId, input) => {
+      clearHistory()
+      holdCanvas(structuredClone(source))
+      return { ...frameWith('new', ''), canvasId, ...input, updatedAt: 42 } as Frame
+    })
+    expect(await detachLayer(source, P_B)).toBe(false)
+    expect(deleteFrame).toHaveBeenCalledWith('new', 42)
+    expect(updateFrame).not.toHaveBeenCalled()
+    expect(html('new')).toBeUndefined()
+    expect(html(source.id)).toBe(source.html)
+  })
+
+  it('waits for a pending detach before undoing the move', async () => {
+    const source = frameWith('f1', page('<div><p>A</p><p>B</p></div>'))
+    holdCanvas(source)
+    let measured!: () => void
+    const waiting = new Promise<void>((resolve) => {
+      measured = resolve
+    })
+    inspect.mockImplementationOnce(async () => {
+      await waiting
+      return { rect: { x: 10, y: 20, width: 50, height: 30 } }
+    })
+    const move = detachLayer(source, P_B)
+    const undoing = undo()
+    measured()
+    expect(await move).toBe(true)
+    await undoing
+    expect(html('new')).toBeUndefined()
+    expect(html(source.id)).toBe(source.html)
+    expect(deleteFrame).toHaveBeenCalledWith('new', undefined)
   })
 
   it('lifts the element onto the canvas where it was rendered, with its CSS, as one undo step', async () => {

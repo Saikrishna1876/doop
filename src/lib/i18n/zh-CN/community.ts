@@ -1,0 +1,38 @@
+import type { Catalog } from '..'
+
+export const community: Catalog['community'] = {
+  copyFailed: '无法复制此设计',
+  searchGallery: '搜索社区作品',
+  title: '社区',
+  subtitle: {
+    one: '共 {count} 个由社区发布、可复制和二次创作的设计',
+    other: '共 {count} 个由社区发布、可复制和二次创作的设计',
+  },
+  sort: '排序',
+  trending: '热门',
+  newest: '最新',
+  shelf: '分类',
+  allCount: '全部 · {count}',
+  shelfCount: '{shelf} · {count}',
+  categoryWebsite: '网站',
+  categoryApp: 'Web 应用',
+  categoryDashboard: '仪表盘',
+  categoryMobile: '移动端',
+  categoryMarketing: '营销',
+  categoryOther: '其他',
+  emptyTitle: '社区暂未上架作品',
+  emptyDescription:
+    '任何人都可以在画布的“分享”菜单中将其发布到这里——他人可预览并复制到自己的账号中，原画布仍保持私密。来发布第一个作品吧。',
+  pickCanvas: '选择要发布的画布',
+  visibleOf: '显示 {visible} / {total}',
+  noMatch: '没有匹配的结果——请尝试其他关键词或分类。',
+  noPreview: '暂无预览',
+  frames: '{count} 个画框',
+  byAuthor: '作者：{name}',
+  copies: { one: '{count} 次复制', other: '{count} 次复制' },
+  copying: '复制中…',
+  useThis: '使用此模板',
+  published: '作者：{name} · 发布于 {time} · {copies}',
+  copyNote: '副本将作为私密画布保存到你的画布列表中，可自由编辑，不会影响原作品。',
+  copyToMine: '复制到我的画布',
+}

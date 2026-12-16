@@ -1,13 +1,17 @@
+import { activityOf, saveActivity } from './support/activityLog.ts'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+/* access reads from the server's memory: there is no database here */
+vi.mock('../server/accessReads.ts', () => import('./memoryAccess.ts'))
 vi.mock('../server/db/persist.ts', () => ({
+  readTasks: async () => ({ tasks: [], feedback: [] }),
   saveCanvas: () => {},
   refreshAssetRefs: () => {},
   saveFrame: () => {},
   saveFrameNow: async () => {},
-  saveActivity: () => {},
+  saveActivity: (...args: Parameters<typeof saveActivity>) => saveActivity(...args),
   saveFrameVersion: () => {},
   saveTask: () => {},
   saveComponent: () => {},
@@ -15,6 +19,8 @@ vi.mock('../server/db/persist.ts', () => ({
   deleteFrame: () => {},
   saveFeedback: () => {},
   saveComment: () => {},
+  readComments: async () => [],
+  hasOpenAgentComments: async () => false,
   saveDecision: () => {},
   saveProposal: () => {},
 }))
@@ -413,7 +419,7 @@ describe('detaching every instance', () => {
     expect(direct).toContain(`data-doop-detached-from="${button.id}.`)
     expect(direct).toContain('Go 0')
     expect(deletedComponentsInUse(canvas)).toEqual([])
-    const line = actions.getActivity(canvas.id).find((item) => item.message.startsWith('detached'))
+    const line = activityOf(canvas.id).find((item) => item.message.startsWith('detached'))
     expect(line?.message).toContain('“Button”')
   })
 

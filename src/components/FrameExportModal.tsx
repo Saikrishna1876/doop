@@ -9,6 +9,7 @@ import {
   type FrameExportFormat,
 } from '../lib/frameExport'
 import { setExportSettings, useExportSettings } from '../lib/exportSettings'
+import { useStore } from '../lib/store'
 import { ExportOptions } from './ExportOptions'
 import { AppIcon } from './ui/brand-mark'
 import { Button } from './ui/button'
@@ -21,8 +22,8 @@ import { trackExport } from '../lib/exportEvents'
 /** A frame's own export, or one element's: the scale to render at, then
  *  its formats as a list, each row downloads. */
 export function FrameExportModal({
-  frame,
-  groupFrames = [frame],
+  frame: shown,
+  groupFrames,
   element,
   onClose,
 }: {
@@ -34,6 +35,10 @@ export function FrameExportModal({
   element?: ElementTarget
   onClose: () => void
 }) {
+  /* the live frame: the prop is a snapshot from the menu that opened us, and a
+     Layers row hands over the copy it last drew, which a move leaves behind */
+  const frame = useStore((s) => s.canvas?.frames.find((f) => f.id === shown.id)) ?? shown
+  const group = groupFrames ?? [frame]
   const t = useT()
   const settings = useExportSettings()
 
@@ -49,8 +54,8 @@ export function FrameExportModal({
 
   function downloadPdf() {
     setExportSettings({ format: 'pdf' })
-    trackExport('pdf', groupFrames.length, 'frame_menu')
-    void downloadFramesPdf(frame.canvasId, readingOrder(groupFrames))
+    trackExport('pdf', group.length, 'frame_menu')
+    void downloadFramesPdf(frame.canvasId, readingOrder(group))
     onClose()
   }
 
@@ -98,11 +103,11 @@ export function FrameExportModal({
           <ChoiceRow
             icon={<AppIcon brand="pdf" />}
             title={
-              groupFrames.length > 1
-                ? t('panels.frameExportPdfGroup', { count: groupFrames.length })
+              group.length > 1
+                ? t('panels.frameExportPdfGroup', { count: group.length })
                 : t('panels.exportDownloadPdf')
             }
-            description={groupFrames.length > 1 ? t('panels.frameExportPdfGroupHint') : t('panels.frameExportPdfHint')}
+            description={group.length > 1 ? t('panels.frameExportPdfGroupHint') : t('panels.frameExportPdfHint')}
             trailing={downloadMark}
             onClick={downloadPdf}
           />

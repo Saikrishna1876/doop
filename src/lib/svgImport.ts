@@ -627,7 +627,7 @@ class Writer {
     this.defs = this.doc.createElementNS(SVG_NS, 'defs')
     for (const el of source.querySelectorAll([...DEF_TAGS].join(','))) {
       if (el.parentElement && DEF_TAGS.has(el.parentElement.localName)) continue
-      /* a stop coloured by a class keeps that colour once the stylesheet is gone */
+      /* a stop colored by a class keeps that color once the stylesheet is gone */
       const copy = this.doc.importNode(el, true)
       bakeStyles(copy, el, read, DEF_PROPS)
       this.defs.append(copy)

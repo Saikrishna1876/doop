@@ -68,6 +68,24 @@ afterAll(async () => {
 const status = (agent: McpClient, text: string, name = 'Claude') =>
   agent.callTool({ name: 'set_status', arguments: { canvas_id: canvasId, status: text, agent_name: name } })
 
+it('reports working tabs only while a visible canvas has an agent with a status', async () => {
+  const agent = await connect(ownerKey)
+  const id = (await (await owner.post('/api/canvases', { name: 'Private' })).json()).id
+  await owner.patch(`/api/canvases/${id}`, { linkAccess: 'none' })
+  const working = async (client: Client) =>
+    (await client.post('/api/desktop/working-canvases', { canvasIds: [canvasId, id] })).json()
+  const set = (agent_name: string, status: string) =>
+    agent.callTool({ name: 'set_status', arguments: { canvas_id: id, agent_name, status } })
+  await set('One', 'Drawing')
+  await set('Two', 'Reviewing')
+  expect(await working(owner)).toEqual([id])
+  expect(await working(visitor)).toEqual([])
+  await set('One', '')
+  expect(await working(owner)).toEqual([id])
+  await set('Two', '')
+  expect(await working(owner)).toEqual([])
+})
+
 it('keeps two accounts’ agents named "Claude" apart', async () => {
   const ana = await connect(ownerKey)
   const ben = await connect(visitorKey)

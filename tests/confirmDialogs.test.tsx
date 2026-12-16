@@ -21,7 +21,7 @@ const mocks = vi.hoisted(() => ({
   unban: vi.fn(),
 }))
 
-vi.mock('../src/App', () => ({ navigate: vi.fn() }))
+vi.mock('../src/lib/navigate', () => ({ navigate: vi.fn() }))
 vi.mock('../src/lib/posthog', () => ({ posthog: { capture: vi.fn() } }))
 /* the rail pulls in auth, workspaces and modals — none of it is under test */
 vi.mock('../src/components/AppRail', () => ({

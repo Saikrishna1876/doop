@@ -1,5 +1,6 @@
 import type { Preview } from '@storybook/react-vite'
 import { useEffect } from 'react'
+import { TooltipProvider } from '../src/components/ui/tooltip'
 import '../src/styles.css'
 
 /* Stories render on the app's paper with the app's tokens. The toolbar's
@@ -25,11 +26,6 @@ const preview: Preview = {
     layout: 'padded',
     backgrounds: { disable: true },
     controls: { expanded: true },
-    options: {
-      storySort: {
-        order: ['Foundations', 'Primitives', 'Marks', 'Shell'],
-      },
-    },
   },
   decorators: [
     (Story, context) => {
@@ -40,7 +36,9 @@ const preview: Preview = {
       }, [dark])
       return (
         <div className="min-h-[200px] bg-paper font-sans text-ink antialiased">
-          <Story />
+          <TooltipProvider>
+            <Story />
+          </TooltipProvider>
         </div>
       )
     },

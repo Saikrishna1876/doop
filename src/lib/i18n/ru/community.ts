@@ -1,0 +1,38 @@
+import type { Catalog } from '..'
+
+export const community: Catalog['community'] = {
+  copyFailed: 'Не удалось скопировать дизайн',
+  searchGallery: 'Поиск по галерее',
+  title: 'Сообщество',
+  subtitle: {
+    one: 'Дизайнов для копирования и доработки — {count}',
+    other: 'Дизайнов для копирования и доработки — {count}',
+  },
+  sort: 'Сортировка',
+  trending: 'В тренде',
+  newest: 'Сначала новые',
+  shelf: 'Раздел',
+  allCount: 'Все · {count}',
+  shelfCount: '{shelf} · {count}',
+  categoryWebsite: 'Сайты',
+  categoryApp: 'Веб-приложения',
+  categoryDashboard: 'Дашборды',
+  categoryMobile: 'Мобильные',
+  categoryMarketing: 'Маркетинг',
+  categoryOther: 'Другое',
+  emptyTitle: 'Галерея пока пуста',
+  emptyDescription:
+    'Опубликуйте первый холст через меню «Поделиться». Любой сможет посмотреть дизайн и скопировать его себе. Оригинал останется закрытым.',
+  pickCanvas: 'Выбрать холст для публикации',
+  visibleOf: '{visible} из {total}',
+  noMatch: 'Ничего не найдено. Измените запрос или раздел.',
+  noPreview: 'нет превью',
+  frames: 'Фреймов — {count}',
+  byAuthor: 'автор · {name}',
+  copies: { one: '{count} копия', few: '{count} копии', many: '{count} копий', other: '{count} копии' },
+  copying: 'Копирование…',
+  useThis: 'Использовать',
+  published: 'автор · {name} · опубликовано {time} · {copies}',
+  copyNote: 'В ваших холстах появится личная копия. Меняйте её свободно, оригинал останется прежним.',
+  copyToMine: 'В мои холсты',
+}

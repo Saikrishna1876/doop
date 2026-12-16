@@ -66,7 +66,7 @@ describe('design tokens over REST', () => {
     expect(tailwind).toContain('@theme {')
     expect(tailwind).toContain('  --spacing-4: 16px;')
     const md = await (await owner.get(`/api/canvases/${canvasId}/tokens?format=md`)).text()
-    expect(md).toContain('### Colour')
+    expect(md).toContain('### Color')
     const guide = await (await owner.get(`/api/canvases/${canvasId}/styleguide.md`)).text()
     expect(guide).toContain('# Tokens — styleguide')
     expect(guide).toContain('## Design tokens')

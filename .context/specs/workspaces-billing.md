@@ -20,9 +20,9 @@ canvases had to invite the same people to each one. There was also nothing to se
   row count.
 - Invites for emails without an account are rows in `workspace_invites`; they are accepted in the
   auth hooks (after signup when no mailer exists, after email verification when one does).
-- Removing a member revokes access to workspace canvases they do not own; canvases they own stay
-  filed in the workspace and stay theirs. Deleting a workspace detaches every canvas back to its
-  owner and cancels the subscription.
+- Removing a member revokes access to every canvas in the workspace, the ones they made included:
+  those stay the workspace's ([folders-and-groups.md](folders-and-groups.md)). Deleting a workspace
+  detaches every canvas back to its owner and cancels the subscription.
 
 ## Plans (`shared/billing.ts`)
 

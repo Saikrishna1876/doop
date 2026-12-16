@@ -48,11 +48,17 @@ function outputPath(context: Context, frame: FrameRef, ext: string, fallbackDir:
 }
 
 export async function screenshot(context: Context): Promise<Outcome> {
-  const ref = need(context.args[0], 'a frame', 'usage: doop screenshot <frame or file> [-o file.png] [--scale 2]')
+  const ref = need(
+    context.args[0],
+    'a frame',
+    'usage: doop screenshot <frame or file> [-o file.png] [--scale 2] [--delay-ms 1500]',
+  )
   const base = context.project
     ? componentBase(context.project, projectPath(context.project, context.cwd, ref))
     : undefined
   const component = trackedComponent(context.project, base)
+  const delayMs = numberFlag(context.flags['delay-ms'], 'delay-ms')
+  if (component && delayMs !== undefined) throw usage('--delay-ms applies only to frame screenshots')
   /* a component's file shows its preview: the default instance on a sheet */
   const frame: FrameRef = component ? { id: component.id, name: component.meta.name } : await context.resolveFrame(ref)
   const scale = numberFlag(context.flags.scale, 'scale')
@@ -64,6 +70,7 @@ export async function screenshot(context: Context): Promise<Outcome> {
     : await callTool(context.connection, 'get_frame_screenshot', {
         frame_id: frame.id,
         ...(scale ? { scale } : {}),
+        ...(delayMs !== undefined ? { delay_ms: delayMs } : {}),
       })
   context.heard(result)
   const [image] = result.files

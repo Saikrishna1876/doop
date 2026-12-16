@@ -98,7 +98,7 @@ function writeJson(path: string, value: unknown): void {
 /* ------------------------------------------------------------------ */
 /* Credentials                                                         */
 
-function credentialsPath(env: NodeJS.ProcessEnv): string {
+export function credentialsPath(env: NodeJS.ProcessEnv): string {
   const base = env.DOOP_CONFIG_DIR ?? join(env.XDG_CONFIG_HOME ?? join(homedir(), '.config'), 'doop')
   return join(base, 'credentials.json')
 }

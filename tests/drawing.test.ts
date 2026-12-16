@@ -259,9 +259,13 @@ describe('saving and targeting drawings', () => {
     for (const call of vi.mocked(api.createFrame).mock.calls) {
       expect(call).toEqual(['c', expect.objectContaining({ pageId: 'first' })])
     }
-    expect(api.updateFrame).toHaveBeenCalledWith('f', {
-      html: expect.stringContaining('data-doop-drawing="rectangle"'),
-    })
+    expect(api.updateFrame).toHaveBeenCalledWith(
+      'f',
+      {
+        html: expect.stringContaining('data-doop-drawing="rectangle"'),
+      },
+      frame.updatedAt,
+    )
     expect(useStore.getState().canvas?.frames).toHaveLength(3)
     expect(useStore.getState()).toMatchObject({ activePageId: 'second', selectedId: null, selectedElement: null })
     await undo()

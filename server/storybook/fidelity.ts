@@ -9,7 +9,7 @@ import { DOOP_ATTR } from '../../shared/doopAttrs.ts'
  * late cost a percent or two. Spec: .context/specs/storybook-import.md, "Writing".
  */
 
-/* a channel this far apart is a different colour, not antialiasing */
+/* a channel this far apart is a different color, not antialiasing */
 const CHANNEL_TOLERANCE = 32
 const MAX_FIDELITY_PIXELS = 4_000_000
 

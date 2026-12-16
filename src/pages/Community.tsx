@@ -6,7 +6,7 @@ import {
   type CommunityItem,
 } from '../../shared/types'
 import { api } from '../lib/api'
-import { navigate } from '../App'
+import { navigate } from '../lib/navigate'
 import { timeAgo } from '../lib/time'
 import { AppRail, railLayout } from '../components/AppRail'
 import { FramePreview } from '../components/FramePreview'
@@ -27,6 +27,7 @@ import { CopyIcon } from '../components/ui/icons'
 import { Toast } from '../components/ui/toast'
 import { DashContent, DashHeader, DashLayout, DashMain, DashSubtitle, DashTitle } from '../components/ui/dash'
 import { useT, type PlainMessageKey } from '../lib/i18n'
+import { pressedKey } from '../lib/keys'
 
 type Shelf = 'all' | CommunityCategory
 type Sort = 'trending' | 'newest'
@@ -61,7 +62,7 @@ export function Community() {
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if (e.key === 'k' && (e.metaKey || e.ctrlKey)) {
+      if (pressedKey(e) === 'k' && (e.metaKey || e.ctrlKey) && !e.altKey) {
         e.preventDefault()
         searchRef.current?.focus()
         searchRef.current?.select()

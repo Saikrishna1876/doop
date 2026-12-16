@@ -24,5 +24,15 @@
       "@/*": ["./src/*"]
     }
   },
-  "include": ["src", "server", "shared", "tests", "cli", "scripts/bench"]
+  "include": [
+    "src",
+    "server",
+    "shared",
+    "tests",
+    "cli",
+    "scripts/bench",
+    "scripts/bench-canvas",
+    "scripts/local",
+    "scripts/vite"
+  ]
 }

@@ -1,10 +1,12 @@
+import { editorSession } from './editorSession'
 import type { Frame } from '../../shared/types'
 import { api } from './api'
 import { useStore } from './store'
+import { useCamera } from './camera'
 import { frameHtmlReady } from './pages'
 import { t } from './i18n'
 import { posthog } from './posthog'
-import { historyEpoch, recordCreates, replaceFramesTracked } from './history'
+import { recordCreates, replaceFramesTracked } from './history'
 import { ELEMENT_CLIP_KEY, FRAME_CLIP_KEY as CLIP_KEY } from './clipboardKeys'
 import { stageViewportSize } from './framePlacement'
 import { importSvgInBrowser, looksLikeSvg } from './svgImport'
@@ -121,7 +123,7 @@ function createFromClip(canvasId: string, x: number, y: number) {
 /** Paste with the group's top-left at a screen point (e.g. a right-click). */
 export function pasteFrameAtScreen(canvasId: string, clientX: number, clientY: number) {
   const stage = document.querySelector('.stage')?.getBoundingClientRect()
-  const vp = useStore.getState().viewport
+  const vp = useCamera.getState().viewport
   createFromClip(
     canvasId,
     Math.round((clientX - (stage?.left ?? 0) - vp.x) / vp.zoom),
@@ -134,7 +136,7 @@ export function pasteFrameCentered(canvasId: string) {
   const frames = readClip()
   if (!frames.length) return
   const { width, height } = clipBounds(frames)
-  const vp = useStore.getState().viewport
+  const vp = useCamera.getState().viewport
   /* the stage, not the window: docked panels leave it only part of it */
   const stage = stageViewportSize()
   createFromClip(
@@ -210,7 +212,7 @@ function rowSlots(sizes: Slot[], at?: { x: number; y: number }) {
       return { width: Math.max(1, Math.round(d.width * scale)), height: Math.max(1, Math.round(d.height * scale)) }
     return { width: Math.max(40, Math.round(d.width * scale)), height: Math.max(40, Math.round(d.height * scale)) }
   })
-  const vp = useStore.getState().viewport
+  const vp = useCamera.getState().viewport
   /* a drop point is in window coordinates, the viewport in the stage's (the
      desktop shell's title bar sits above it); a paste centers in the stage */
   const stage = document.querySelector('.stage')?.getBoundingClientRect()
@@ -469,7 +471,7 @@ export function replaceFramesWithClip(canvasId: string, targets: Frame[]): boole
   if (!frames.length || !replaceable.length) return false
   /* the canvas and history this replacement belongs to: left behind, it
      must not land in another canvas's history */
-  const started = historyEpoch()
+  const session = editorSession()
   void Promise.all(
     replaceable.map(async (target) => {
       const results = await Promise.allSettled(
@@ -496,7 +498,7 @@ export function replaceFramesWithClip(canvasId: string, targets: Frame[]): boole
     const finished = outcomes.flatMap((o) => (o.created ? [{ target: o.target, created: o.created }] : []))
     const leftovers = outcomes.flatMap((o) => o.leftovers)
     if (!finished.length && !leftovers.length) return
-    const movedOn = () => useStore.getState().canvas?.id !== canvasId || historyEpoch() !== started
+    const movedOn = () => useStore.getState().canvas?.id !== canvasId || session.disposed
     /* the person moved on (another canvas, history cleared): no undo step
        could take this back, so the replacements go and the originals stay */
     const dropAll = () => {

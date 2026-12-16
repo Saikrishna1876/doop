@@ -1,3 +1,4 @@
+import { reportError } from './errorReports.ts'
 import { Router, type Request, type Response } from 'express'
 import {
   parseBuiltInAgentPatch,
@@ -46,7 +47,7 @@ function announce(scope: AgentScope, userId: string) {
 function failed(res: Response, e: unknown, what: string) {
   if (e instanceof AgentInputError) res.status(400).json({ error: e.message })
   else {
-    console.error(`[agents] ${what} failed`, e)
+    reportError(e, { where: `agents.${what}`, req: res.req })
     res.status(500).json({ error: `the agent could not be ${what === 'delete' ? 'removed' : 'saved'} — try again` })
   }
 }

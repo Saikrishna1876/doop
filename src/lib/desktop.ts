@@ -7,7 +7,7 @@
    false / no-ops and the app behaves exactly as before. */
 
 import { create } from 'zustand'
-import { navigate } from '../App'
+import { navigate } from '../lib/navigate'
 import { authClient } from './auth'
 import {
   type DesktopSignInProvider,
@@ -444,7 +444,7 @@ export function initDesktopShell() {
     })
     .catch(console.error)
   listenForDesktopLinks()
-  /* capture phase, so a field that stops its keys (the zoom input, a colour
+  /* capture phase, so a field that stops its keys (the zoom input, a color
      field) cannot swallow the tab, Settings and New canvas shortcuts; a frame
      relays them from inside too, text editing included
      (src/frame-runtime/keyRelay.ts) */

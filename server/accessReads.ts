@@ -1,0 +1,387 @@
+import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
+import { db } from './db/index.ts'
+import * as t from './db/schema.ts'
+import { isCanvasRole, toLinkAccess, type CanvasRole, type LinkAccess } from '../shared/canvasRole.ts'
+import {
+  higherFolderRole,
+  isFolderAccess,
+  isFolderRole,
+  type ApprovalPolicy,
+  type FolderAccess,
+  type FolderRole,
+} from '../shared/folders.ts'
+import { isWorkspaceRole, type LinkSharingPolicy, type WorkspaceRole } from '../shared/types.ts'
+
+/**
+ * What an access decision (server/access.ts) reads, from Postgres: a person's side (the
+ * workspaces they are in, those workspaces' folders, and the folder grants that reach them,
+ * their own or a group's) and a canvas's side (its owner, share link, workspace, folder and
+ * invites, and its workspace's sharing policies). Nothing here is kept beyond a short cache of
+ * the person's side, so a change made in the database applies without a restart.
+ *
+ * A change made through the app is stored before it answers: every access write (a canvas's owner,
+ * share link, workspace, folder or invites, and the writes of `workspaces.ts` and `folders.ts`) goes
+ * through `accessWrite`, which empties the cache once it lands and fails with `AccessNotSaved`
+ * when it does not, before memory changes. Access changes are rare and deliberate, so they wait for
+ * Postgres rather than saving in the background.
+ */
+
+export interface FolderNode {
+  id: string
+  workspaceId: string
+  parentId: string | null
+  access: FolderAccess
+}
+
+export interface PersonAccess {
+  userId: string
+  /** the workspaces they are in, and their role in each */
+  workspaces: Map<string, WorkspaceRole>
+  /** every folder of those workspaces, to find a folder's top-level folder */
+  folders: Map<string, FolderNode>
+  /** top-level folder id -> the most its grants give them: their own grant or a group's */
+  grants: Map<string, FolderRole>
+}
+
+export interface CanvasAccess {
+  id: string
+  /** unset for an ownerless legacy canvas */
+  ownerId?: string
+  linkAccess: LinkAccess
+  /** unset for a personal canvas, and for one whose workspace is gone */
+  workspaceId?: string
+  folderId?: string
+  /** invited people, and the role each invite carries */
+  invites: Map<string, CanvasRole>
+  /** its workspace's policies; a personal canvas restricts nothing */
+  linkSharing: LinkSharingPolicy
+  approvals: ApprovalPolicy
+}
+
+/* ---- access writes ---- */
+
+/** An access change that Postgres did not store: nothing changed, and the request says so. */
+export class AccessNotSaved extends Error {
+  constructor(cause: unknown) {
+    super("Couldn't save that change. Try again.", { cause })
+    this.name = 'AccessNotSaved'
+  }
+}
+
+/** moves on with every access write, so a read that began before one is not cached after it */
+let generation = 0
+
+/** Store an access change: resolves once Postgres has it, and nobody's cached access outlives it;
+ *  rejects with `AccessNotSaved` when it was not stored. The caller changes memory after. */
+export async function accessWrite<T>(write: PromiseLike<T>): Promise<T> {
+  try {
+    return await write
+  } catch (error) {
+    console.error('[access] a write was not stored', error)
+    throw new AccessNotSaved(error)
+  } finally {
+    forgetPeopleAccess()
+  }
+}
+
+/* ---- the person's side, and what they last read of canvases ---- */
+
+/** How long a person's access, and their read of a canvas, is reused before it is read again:
+ *  well inside the 30 s a change made in the database may take. A change through the app
+ *  empties it at once. */
+const TTL_MS = 10_000
+/** people kept at most, the oldest read going first; and canvases kept per person */
+const MAX_PEOPLE = 500
+const MAX_CANVASES = 50
+
+interface Cached {
+  access: PersonAccess
+  at: number
+  /** the canvases this person's requests read lately */
+  canvases: Map<string, { access: CanvasAccess; at: number }>
+}
+
+const people = new Map<string, Cached>()
+
+/** Forget every cached person's access: something they rest on changed. */
+export function forgetPeopleAccess(): void {
+  generation++
+  people.clear()
+}
+
+const fresh = (at: number) => Date.now() - at < TTL_MS
+
+async function cachedPerson(userId: string): Promise<Cached> {
+  const cached = people.get(userId)
+  if (cached && fresh(cached.at)) return cached
+  const began = generation
+  const at = Date.now()
+  const entry: Cached = { access: (await readPeopleAccess([userId])).get(userId)!, at, canvases: new Map() }
+  if (began === generation) {
+    people.delete(userId)
+    people.set(userId, entry)
+    if (people.size > MAX_PEOPLE) people.delete(people.keys().next().value ?? '')
+  }
+  return entry
+}
+
+/** One person's access, from the cache while it is fresh. */
+export async function personAccess(userId: string): Promise<PersonAccess> {
+  return (await cachedPerson(userId)).access
+}
+
+/** A person's access and a canvas's, for one decision: both from this person's cache while it is
+ *  fresh, otherwise read. Undefined for a canvas with no row. */
+export async function accessOn(userId: string, canvasId: string): Promise<[PersonAccess, CanvasAccess | undefined]> {
+  const person = await cachedPerson(userId)
+  const kept = person.canvases.get(canvasId)
+  if (kept && fresh(kept.at)) return [person.access, kept.access]
+  const began = generation
+  const at = Date.now()
+  const access = (await readCanvasesAccess([canvasId])).get(canvasId)
+  if (access && began === generation) {
+    person.canvases.delete(canvasId)
+    person.canvases.set(canvasId, { access, at })
+    if (person.canvases.size > MAX_CANVASES) person.canvases.delete(person.canvases.keys().next().value ?? '')
+  }
+  return [person.access, access]
+}
+
+/** Several people's access, read now (never from the cache): four queries whatever their number. */
+export async function readPeopleAccess(userIds: readonly string[]): Promise<Map<string, PersonAccess>> {
+  const ids = [...new Set(userIds)]
+  const found = new Map<string, PersonAccess>(
+    ids.map((userId) => [userId, { userId, workspaces: new Map(), folders: new Map(), grants: new Map() }]),
+  )
+  if (!ids.length) return found
+  const memberships = await db
+    .select({
+      userId: t.workspaceMembers.userId,
+      workspaceId: t.workspaceMembers.workspaceId,
+      role: t.workspaceMembers.role,
+    })
+    .from(t.workspaceMembers)
+    .innerJoin(t.workspaces, eq(t.workspaces.id, t.workspaceMembers.workspaceId))
+    .where(inArray(t.workspaceMembers.userId, ids))
+  const workspaceIds = [...new Set(memberships.map((m) => m.workspaceId))]
+  if (!workspaceIds.length) return found
+  const groupsOf = db
+    .select({ id: t.userGroupMembers.groupId })
+    .from(t.userGroupMembers)
+    .where(inArray(t.userGroupMembers.userId, ids))
+  const [folderRows, groupRows, grantRows] = await Promise.all([
+    db
+      .select({
+        id: t.folders.id,
+        workspaceId: t.folders.workspaceId,
+        parentId: t.folders.parentId,
+        access: t.folders.access,
+      })
+      .from(t.folders)
+      .where(inArray(t.folders.workspaceId, workspaceIds)),
+    db
+      .select({ groupId: t.userGroupMembers.groupId, userId: t.userGroupMembers.userId })
+      .from(t.userGroupMembers)
+      .innerJoin(t.userGroups, eq(t.userGroups.id, t.userGroupMembers.groupId))
+      .where(and(inArray(t.userGroupMembers.userId, ids), inArray(t.userGroups.workspaceId, workspaceIds))),
+    db
+      .select({
+        folderId: t.folderGrants.folderId,
+        principalType: t.folderGrants.principalType,
+        principalId: t.folderGrants.principalId,
+        role: t.folderGrants.role,
+      })
+      .from(t.folderGrants)
+      .innerJoin(t.folders, eq(t.folders.id, t.folderGrants.folderId))
+      .where(
+        and(
+          inArray(t.folders.workspaceId, workspaceIds),
+          or(
+            and(eq(t.folderGrants.principalType, 'user'), inArray(t.folderGrants.principalId, ids)),
+            and(eq(t.folderGrants.principalType, 'group'), inArray(t.folderGrants.principalId, groupsOf)),
+          ),
+        ),
+      ),
+  ])
+  const folders = new Map(
+    folderRows.map((f) => [
+      f.id,
+      {
+        id: f.id,
+        workspaceId: f.workspaceId,
+        parentId: f.parentId,
+        access: isFolderAccess(f.access) ? f.access : 'edit',
+      },
+    ]),
+  )
+  /* group id -> its members among these people */
+  const groupMembers = new Map<string, string[]>()
+  for (const g of groupRows) groupMembers.set(g.groupId, [...(groupMembers.get(g.groupId) ?? []), g.userId])
+  for (const m of memberships) {
+    const person = found.get(m.userId)
+    if (!person || !isWorkspaceRole(m.role)) continue
+    person.workspaces.set(m.workspaceId, m.role)
+    for (const folder of folders.values())
+      if (folder.workspaceId === m.workspaceId) person.folders.set(folder.id, folder)
+  }
+  for (const g of grantRows) {
+    if (!isFolderRole(g.role)) continue
+    const holders = g.principalType === 'user' ? [g.principalId] : (groupMembers.get(g.principalId) ?? [])
+    for (const userId of holders) {
+      const person = found.get(userId)
+      if (person?.folders.has(g.folderId))
+        person.grants.set(g.folderId, higherFolderRole(person.grants.get(g.folderId) ?? null, g.role)!)
+    }
+  }
+  return found
+}
+
+/* ---- the canvas's side ---- */
+
+/** A canvas row's access columns and its workspace's policies (null when it has none or it is
+ *  gone): what `accessOfRow` reads, with the invites. */
+const accessColumns = {
+  id: t.canvases.id,
+  ownerId: t.canvases.ownerId,
+  linkAccess: t.canvases.linkAccess,
+  workspaceId: t.workspaces.id,
+  folderId: t.canvases.folderId,
+  linkSharing: t.workspaces.linkSharing,
+  approvals: t.workspaces.approvals,
+}
+
+type AccessRow = {
+  id: string
+  ownerId: string | null
+  linkAccess: string | null
+  workspaceId: string | null
+  folderId: string | null
+  linkSharing: string | null
+  approvals: string | null
+  invites: unknown
+}
+
+function accessOfRow(r: AccessRow): CanvasAccess {
+  return {
+    id: r.id,
+    ...(r.ownerId ? { ownerId: r.ownerId } : {}),
+    linkAccess: toLinkAccess(r.linkAccess),
+    ...(r.workspaceId ? { workspaceId: r.workspaceId } : {}),
+    ...(r.workspaceId && r.folderId ? { folderId: r.folderId } : {}),
+    invites: invitesOf(r.invites),
+    linkSharing: r.linkSharing === 'off' ? 'off' : 'allowed',
+    approvals: r.approvals === 'approvers' ? 'approvers' : 'editors',
+  }
+}
+
+/** Canvases' access as their rows hold it, read now: one query whatever their number, with each
+ *  one's workspace policies and invites. A canvas with no row is left out. */
+export async function readCanvasesAccess(canvasIds: readonly string[]): Promise<Map<string, CanvasAccess>> {
+  const ids = [...new Set(canvasIds)]
+  if (!ids.length) return new Map()
+  /* the row, its workspace's policies, and its invites as a list of [user, role] */
+  const rows = await db
+    .select({
+      ...accessColumns,
+      invites: sql<unknown>`(select json_agg(json_build_array(${t.canvasMembers.userId}, ${t.canvasMembers.role})) from ${t.canvasMembers} where ${t.canvasMembers.canvasId} = ${t.canvases.id})`,
+    })
+    .from(t.canvases)
+    .leftJoin(t.workspaces, eq(t.workspaces.id, t.canvases.workspaceId))
+    .where(ids.length === 1 ? eq(t.canvases.id, ids[0]!) : inArray(t.canvases.id, ids))
+  return new Map(rows.map((r) => [r.id, accessOfRow(r)]))
+}
+
+/** A canvas as a list shows it: its access, and the columns of its row a list needs. */
+export interface ListedCanvas {
+  access: CanvasAccess
+  name: string
+  createdAt: number
+  updatedAt: number
+}
+
+/** The canvases a person may have for good, by their rows, newest change first: those they own, are
+ *  invited to, or that sit in one of their workspaces. A superset: the caller decides each one
+ *  (server/access.ts `listedCanvasesFor`). Ownerless canvases are never listed. */
+export async function readCanvasesReaching(person: PersonAccess): Promise<ListedCanvas[]> {
+  const workspaceIds = [...person.workspaces.keys()]
+  const rows = await db
+    .select({
+      ...accessColumns,
+      name: t.canvases.name,
+      createdAt: t.canvases.createdAt,
+      updatedAt: t.canvases.updatedAt,
+    })
+    .from(t.canvases)
+    .leftJoin(t.workspaces, eq(t.workspaces.id, t.canvases.workspaceId))
+    .where(
+      and(
+        isNotNull(t.canvases.ownerId),
+        or(
+          eq(t.canvases.ownerId, person.userId),
+          inArray(
+            t.canvases.id,
+            db
+              .select({ id: t.canvasMembers.canvasId })
+              .from(t.canvasMembers)
+              .where(eq(t.canvasMembers.userId, person.userId)),
+          ),
+          workspaceIds.length ? inArray(t.canvases.workspaceId, workspaceIds) : undefined,
+        ),
+      ),
+    )
+    .orderBy(desc(t.canvases.updatedAt))
+  /* their invites in a second query: one per row, inside the first, is the slower by half */
+  const members = rows.length
+    ? await db
+        .select({ canvasId: t.canvasMembers.canvasId, userId: t.canvasMembers.userId, role: t.canvasMembers.role })
+        .from(t.canvasMembers)
+        .where(
+          inArray(
+            t.canvasMembers.canvasId,
+            rows.map((r) => r.id),
+          ),
+        )
+        .orderBy(t.canvasMembers.addedAt)
+    : []
+  const invites = new Map<string, [string, string | null][]>()
+  for (const m of members) invites.set(m.canvasId, [...(invites.get(m.canvasId) ?? []), [m.userId, m.role]])
+  return rows.map((r) => ({
+    access: accessOfRow({ ...r, invites: invites.get(r.id) }),
+    name: r.name,
+    createdAt: r.createdAt,
+    updatedAt: r.updatedAt,
+  }))
+}
+
+/** The canvases anyone signed in may be able to edit without being given them: an edit share link,
+ *  or no owner (a legacy canvas). A superset: the caller decides each one (a workspace can close
+ *  its links). */
+export async function canvasIdsOpenToEdit(): Promise<string[]> {
+  const rows = await db
+    .select({ id: t.canvases.id })
+    .from(t.canvases)
+    .where(or(eq(t.canvases.linkAccess, 'edit'), isNull(t.canvases.ownerId)))
+  return rows.map((row) => row.id)
+}
+
+/** The ids of a workspace's canvases, oldest first, as their rows say: where its libraries are asked
+ *  who uses them (server/componentLibrary.ts `workspaceCanvases`). */
+export async function workspaceCanvasIds(workspaceId: string): Promise<string[]> {
+  const rows = await db
+    .select({ id: t.canvases.id })
+    .from(t.canvases)
+    .where(eq(t.canvases.workspaceId, workspaceId))
+    .orderBy(t.canvases.createdAt, t.canvases.id)
+  return rows.map((row) => row.id)
+}
+
+/** The invites as the query lists them (JSON, parsed by the driver or not): user -> role, null for edit. */
+function invitesOf(value: unknown): Map<string, CanvasRole> {
+  const list: unknown = typeof value === 'string' ? JSON.parse(value) : value
+  const invites = new Map<string, CanvasRole>()
+  if (!Array.isArray(list)) return invites
+  for (const entry of list)
+    if (Array.isArray(entry) && typeof entry[0] === 'string')
+      invites.set(entry[0], isCanvasRole(entry[1]) ? entry[1] : 'edit')
+  return invites
+}

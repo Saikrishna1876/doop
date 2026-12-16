@@ -15,6 +15,7 @@ afterEach(() => vi.restoreAllMocks())
 it.each([
   ['en', 'Couldn’t copy to the clipboard. Please try again.'],
   ['pt-BR', 'Não foi possível copiar para a área de transferência. Tente novamente.'],
+  ['zh-CN', '无法复制到剪贴板，请重试。'],
 ] as const)(
   'reports a refused clipboard write in %s without replacing the saved selection',
   async (locale, message) => {

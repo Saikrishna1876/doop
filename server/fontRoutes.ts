@@ -1,3 +1,4 @@
+import { reportError } from './errorReports.ts'
 import express, { Router, type Request, type Response } from 'express'
 import { MAX_FONT_BYTES, type FontScope } from '../shared/fonts.ts'
 import { FontInputError, FontLimitError, addFont, canUseScope, deleteFont, listFonts } from './fonts.ts'
@@ -39,7 +40,7 @@ fontsRouter.post('/', express.raw({ type: () => true, limit: MAX_FONT_BYTES + 10
     if (e instanceof FontLimitError) res.status(402).json({ error: e.message, upgrade: 'fonts' })
     else if (e instanceof FontInputError) res.status(400).json({ error: e.message })
     else {
-      console.error('[fonts] upload failed', e)
+      reportError(e, { where: 'fonts.upload', req })
       res.status(500).json({ error: 'the font could not be saved — try again' })
     }
   }
@@ -50,7 +51,7 @@ fontsRouter.delete('/:id', async (req, res) => {
     if (await deleteFont(req.params.id, req.user!.id)) res.json({ ok: true })
     else res.status(404).json({ error: 'font not found' })
   } catch (e) {
-    console.error('[fonts] delete failed', e)
+    reportError(e, { where: 'fonts.delete', req })
     res.status(500).json({ error: 'the font could not be removed — try again' })
   }
 })

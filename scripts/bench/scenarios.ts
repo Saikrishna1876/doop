@@ -170,6 +170,10 @@ export async function scenarios(server: Server, env: Record<string, string>, see
   await row('agent get_canvas', QUICK_ROUNDS, async () => {
     await mcpCall(server, key, 'get_canvas', { canvas_id: canvasId, agent_name: AGENT })
   })
+  /* a component tool: the path that reads other canvases' access (libraries, sources) */
+  await row('agent list_components', QUICK_ROUNDS, async () => {
+    await mcpCall(server, key, 'list_components', { canvas_id: canvasId, agent_name: AGENT })
+  })
   /* an agent's stream: create_frame (its own row), then eight append_frame_html calls into it */
   const STREAMS = 15
   const frameIds: string[] = []
@@ -210,6 +214,30 @@ export async function scenarios(server: Server, env: Record<string, string>, see
       if (!res.ok) throw new Error(`home list: ${res.status}`)
       await res.arrayBuffer()
     }
+  })
+
+  /* a component's earlier revisions, as the editor's history and get_component ask for them: the first
+     read on each probe canvas (the warm-up on the edited one) */
+  const shown = (await (await person.get(`/api/canvases/${canvasId}`)).json()) as { components?: { id: string }[] }
+  const componentId = shown.components?.[0]?.id
+  if (!componentId) throw new Error('the probe canvas has no component')
+  await row('component revisions (first read)', ROUNDS, async (i) => {
+    const probe = i < 0 ? canvasId : seed.probes[1 + i]!
+    const res = await person.get(`/api/canvases/${probe}/components/${componentId}/revisions`)
+    if (!res.ok) throw new Error(`revisions of ${probe}: ${res.status}`)
+    await res.arrayBuffer()
+  })
+  await row('home activity', QUICK_ROUNDS, async () => {
+    const res = await person.get('/api/home/activity')
+    if (!res.ok) throw new Error(`home activity: ${res.status}`)
+    await res.arrayBuffer()
+  })
+  /* the Activity tab as it opens: a canvas's newest lines, read from the table */
+  await row('activity tab', QUICK_ROUNDS, async (i) => {
+    const probe = seed.probes[(i + seed.probes.length) % seed.probes.length]!
+    const res = await person.get(`/api/canvases/${probe}/activity`)
+    if (!res.ok) throw new Error(`activity of ${probe}: ${res.status}`)
+    await res.arrayBuffer()
   })
 
   const end = await memory(env)

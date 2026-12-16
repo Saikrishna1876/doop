@@ -3,6 +3,7 @@ import { canvasPages, framePageId } from '../../shared/pages'
 import { frameDesignPoint } from '../../shared/frameRotation'
 import { FRAME_COMMENT_SELECTOR, sameCommentAnchor, type CommentAnchorInput } from '../../shared/comments'
 import { useStore } from './store'
+import { useCamera } from './camera'
 import { api } from './api'
 import { requestFrame } from './frameBridge'
 
@@ -35,7 +36,7 @@ export interface CommentDropHit {
 /** A screen point in world px, the way the Stage maps its own presses. */
 export function clientToWorld(clientX: number, clientY: number): Point {
   const stage = document.querySelector('.stage')?.getBoundingClientRect()
-  const vp = useStore.getState().viewport
+  const vp = useCamera.getState().viewport
   return {
     x: (clientX - (stage?.left ?? 0) - vp.x) / vp.zoom,
     y: (clientY - (stage?.top ?? 0) - vp.y) / vp.zoom,

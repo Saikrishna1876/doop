@@ -121,7 +121,7 @@ function briefOf(raw: unknown): Parsed<string> {
 function colorOf(raw: unknown): Parsed<string> {
   return typeof raw === 'string' && COLOR.test(raw)
     ? { ok: true, value: raw.toUpperCase() }
-    : { ok: false, error: 'pick a colour' }
+    : { ok: false, error: 'pick a color' }
 }
 
 /** Check a new agent against the built-in team; the caller checks it against

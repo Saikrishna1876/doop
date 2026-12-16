@@ -131,7 +131,7 @@ async function play(canvasId: string) {
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
   await sleep(1500) // let the room render before the show starts
-  actions.setAgentStatus(canvasId, actor, 'Sketching you a welcome…')
+  await actions.setAgentStatus(canvasId, actor, 'Sketching you a welcome…')
 
   await sleep(700)
   /* through the canvas write entry (server/canvasWrites.ts), each write an operation of its
@@ -162,7 +162,7 @@ async function play(canvasId: string) {
 
   /* wait for the reveal to catch up (~500 chars/s) before signing off */
   await sleep(Math.min(20_000, WELCOME_HTML.length * 2 + 3000))
-  actions.setAgentStatus(canvasId, actor, 'Done — connect your own agent next')
+  await actions.setAgentStatus(canvasId, actor, 'Done — connect your own agent next')
   await sleep(6000)
-  actions.setAgentStatus(canvasId, actor, '') // clear: completes the task, presence expires on its own
+  await actions.setAgentStatus(canvasId, actor, '') // clear: completes the task, presence expires on its own
 }

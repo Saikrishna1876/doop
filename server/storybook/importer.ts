@@ -231,7 +231,7 @@ function toolContext(canvas: Canvas, actor: Actor, userId: string): ToolContext 
     actor,
     canRead: (id) => id === canvas.id,
     canEdit: (id) => id === canvas.id,
-    readableCanvases: () => [canvas],
+    readableCanvases: async () => [canvas],
     userId,
   }
 }

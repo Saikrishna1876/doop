@@ -75,7 +75,7 @@ describe('icons from Doop', () => {
     expect(first.headers['X-Content-Type-Options']).toBe('nosniff')
     await call('tabler', 'cloud.svg', { color: '#111' })
     expect(fetch).toHaveBeenCalledTimes(1)
-    /* another colour is another icon */
+    /* another color is another icon */
     await call('tabler', 'cloud.svg', { color: '#222' })
     expect(fetch).toHaveBeenCalledTimes(2)
   })

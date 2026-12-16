@@ -43,7 +43,7 @@ export const COMPOSE_CHECK =
  *  before its screens, said first so it is not buried under streaming and images. */
 export const SYSTEM_FIRST = `Set up the system, then compose. Work the way a designer sets up a Figma file:
 
-1. **Tokens first.** The brief's colours, type, radii and spacing become the canvas's tokens
+1. **Tokens first.** The brief's colors, type, radii and spacing become the canvas's tokens
    (create_tokens) before the first frame; frames use them as var(--…).
 2. **A component system before screens.** Sketch the few primitives a product like this is
    built from (a Button with its variants, inputs, a tag or badge) and the patterns it leans on
@@ -54,7 +54,7 @@ export const SYSTEM_FIRST = `Set up the system, then compose. Work the way a des
    wrappers, the page grid) stays plain HTML. Ask what a designer would put on the
    Components page.
 3. **Themes are tokens.** Dark mode, or any other theme, is set_token_themes and
-   data-doop-theme on the frame, never a copied frame with its colours changed.
+   data-doop-theme on the frame, never a copied frame with its colors changed.
 
 On a canvas that already has tokens and components, use them: get_canvas lists both.`
 
@@ -99,7 +99,7 @@ brief. It is part of the deliverable, not private scratch work:
    you are aiming for, in the words the catalog is tagged with — "saas landing page,
    editorial", "finance, dark minimal", "app, illustrative" — not the product noun on
    its own ("AI meeting notes" matches nothing useful). You SEE real, curated live
-   pages as thumbnails, each tagged with its style, colour, fonts and sections; read
+   pages as thumbnails, each tagged with its style, color, fonts and sections; read
    the palette off the thumbnail. Read them like a
    designer reads a moodboard: what carries the hero (product shot, type, illustration,
    photography), how the ground and the one accent are disciplined, how much work the
@@ -134,7 +134,7 @@ Skip the brief only when the canvas already dictates the style — tokens (get_t
 established frames, style guides or pinned references — or when the human handed you a
 complete design system. Then those are the brief; follow them, and if a value you need
 has no token yet, add one with create_tokens rather than writing it into a frame. Frames
-with no tokens behind them are a brief too: get_canvas's existingStyle lists the colours
+with no tokens behind them are a brief too: get_canvas's existingStyle lists the colors
 and fonts they share, so create those as tokens before your first new frame instead of
 copying hex values from page to page. Leave the existing frames as they are unless asked,
 and offer to move them onto the tokens when you finish.`
@@ -180,8 +180,10 @@ only run in the player):
   event.preventDefault(): the player then leaves that key press alone.
 - Use real frame ids from the canvas, never invented ones. Size overlay frames to the modal itself, not the page.
 - set_prototype_start picks the frame the flow starts on; get_prototype lists every interaction
-  and flags targets that do not exist — call it after wiring and fix what it flags. The player
-  lives at /c/<canvasId>/proto (append ?frame=<id> to open on a specific screen).`
+  and flags missing targets. After wiring, fix any problems and share the prototype_url returned
+  by set_prototype_start or listed on the chosen page in get_prototype. A ?page=<id> link follows
+  that page's flow start. Bare /c/<canvasId>/proto opens the first page. Use ?frame=<id> to link
+  directly to a screen.`
 
 /** How to use components — shared by the MCP guide and the resident agents' system prompt. */
 /** Where a frame's CSS goes. People edit a frame element by element, and the
@@ -191,7 +193,7 @@ export const FRAME_STYLES = `- Style an element on the element itself: style="�
   editor, which reads and writes that attribute, so a style written there is one they can change,
   move and copy without surprises. A stylesheet rule can outrank their edit, or stop matching the
   moment they group or reorder layers.
-- Colours, fonts, sizes, radii and spacing come from the canvas's design tokens (get_tokens) as
+- Colors, fonts, sizes, radii and spacing come from the canvas's design tokens (get_tokens) as
   var(--name), in a style attribute or a rule alike. Never declare your own palette on :root or
   redefine a token in a frame: Doop writes the values a frame names into it, and a local copy stops
   following the canvas. If a value you need has no token, add it with create_tokens instead of
@@ -438,16 +440,19 @@ Viewers watch designs assemble live. Stream with append_frame_html:
 
 ## Frames and HTML
 
-- Human sign-off: get_canvas and get_frame expose approvalStatus (draft, ready_for_dev,
-  needs_review) and approval attribution. Filter get_canvas with approval_status="ready_for_dev"
-  to find approved screens, then re-read get_frame before implementing. HTML and size edits
-  move a ready_for_dev frame to needs_review, which requires another human approval. Renames,
+- Frame statuses and sign-off: every frame is in one of the statuses its workspace defines
+  (get_canvas lists them as frameStatuses), each in a fixed category: draft, review, approved
+  (signed off, OK to build) and done (implemented). get_canvas and get_frame give each frame's
+  status, statusCategory and who set it. Only approved and done are human sign-off: filter
+  get_canvas with status="approved" to find screens approved for implementation, then re-read
+  get_frame before implementing. HTML and size edits move a signed-off frame to the first
+  review status, which needs another human sign-off. Renames,
   moves (on its page or to another page), rotation, hiding and locking keep sign-off, and so
   do Doop's own rewrites: a token change restyling the frame, a component it uses changing,
   an element id stamped for a comment or link. Approval alone does not assign an
-  implementation job — follow the human's request. When a human asks you to mark a frame
-  ready for dev (or move it back to draft), set_frame_approval does it in their name; never
-  approve your own work unasked.
+  implementation job — follow the human's request. When a human asks you to move a frame to
+  a status (ready for review, approved, implemented, back to draft), set_frame_approval does
+  it in their name; never change a status, above all never approve your own work, unasked.
 - A frame renders a complete HTML document in a sandboxed iframe. <style> and <script>
   work. Hosted fonts: name a family get_canvas lists under \`webFonts\` in CSS and nothing
   more — Doop adds one <link data-doop-webfonts> for the families the frame uses (keep it,
@@ -716,7 +721,7 @@ any public image URL. Source images in this order:
   grids, value rows — needs a visual anchor per item: an icon (search_icons), a big
   number, or a mono label. Naked text lists read as drafts. Pick ONE anchor style per
   section and never use emoji or Unicode symbols (✕ □ ▸ ⟶ ↗) as icons: they draw from
-  whatever fonts the viewer has, so they show up as empty boxes or colour emoji in
+  whatever fonts the viewer has, so they show up as empty boxes or color emoji in
   screenshots and exports — use search_icons or an inline SVG. Logos: always real marks
   from search_logos — integrations, platforms, payment methods, and the customer walls
   and testimonial cards too. Pick real brands the product's audience would recognize; invented quotes
@@ -754,7 +759,7 @@ commit to directions, then deliver a choice:
   "Direction B — further out": same product, same real copy and facts, but freer —
   reinterpret the palette and push the aesthetic somewhere genuinely different.
   Direction B must NOT be invented from vibes: retrieve category inspiration with
-  search_inspiration (live exemplars with their style, colour and fonts), pick ONE
+  search_inspiration (live exemplars with their style, color and fonts), pick ONE
   exemplar and follow it, and name it in the redesign doc so the direction is traceable.
 - Deliver TWO new frames side by side, named "<source> — A (on-brand)" and
   "<source> — B (departure)", each executing its direction precisely; screenshot both.

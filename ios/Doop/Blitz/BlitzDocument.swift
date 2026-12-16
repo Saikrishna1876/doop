@@ -50,12 +50,13 @@ final class BlitzDocument: @unchecked Sendable {
         }
     }()
 
-    init(html: String, baseURL: URL, width: Double, height: Double, scale: Float) {
+    init(html: String, baseURL: URL, width: Double, height: Double, scale: Float, transparent: Bool = false) {
         _ = BlitzDocument.installWake
         self.width = UInt32(max(1, width.rounded()))
         self.height = UInt32(max(1, height.rounded()))
         self.scale = scale
         handle = doopblitz_doc_new(html, baseURL.absoluteString, self.width, self.height, scale)
+        doopblitz_doc_set_transparent(handle, transparent)
         id = doopblitz_doc_id(handle)
     }
 

@@ -1,4 +1,5 @@
-import { syncCropVisibility } from './images'
+import { markDesignHeadNode, isScriptMadeStyle } from './designHead'
+import { syncCropVisibility } from './cropVisibility'
 import { syncPathVisibility } from './paths'
 import { replayScript } from './replay'
 import { holdStill, releaseStill } from './sheets'
@@ -26,23 +27,35 @@ function isOpaque(el: Element): boolean {
 }
 
 function morphChildren(from: Node, to: Node): void {
+  const head = from === document.head
+  /* a script-made style the new HTML also holds (a copy saved before saves
+     left them out, or pasted in) is the design's from now on, so the morph
+     matches it rather than adding a second copy in front of it */
+  if (head) {
+    for (const node of from.childNodes) {
+      if (isScriptMadeStyle(node) && [...to.childNodes].some((t) => t.isEqualNode(node))) markDesignHeadNode(node)
+    }
+  }
+  /* the children the morph matches against: in the head, the script-made
+     styles stand aside and stay where they are */
+  const own = head ? [...from.childNodes].filter((n) => !isScriptMadeStyle(n)) : [...from.childNodes]
   const tc = to.childNodes
+  let last: Node | null = null
   for (let i = 0; i < tc.length; i++) {
     const t = tc[i]!
-    const f = from.childNodes[i]
+    let f: Node | undefined = own[i]
     if (!f) {
-      from.appendChild(document.importNode(t, true))
-      continue
-    }
-    if (f.nodeType !== t.nodeType || (f.nodeType === 1 && f.nodeName !== t.nodeName)) {
-      from.replaceChild(document.importNode(t, true), f)
-      continue
-    }
-    if (t.nodeType === 3 || t.nodeType === 8) {
+      f = document.importNode(t, true)
+      /* after the last matched node: ahead of the script-made styles, so the
+         cascade keeps the order the scripts wrote them in */
+      from.insertBefore(f, last ? last.nextSibling : from.firstChild)
+    } else if (f.nodeType !== t.nodeType || (f.nodeType === 1 && f.nodeName !== t.nodeName)) {
+      const fresh = document.importNode(t, true)
+      from.replaceChild(fresh, f)
+      f = fresh
+    } else if (t.nodeType === 3 || t.nodeType === 8) {
       if (f.nodeValue !== t.nodeValue) f.nodeValue = t.nodeValue
-      continue
-    }
-    if (t.nodeType === 1) {
+    } else if (t.nodeType === 1) {
       const fe = f as Element
       const te = t as Element
       syncAttrs(fe, te)
@@ -57,8 +70,10 @@ function morphChildren(from: Node, to: Node): void {
         morphChildren(fe, te)
       }
     }
+    if (head) markDesignHeadNode(f)
+    last = f
   }
-  while (from.childNodes.length > tc.length) from.removeChild(from.lastChild!)
+  for (let i = tc.length; i < own.length; i++) from.removeChild(own[i]!)
 }
 
 /* cloned/imported script nodes never execute — swap in fresh ones */
@@ -97,7 +112,10 @@ function morph(html: string): void {
     syncPathVisibility()
     syncCropVisibility(true)
   } catch {
-    if (doc) document.documentElement.innerHTML = doc.documentElement.innerHTML
+    if (doc) {
+      document.documentElement.innerHTML = doc.documentElement.innerHTML
+      for (const node of document.head.childNodes) markDesignHeadNode(node)
+    }
   }
   rebaseStyleEdits()
 }

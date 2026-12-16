@@ -8,7 +8,7 @@ import * as actions from './actions.ts'
 import * as allowance from './allowance.ts'
 import * as meta from './meta.ts'
 import { AutomationPullError, extensions } from './extensions.ts'
-import { hasDurableCanvasAccess } from './access.ts'
+import { canvasesHeld } from './access.ts'
 import { getUserName, isBanned } from './auth.ts'
 import { normalizePipeline, roleName } from '../shared/agents.ts'
 import { rosterFor } from './customAgents.ts'
@@ -28,7 +28,9 @@ import {
   type Automation,
   type AutomationRun,
   type Step,
+  triggerMatchesStatus,
 } from '../shared/automations.ts'
+import { frameStatusOf, isReopened } from '../shared/frameStatuses.ts'
 
 /** Workflows share one durable runner for schedules and design approvals.
  * Approval receipts prevent duplicate dispatch after restarts or log pruning.
@@ -128,14 +130,33 @@ function scheduleNext(
   return nextRunAt(row.schedule, after)
 }
 
+/** Which of the canvases an automation names the owner durably reaches, read once (and before
+ *  any transaction, which an access read must not wait inside). A canvas not named is not reached. */
+type Reach = (canvasId: string) => boolean
+
+async function reachOf(ownerId: string, ...named: { steps?: unknown; trigger?: unknown }[]): Promise<Reach> {
+  const held = await canvasesHeld(ownerId, namedCanvases(named))
+  return (canvasId) => held.has(canvasId)
+}
+
+/** The canvases its steps and trigger name, read loosely: a request's input is not checked yet. */
+function namedCanvases(parts: { steps?: unknown; trigger?: unknown }[]): string[] {
+  const ids = new Set<string>()
+  const add = (value: unknown) => {
+    const canvasId: unknown = value && typeof value === 'object' && 'canvasId' in value ? value.canvasId : undefined
+    if (typeof canvasId === 'string') ids.add(canvasId.trim())
+  }
+  for (const { steps, trigger } of parts) {
+    if (Array.isArray(steps)) steps.forEach(add)
+    add(trigger)
+  }
+  return [...ids]
+}
+
 /** Every step's canvas must be one the owner durably reaches — a share-link
  *  visit is not a place to park an automation that outlives the visit. */
-function checkCanvases(ownerId: string, steps: Step[]): string | undefined {
-  for (const s of steps) {
-    if (!s.canvasId) continue
-    const c = store.getCanvas(s.canvasId)
-    if (!c || !hasDurableCanvasAccess(ownerId, c)) return 'one of the canvases is not yours'
-  }
+function checkCanvases(reaches: Reach, steps: Step[]): string | undefined {
+  for (const s of steps) if (s.canvasId && !reaches(s.canvasId)) return 'one of the canvases is not yours'
   return undefined
 }
 
@@ -149,7 +170,7 @@ export interface AutomationInput {
 
 function parseInput(
   body: AutomationInput,
-  ownerId: string,
+  reaches: Reach,
   current?: AutomationRow,
 ): Pick<AutomationRow, 'name' | 'enabled' | 'schedule' | 'steps' | 'trigger'> | string {
   const name =
@@ -159,10 +180,8 @@ function parseInput(
   const trigger =
     body.trigger === undefined ? (current?.trigger ?? { type: 'schedule' as const }) : normalizeTrigger(body.trigger)
   if (typeof trigger === 'string') return trigger
-  if (trigger.type === 'approval' && trigger.canvasId) {
-    const canvas = store.getCanvas(trigger.canvasId)
-    if (!canvas || !hasDurableCanvasAccess(ownerId, canvas)) return 'the approval canvas is not yours'
-  }
+  if (trigger.type === 'approval' && trigger.canvasId && !reaches(trigger.canvasId))
+    return 'the approval canvas is not yours'
   const schedule =
     body.schedule === undefined ? (current?.schedule ?? normalizeSchedule({})) : normalizeSchedule(body.schedule)
   let steps: Step[]
@@ -172,7 +191,7 @@ function parseInput(
     if (typeof parsed === 'string') return parsed
     steps = narrowStepRoles(parsed, (canvasId) => rosterFor(store.getCanvas(canvasId)))
   }
-  const bad = checkCanvases(ownerId, steps)
+  const bad = checkCanvases(reaches, steps)
   if (bad) return bad
   if (trigger.type === 'approval' && steps.some((s) => s.canvasId && s.canvasId !== trigger.canvasId))
     return 'Approval workflow steps must use the watched canvas'
@@ -180,7 +199,7 @@ function parseInput(
 }
 
 export async function createAutomation(ownerId: string, body: AutomationInput): Promise<Automation | string> {
-  const parsed = parseInput(body, ownerId)
+  const parsed = parseInput(body, await reachOf(ownerId, body))
   if (typeof parsed === 'string') return parsed
   const now = Date.now()
   const row: AutomationRow = {
@@ -204,6 +223,13 @@ export async function updateAutomation(
   /* read, merge and write under a row lock: the next run is derived from
      the row as it is AFTER this request, never from a copy another request
      may already have changed */
+  /* the canvases the row names, read before the lock: one it names only after a change made
+     meanwhile is not reached, and the update is refused */
+  const [stored] = await db
+    .select({ steps: automations.steps, trigger: automations.trigger })
+    .from(automations)
+    .where(and(eq(automations.id, id), eq(automations.ownerId, ownerId)))
+  const reaches = await reachOf(ownerId, body, stored ?? {})
   const out = await db.transaction(async (tx) => {
     const [current] = await tx
       .select()
@@ -211,7 +237,7 @@ export async function updateAutomation(
       .where(and(eq(automations.id, id), eq(automations.ownerId, ownerId)))
       .for('update')
     if (!current) return undefined
-    const parsed = parseInput(body, ownerId, current)
+    const parsed = parseInput(body, reaches, current)
     if (typeof parsed === 'string') return parsed
     const now = Date.now()
     /* write only what this request carries: a rename must not put another
@@ -257,7 +283,8 @@ export async function deleteAutomation(ownerId: string, id: string): Promise<boo
   if (!canceled) return false
   for (const run of canceled) {
     const step = run.state?.steps[run.state.stepIndex]
-    if (step && run.state?.taskId) actions.failCard(step.canvasId, run.state.taskId, 'The automation was deleted')
+    if (!step || !run.state?.taskId) continue
+    await actions.failCard(step.canvasId, run.state.taskId, 'The automation was deleted')
   }
   return true
 }
@@ -327,10 +354,16 @@ function sourceIsCurrent(source: ApprovedSource): boolean {
   const frame = store.getFrame(source.id)
   return (
     frame?.canvasId === source.canvasId &&
-    frame.approval?.status === 'ready_for_dev' &&
+    !!frame.approval &&
+    !isReopened(frame.approval) &&
     frame.approval.approvedAt === source.approval.approvedAt &&
     frame.approval.approvedFrameUpdatedAt === source.approval.approvedFrameUpdatedAt
   )
+}
+
+/** The status a source entered, as its canvas names it now. */
+function statusName(source: ApprovedSource): string {
+  return frameStatusOf(source.approval, actions.frameStatusesFor(source.canvasId)).name
 }
 
 function runContext(state: AutomationRunState, canvasId: string): string {
@@ -338,7 +371,7 @@ function runContext(state: AutomationRunState, canvasId: string): string {
     state.sources.length ? 'Approved designs:' : 'Design canvas:',
     ...state.sources.map(
       (s) =>
-        `${s.name.slice(0, 100)} — approved by ${s.approval.approvedBy.slice(0, 100)}\n${frameUrl(s.canvasId, s.id)}`,
+        `${s.name.slice(0, 100)} — ${statusName(s).slice(0, 60)}, set by ${s.approval.approvedBy.slice(0, 100)}\n${frameUrl(s.canvasId, s.id)}`,
     ),
     canvasUrl(canvasId),
     ...(state.links.length ? ['Workflow results:', ...state.links] : []),
@@ -360,7 +393,7 @@ async function queueAgent(
       ? [
           'Approved original source frames (IDs):',
           ...state.sources.map((s) => `${s.id} (approved revision ${s.approval.approvedFrameUpdatedAt})`),
-          'Read each original with inspect_frame and get_frame_html first. If its approval is no longer ready_for_dev, stop. Keep approved originals untouched. Create new draft frames; do not approve generated designs.',
+          'Read each original with inspect_frame and get_frame_html first. If its status has changed since (or its design changed and it went back to review), stop. Keep the originals untouched. Create new draft frames; do not approve generated designs or change any frame status.',
           '',
         ].join('\n')
       : ''
@@ -416,7 +449,7 @@ async function queueAgent(
       })
     })
     committed = true
-    actions.publishQueuedCard(step.canvasId, card)
+    await actions.publishQueuedCard(step.canvasId, card)
     const { onFeedback } = await import('./resident.ts')
     onFeedback(step.canvasId)
   } finally {
@@ -464,7 +497,7 @@ export async function advanceRun(id: string): Promise<void> {
       if (await isBanned(row.ownerId)) throw new StepError('The automation owner’s account is suspended')
       const incomplete = incompleteReason(state.steps)
       if (incomplete) throw new StepError(incomplete)
-      const bad = checkCanvases(row.ownerId, state.steps)
+      const bad = checkCanvases(await reachOf(row.ownerId, { steps: state.steps }), state.steps)
       if (bad) throw new StepError(bad)
       if (!state.sources.every(sourceIsCurrent))
         throw new StepError('An approved source changed or returned to draft. Review and approve it again.')
@@ -528,7 +561,9 @@ export async function advanceRun(id: string): Promise<void> {
     } catch (error) {
       if (state.taskId) {
         const step = state.steps[state.stepIndex]
-        if (step) actions.failCard(step.canvasId, state.taskId, 'The automation stopped')
+        if (step) {
+          await actions.failCard(step.canvasId, state.taskId, 'The automation stopped')
+        }
       }
       await save({
         status: 'failed',
@@ -554,6 +589,14 @@ export async function runAutomation(
   id: string,
   opts: { scheduled?: boolean; approved?: boolean } = {},
 ): Promise<AutomationRun | undefined> {
+  /* the owner's reach on the canvas it watches is read first: an automation's owner never
+     changes, and a canvas it watches only after a change made meanwhile is not reached */
+  const [owner] = await db
+    .select({ ownerId: automations.ownerId, trigger: automations.trigger })
+    .from(automations)
+    .where(eq(automations.id, id))
+  if (!owner) return undefined
+  const reaches = await reachOf(owner.ownerId, owner)
   const run = await db.transaction(async (tx) => {
     const [row] = await tx.select().from(automations).where(eq(automations.id, id)).for('update')
     if (!row || !row.enabled) return undefined
@@ -568,15 +611,17 @@ export async function runAutomation(
     if (row.trigger.type === 'approval') {
       if (incompleteReason(row.steps, row.trigger)) return undefined
       const canvas = store.getCanvas(row.trigger.canvasId)
-      if (!canvas || !hasDurableCanvasAccess(row.ownerId, canvas)) return undefined
+      if (!canvas || !reaches(canvas.id)) return undefined
       const receipts = await tx
         .select({ frameId: automationApprovals.frameId, approvedAt: automationApprovals.approvedAt })
         .from(automationApprovals)
         .where(eq(automationApprovals.automationId, id))
       const handled = new Set(receipts.map((receipt) => `${receipt.frameId}:${receipt.approvedAt}`))
+      const statuses = actions.frameStatusesFor(canvas.id)
       for (const frame of canvas.frames) {
         if (
-          frame.approval?.status !== 'ready_for_dev' ||
+          !frame.approval ||
+          !triggerMatchesStatus(row.trigger, frame.approval, statuses) ||
           (opts.approved && frame.approval.approvedAt < row.approvalSince)
         )
           continue

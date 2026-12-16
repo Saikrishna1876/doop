@@ -42,6 +42,7 @@ describe.skipIf(!findBrowserPath())('shared canvas guest authentication', () => 
   const pages = pagePerTest()
   let server: Server
   let url: string
+  let privateUrl: string
 
   beforeAll(async () => {
     server = await startServer({
@@ -53,7 +54,11 @@ describe.skipIf(!findBrowserPath())('shared canvas guest authentication', () => 
     await owner.signUp('owner@example.test', 'Owner')
     const canvas = await (await owner.post('/api/canvases', { name: 'Shared design' })).json()
     await owner.patch(`/api/canvases/${canvas.id}`, { linkAccess: 'view' })
+    await owner.post(`/api/canvases/${canvas.id}/frames`, { name: 'Hero' })
     url = `${server.base}/c/${canvas.id}`
+    const locked = await (await owner.post('/api/canvases', { name: 'Private design' })).json()
+    await owner.post(`/api/canvases/${locked.id}/frames`, { name: 'Hero' })
+    privateUrl = `${server.base}/c/${locked.id}`
   }, 60_000)
   afterAll(() => server?.stop())
 
@@ -65,6 +70,17 @@ describe.skipIf(!findBrowserPath())('shared canvas guest authentication', () => 
       `app-argument=doop://canvas/${url.split('/').pop()}?server=${encodeURIComponent(server.base)}`,
     )
   })
+
+  it("plays the prototype link signed out, and asks a private canvas's visitor to sign in", async () => {
+    const page = await pages.open()
+    await page.goto(`${url}/proto`)
+    await page.waitForSelector('[data-prototype-player]', { visible: true })
+    expect(await page.$('input[autocomplete="email"]')).toBeNull()
+
+    await page.goto(`${privateUrl}/proto`)
+    await page.waitForSelector('input[autocomplete="email"]', { visible: true })
+    expect(await page.$('[data-prototype-player]')).toBeNull()
+  }, 30_000)
 
   it('keeps the entered fields and verification result across rotation, canvas shortcuts and a signed-out session check', async () => {
     const page = await pages.open()

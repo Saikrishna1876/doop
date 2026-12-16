@@ -103,7 +103,8 @@ export const home: Catalog['home'] = {
   draftsAria: 'Rascunhos por prompt: {count}',
   drafts: { one: '{count} rascunho', other: '{count} rascunhos' },
   draftsCaption: 'Rascunhos por prompt',
-  draftsDescription: { one: 'Uma versão do briefing', other: '{count} versões, lado a lado, para escolher' },
+  singleDraftDescription: 'Uma versão do briefing',
+  multipleDraftsDescription: '{count} versões, lado a lado, para escolher',
   draftsCustom: 'Personalizado',
   draftsCustomDescription: 'Qualquer número',
   draftsFewer: 'Menos rascunhos',
@@ -115,6 +116,7 @@ export const home: Catalog['home'] = {
   /* agent allowance */
   meterGeminiCloud: 'Doop Agent na sua conexão do Gemini na nuvem',
   meterClaudeLocal: 'Doop Agent no seu Claude CLI local',
+  meterCliAgent: 'Doop Agent no seu {agent} local',
   meterChatgpt: 'Doop Agent no seu ChatGPT',
   meterProviderKey: 'Doop Agent na sua chave da {provider}',
   meterCustomProvider: 'Doop Agent em {provider}',

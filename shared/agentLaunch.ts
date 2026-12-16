@@ -4,7 +4,14 @@
  *  terminal, or neither, when copying the prompt is all there is. */
 
 export type AgentLaunchKind =
-  'claude-code' | 'claude-desktop' | 'claude' | 'chatgpt' | 'cursor' | 'codex' | 'vibe' | 'other'
+  | 'claude-code'
+  | 'claude-desktop'
+  | 'claude'
+  | 'chatgpt'
+  | 'cursor'
+  | 'codex'
+  | 'vibe'
+  | 'other'
 
 export interface AgentLaunch {
   kind: AgentLaunchKind

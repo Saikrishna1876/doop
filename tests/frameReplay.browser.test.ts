@@ -134,6 +134,70 @@ describe.skipIf(!findBrowserPath())('sandboxed frame replay', () => {
     })
   })
 
+  it('records a frame moved in the page again, as a parked frame is (useParkedFrames)', async () => {
+    await recordDesign()
+    await page.waitForFunction(() => window.events.some((e) => e.data?.isAttachIframe))
+    /* out to a holder and back, as a far frame goes: the document stays, never reloaded */
+    await page.evaluate(() => {
+      type Mover = { moveBefore(node: Node, child: Node | null): void }
+      const frame = document.querySelector('iframe')!
+      const holder = document.body.appendChild(document.createElement('div'))
+      ;(holder as unknown as Mover).moveBefore(frame, null)
+      ;(document.body as unknown as Mover).moveBefore(frame, holder)
+    })
+    await render('<h1>Back from the park</h1>')
+    await captured('Back from the park')
+    const events = await page.evaluate(() => window.events)
+    const replay = await pages.open()
+    await replay.goto(fixtureUrl('frameReplay.html'))
+    await replay.waitForFunction(() => window.testReady)
+    await replay.evaluate((events) => window.renderReplay(events), events)
+    await replay.waitForFunction(() => {
+      const outer = document.querySelector('iframe')?.contentDocument
+      return outer
+        ?.querySelector<HTMLIFrameElement>('iframe[data-doop-frame]')
+        ?.contentDocument?.body.textContent?.includes('Back from the park')
+    })
+  })
+
+  it('records nothing in a parked frame, and records it afresh once it is back', async () => {
+    await recordDesign()
+    await page.waitForFunction(() => window.events.some((e) => e.data?.isAttachIframe))
+    type Mover = { moveBefore(node: Node, child: Node | null): void }
+    await page.evaluate(() => {
+      const park = document.body.appendChild(document.createElement('div'))
+      park.setAttribute('data-doop-park', '')
+      ;(park.appendChild(document.createElement('div')) as unknown as Mover).moveBefore(
+        document.querySelector('iframe')!,
+        null,
+      )
+    })
+    await render('<h1>Edited while parked</h1>')
+    const child = page.frames().find((f) => f !== page.mainFrame())!
+    await child.waitForFunction(() => document.body.textContent === 'Edited while parked')
+    /* the frame posts what it records as soon as its page changes: a recorder still running would have by now */
+    await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 500)))
+    expect(await page.evaluate(() => JSON.stringify(window.events))).not.toContain('Edited while parked')
+    await page.evaluate(() => {
+      ;(document.body as unknown as Mover).moveBefore(document.querySelector('iframe')!, null)
+    })
+    /* back home, its page as it now is */
+    await captured('Edited while parked')
+    await render('<h1>Back from the park</h1>')
+    await captured('Back from the park')
+    const events = await page.evaluate(() => window.events)
+    const replay = await pages.open()
+    await replay.goto(fixtureUrl('frameReplay.html'))
+    await replay.waitForFunction(() => window.testReady)
+    await replay.evaluate((events) => window.renderReplay(events), events)
+    await replay.waitForFunction(() => {
+      const outer = document.querySelector('iframe')?.contentDocument
+      return outer
+        ?.querySelector<HTMLIFrameElement>('iframe[data-doop-frame]')
+        ?.contentDocument?.body.textContent?.includes('Back from the park')
+    })
+  })
+
   it('keeps recording infrastructure out of saved frame HTML', async () => {
     await recordDesign()
     await page.evaluate(() => {

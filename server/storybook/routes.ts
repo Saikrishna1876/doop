@@ -45,7 +45,7 @@ export function storybookCanvasRouter({ requireCanvas, takeImportSlot }: CanvasR
   const person = (req: express.Request) => ({ id: req.user!.id, name: req.user!.name })
 
   router.post<{ id: string }>('/discover', async (req, res) => {
-    const canvas = requireCanvas(req, res, req.params.id, 'edit')
+    const canvas = await requireCanvas(req, res, req.params.id, 'edit')
     if (!canvas) return
     try {
       if (!takeImportSlot(req.user!.id)) return res.status(429).json({ error: 'too many imports — wait a minute' })
@@ -63,8 +63,8 @@ export function storybookCanvasRouter({ requireCanvas, takeImportSlot }: CanvasR
     }
   })
 
-  router.post<{ id: string }>('/import', (req, res) => {
-    const canvas = requireCanvas(req, res, req.params.id, 'edit')
+  router.post<{ id: string }>('/import', async (req, res) => {
+    const canvas = await requireCanvas(req, res, req.params.id, 'edit')
     if (!canvas) return
     try {
       const picks = parsePicks(req.body?.components)
@@ -75,7 +75,7 @@ export function storybookCanvasRouter({ requireCanvas, takeImportSlot }: CanvasR
       if (!takeImportSlot(req.user!.id)) return res.status(429).json({ error: 'too many imports — wait a minute' })
       const actor = actions.resolveActor({ name: req.user!.name, kind: 'user' })
       const label = `Importing ${picks.length} ${picks.length === 1 ? 'component' : 'components'} from Storybook`
-      const job = startStorybookJob({ canvasId: canvas.id, url, picks, user: person(req), actor }, label)
+      const job = await startStorybookJob({ canvasId: canvas.id, url, picks, user: person(req), actor }, label)
       res.status(202).json({ job: jobView(job) })
     } catch (error) {
       failure(res, error, 'the import could not start')
@@ -83,7 +83,7 @@ export function storybookCanvasRouter({ requireCanvas, takeImportSlot }: CanvasR
   })
 
   router.get<{ id: string }>('/sources', async (req, res) => {
-    const canvas = requireCanvas(req, res, req.params.id, 'edit')
+    const canvas = await requireCanvas(req, res, req.params.id, 'edit')
     if (!canvas) return
     try {
       res.json({ sources: (await sourcesOf(canvas.id)).map(publicView) })
@@ -93,14 +93,14 @@ export function storybookCanvasRouter({ requireCanvas, takeImportSlot }: CanvasR
   })
 
   router.post<{ id: string; sourceId: string }>('/sources/:sourceId/sync', async (req, res) => {
-    const canvas = requireCanvas(req, res, req.params.id, 'edit')
+    const canvas = await requireCanvas(req, res, req.params.id, 'edit')
     if (!canvas) return
     try {
       const source = await sourceById(canvas.id, req.params.sourceId)
       if (!source) return res.status(404).json({ error: 'not found' })
       if (!takeImportSlot(req.user!.id)) return res.status(429).json({ error: 'too many imports — wait a minute' })
       const actor = actions.resolveActor({ name: req.user!.name, kind: 'user' })
-      const job = startStorybookJob(
+      const job = await startStorybookJob(
         {
           canvasId: canvas.id,
           url: source.url,
@@ -118,7 +118,7 @@ export function storybookCanvasRouter({ requireCanvas, takeImportSlot }: CanvasR
   })
 
   router.delete<{ id: string; sourceId: string }>('/sources/:sourceId', async (req, res) => {
-    const canvas = requireCanvas(req, res, req.params.id, 'edit')
+    const canvas = await requireCanvas(req, res, req.params.id, 'edit')
     if (!canvas) return
     try {
       /* the components stay: only the link to the Storybook goes */
@@ -129,8 +129,8 @@ export function storybookCanvasRouter({ requireCanvas, takeImportSlot }: CanvasR
     }
   })
 
-  router.get<{ id: string; jobId: string }>('/jobs/:jobId', (req, res) => {
-    const canvas = requireCanvas(req, res, req.params.id, 'edit')
+  router.get<{ id: string; jobId: string }>('/jobs/:jobId', async (req, res) => {
+    const canvas = await requireCanvas(req, res, req.params.id, 'edit')
     if (!canvas) return
     const job = jobById(canvas.id, req.params.jobId)
     if (!job) return res.status(404).json({ error: 'not found' })

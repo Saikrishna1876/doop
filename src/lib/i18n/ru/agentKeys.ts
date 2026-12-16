@@ -1,0 +1,41 @@
+import type { Catalog } from '..'
+
+export const agentKeys: Catalog['agentKeys'] = {
+  loadFailed: 'Не удалось загрузить ключи',
+  createFailed: 'Не удалось создать ключ',
+  revokeFailed: 'Не удалось отозвать ключ',
+  title: 'Ключи агентов',
+  description:
+    'Токены Bearer для доступа к MCP без входа через браузер, например из Mastra, n8n или CI. Ключ даёт агенту доступ только к доступным вам холстам. Автором всех правок будете вы. Отзыв ключа сразу закрывает доступ.',
+  newKeyRow: 'Новый ключ',
+  creating: 'Создание…',
+  createKey: 'Создать ключ',
+  namePlaceholder: 'Для чего ключ, например mastra-prod',
+  nameAria: 'Название ключа агента',
+  yourNewKey: 'Ваш новый ключ',
+  copyNow: 'Скопируйте ключ сейчас. Он виден только один раз, хранится лишь хеш.',
+  headlessConfigLabel: 'Настройки MCP для клиента без интерфейса',
+  revokeAria: 'Отозвать {name}',
+  revoke: 'Отозвать',
+  createdLastUsed: 'создан {created} · последнее использование {used}',
+  createdNeverUsed: 'создан {created} · не использовался',
+  noKeysRow: 'Ключей пока нет',
+  noKeysNote: 'Интерактивные клиенты (Claude Code, Codex) входят через OAuth без ключа.',
+  revokeConfirmTitle: 'Отозвать «{name}»?',
+  revokeConfirmDescription: 'Агенты с этим ключом сразу потеряют доступ.',
+  revokeConfirm: 'Отозвать ключ',
+  connectedTitle: 'Подключённые агенты',
+  connectedDescription:
+    'Агенты, которым вы разрешили вход через браузер, например Claude Code, Codex или Cursor. Они работают от вашего имени. Отключение сразу завершает сеанс. Для повторного входа потребуется ваше согласие.',
+  connectedLoadFailed: 'Не удалось загрузить список агентов',
+  connectedDisconnectFailed: 'Не удалось отключить агента',
+  connectedUsed: 'подключён {connected} · последнее использование {used}',
+  disconnect: 'Отключить',
+  disconnectAria: 'Отключить {name}',
+  noConnectedRow: 'Нет подключений',
+  noConnectedNote: 'Агент появится здесь после подтверждения в браузере.',
+  disconnectConfirmTitle: 'Отключить «{name}»?',
+  disconnectConfirmDescription:
+    'Токены доступа и обновления сразу перестанут действовать. Для повторного подключения снова дайте разрешение.',
+  disconnectConfirm: 'Отключить',
+}

@@ -1,9 +1,19 @@
 import { env } from './env.ts'
 import { DESCRIBER_ANTHROPIC_MODEL, DESCRIBER_MISTRAL_MODEL, DESCRIBER_MODELS } from '../shared/modelMenu.ts'
-import { readConnections, usableAccount, type Connections } from './agentDefaults.ts'
+import { localProviderOn, readConnections, usableAccount, type Connections } from './agentDefaults.ts'
+import { NO_CLI_AGENTS } from './cliAgentPreferences.ts'
 import { geminiCloudRuns, geminiCloudWorkerFor } from './geminiCloudRuns.ts'
 import { localAgentRuns, type LocalHarnessRequest } from './localAgentRuns.ts'
-import { isClaudeEffort, isClaudeModel, type LocalAgentResult } from '../shared/localAgent.ts'
+import {
+  CLI_AGENT_NAMES,
+  CLI_DEFAULT_MODEL,
+  cliAgentOf,
+  isClaudeEffort,
+  isClaudeModel,
+  localAgentKindOf,
+  type CliAgentProvider,
+  type LocalAgentResult,
+} from '../shared/localAgent.ts'
 import type { RunnerPick } from '../shared/agentRunner.ts'
 import Anthropic from '@anthropic-ai/sdk'
 import {
@@ -63,7 +73,7 @@ import {
  */
 
 export type ServerProvider = 'anthropic' | 'azure' | 'mistral'
-type Provider = ServerProvider | AccountKind | 'claude-local' | 'gemini-cloud'
+type Provider = ServerProvider | AccountKind | 'claude-local' | CliAgentProvider | 'gemini-cloud'
 
 export interface AgentTurnRequest {
   /** ordered system blocks; `cache` marks an Anthropic cache breakpoint */
@@ -537,8 +547,8 @@ function byoModel(account: ModelAccount): AgentModel {
  * connecting stops costing us anything from that moment on.
  *
  * `pick` is what the card asked for (the composer's choice): one of the
- * person's connections — the Claude Plan on their desktop or one of their
- * model accounts — and the model and effort on it. Work without a pick (a
+ * person's connections — the Claude Plan or a CLI agent on their desktop, or
+ * one of their model accounts — and the model and effort on it. Work without a pick (a
  * comment, an automation), or with one naming a connection that is gone or
  * switched off, runs on their default (agentDefaults.ts).
  */
@@ -562,7 +572,10 @@ export async function pickModel(payerId?: string, pick?: RunnerPick): Promise<Ag
     return { plan: { enabled: false, model: 'default' }, accounts: [], default: undefined }
   })
   const picked =
-    pick && (pick.provider === 'claude-local' ? connections.plan.enabled : usableAccount(connections, pick.provider))
+    pick &&
+    (localAgentKindOf(pick.provider)
+      ? localProviderOn(connections, pick.provider)
+      : usableAccount(connections, pick.provider))
   const provider = picked ? pick.provider : connections.default
   /* the pick's model and effort apply only to the connection it named */
   const own = picked ? pick : undefined
@@ -577,6 +590,26 @@ export async function pickModel(payerId?: string, pick?: RunnerPick): Promise<Ag
     return {
       provider: 'claude-local',
       label: `Claude CLI (${run.model}${run.effort ? `, ${run.effort} effort` : ''})`,
+      userId: payerId,
+      runHarness: (req) => localAgentRuns.start(payerId, run, req),
+      run: () =>
+        Promise.reject(
+          new Error('Repository imports require a server provider. Select your connected account in Settings.'),
+        ),
+    }
+  }
+  const cliAgent = cliAgentOf(provider)
+  if (cliAgent) {
+    /* like the Plan, a CLI agent never hands its work on while the desktop is away */
+    if (!localAgentRuns.online(payerId, cliAgent)) return null
+    const preference = (connections.cli ?? NO_CLI_AGENTS)[cliAgent]
+    /* a pick names a model the CLI listed, or the CLI's own default */
+    const listed = (id: string | undefined) => id === CLI_DEFAULT_MODEL || (!!id && preference.models.includes(id))
+    const run = { agent: cliAgent, model: own && listed(own.model) ? own.model! : preference.model }
+    const name = CLI_AGENT_NAMES[cliAgent]
+    return {
+      provider: provider as CliAgentProvider,
+      label: run.model === CLI_DEFAULT_MODEL ? name : `${name} (${run.model})`,
       userId: payerId,
       runHarness: (req) => localAgentRuns.start(payerId, run, req),
       run: () =>

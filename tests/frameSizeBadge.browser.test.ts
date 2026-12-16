@@ -76,4 +76,36 @@ describe.skipIf(!findBrowserPath())('frame size badge', { timeout: 30_000 }, () 
     })
     expect(top).toEqual({ onBadge: true, underneath: true })
   })
+
+  it('follows a pan with no camera write over the frames', async () => {
+    await page.evaluate(() => window.rulersHarness.select(['above']))
+    await page.waitForSelector('[data-frame-size]')
+    /* the badge's box, the frame's, and every custom property set inline on
+       the frame's ancestors: one written there restyles every frame's chrome */
+    const look = () =>
+      page.$eval('[data-frame-surface]', (surface) => {
+        const vars: string[] = []
+        for (let node = surface.parentElement; node; node = node.parentElement)
+          for (const name of Array.from(node.style))
+            if (name.startsWith('--')) vars.push(`${name}: ${node.style.getPropertyValue(name)}`)
+        const badge = document.querySelector('[data-frame-size]')!.getBoundingClientRect()
+        const frame = surface.getBoundingClientRect()
+        return {
+          vars,
+          badge: { x: badge.left, y: badge.top, width: badge.width },
+          frame: { x: frame.left, width: frame.width, bottom: frame.bottom },
+        }
+      })
+    const before = await look()
+    await page.evaluate(() => window.rulersHarness.viewport({ x: 160, y: 70, zoom: 0.25 }))
+    const panned = await look()
+    expect(panned.vars).toEqual(before.vars)
+    expect(panned.badge.x - before.badge.x).toBeCloseTo(60)
+    expect(panned.badge.y - before.badge.y).toBeCloseTo(-30)
+    /* a zoom still keeps it centred under the frame */
+    await page.evaluate(() => window.rulersHarness.viewport({ x: 40, y: 20, zoom: 0.5 }))
+    const zoomed = await look()
+    expect(zoomed.badge.x + zoomed.badge.width / 2).toBeCloseTo(zoomed.frame.x + zoomed.frame.width / 2, 0)
+    expect(zoomed.badge.y).toBeGreaterThan(zoomed.frame.bottom)
+  })
 })

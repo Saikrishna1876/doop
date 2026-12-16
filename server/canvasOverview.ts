@@ -17,6 +17,13 @@ import type { FrameImage } from '../shared/imageDescriptions.ts'
 import type { Surface } from './inlineData.ts'
 import { canvasPages, framePageId } from '../shared/pages.ts'
 import type { Canvas, Frame, FrameApproval } from '../shared/types.ts'
+import {
+  approvalCategory,
+  frameStatusOf,
+  isFrameStatusCategory,
+  statusesForAgents,
+  type FrameStatus,
+} from '../shared/frameStatuses.ts'
 import { webFontFamilies, webFontsBrief } from '../shared/webFonts.ts'
 
 /**
@@ -43,9 +50,22 @@ const SCREENSHOT_TOOL: Record<Surface, string> = { mcp: 'get_frame_screenshot', 
 const imagesNote = (surface: Surface) =>
   `Frames with \`images\` reference pictures people uploaded or pasted; each carries a \`description\` of what it shows (null while it is being written). Read them, and call ${SCREENSHOT_TOOL[surface]} on the relevant ones before designing. A frame that is nothing but one image is a reference pasted for you: leave it as it is and deliver in a separate frame. A design that uses images is an ordinary frame.`
 
+/** get_canvas's `status` filter: a category matches every status in it, a name or id that one status; null when it
+ *  names nothing on the canvas. */
+function statusFilter(
+  statuses: readonly FrameStatus[],
+  query: string,
+): ((approval: FrameApproval | null | undefined) => boolean) | null {
+  const q = query.trim().toLowerCase()
+  if (isFrameStatusCategory(q)) return (approval) => approvalCategory(approval) === q
+  const one = statuses.find((s) => s.id === query.trim() || s.name.toLowerCase() === q)
+  return one ? (approval) => frameStatusOf(approval, statuses).id === one.id : null
+}
+
 /** A frame as tool results list it: where it is and what state it is in, never its HTML. */
 export function frameSummary(
   f: {
+    canvasId?: string
     pageId?: string
     id: string
     name: string
@@ -68,7 +88,7 @@ export function frameSummary(
     id: f.id,
     pageId: f.pageId,
     name: f.name,
-    approvalStatus: f.approval?.status ?? 'draft',
+    ...actions.frameStatusView(f),
     approval: f.approval ?? null,
     ...(f.demo ? { demo: true } : {}),
     ...(f.hidden ? { hidden: true } : {}),
@@ -98,7 +118,7 @@ const REFERENCE_NOTE =
  *  own), so it is told how to match the canvas rather than how to design on it. */
 export async function canvasOverview(
   c: Canvas,
-  { page_id, approval_status }: CanvasOverviewInput,
+  { page_id, status, approval_status }: CanvasOverviewInput,
   surface: Surface,
   { reference = false }: { reference?: boolean } = {},
 ): Promise<CanvasOverview> {
@@ -107,6 +127,13 @@ export async function canvasOverview(
       ok: false,
       error: `No page ${page_id} on this canvas. Its pages are listed by get_canvas without page_id.`,
     }
+  const frameStatuses = actions.frameStatusesFor(c.id)
+  const wanted = status === undefined ? undefined : statusFilter(frameStatuses, status)
+  if (wanted === null)
+    return {
+      ok: false,
+      error: `No frame status “${status}” on this canvas. Its statuses are ${frameStatuses.map((s) => `“${s.name}” (${s.category})`).join(', ')}.`,
+    }
   /* demo frames (the Doop welcome show, seeded examples) are product
      content, not user work — hidden so agents never mistake them for
      the canvas's established style */
@@ -114,7 +141,8 @@ export async function canvasOverview(
     (f) =>
       !f.demo &&
       (!page_id || framePageId(c, f) === page_id) &&
-      (!approval_status || (f.approval?.status ?? 'draft') === approval_status),
+      (!wanted || wanted(f.approval)) &&
+      (!approval_status || actions.frameStatusView(f).approvalStatus === approval_status),
   )
   const docs = store.getGuidelines(c.id)
   const refs = store.getReferences(c.id)
@@ -182,6 +210,8 @@ export async function canvasOverview(
       id: c.id,
       name: c.name,
       pages: canvasPages(c),
+      frameStatuses: statusesForAgents(frameStatuses),
+      ...(c.thumbnailFrameId ? { thumbnailFrameId: c.thumbnailFrameId } : {}),
       frames: shown.map((f) => frameSummary(f, images.get(f.id))),
       guidelines: docs.map((d) => ({
         name: d.name,

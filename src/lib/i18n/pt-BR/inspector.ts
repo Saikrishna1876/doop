@@ -23,6 +23,7 @@ export const inspector: Catalog['inspector'] = {
   code: 'Código',
   copyHtmlTitle: 'Copiar o HTML do frame',
   exportHtmlTitle: 'Salvar o HTML do frame como arquivo',
+  saveHtml: 'Salvar HTML',
   export: 'Exportar',
   exporting: 'Exportando…',
   exportingTitle: 'Este frame ainda está sendo exportado',
@@ -292,8 +293,9 @@ export const inspector: Catalog['inspector'] = {
   // property fields
   scrubHint: 'Arraste para ajustar · Shift: ×10 · Alt/Option: ×0,1 · Esc: cancelar',
   pickLabel: 'Escolher {label}',
-  pickColour: 'Escolher cor',
+  pickColor: 'Escolher cor',
   colorNone: 'nenhuma',
   pageBackground: 'Fundo',
   pageBackgroundFailed: 'Não foi possível salvar o fundo da página',
+  deleteFailed: 'Não foi possível excluir um ou mais quadros. Tente novamente.',
 }

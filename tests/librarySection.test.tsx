@@ -217,7 +217,7 @@ it('places nothing when another canvas was opened while the component was being 
   expect(mocks.place).not.toHaveBeenCalled()
 })
 
-it('says first, and in the accent colour, what waits: unpublished changes and updates to pull', async () => {
+it('says first, and in the accent color, what waits: unpublished changes and updates to pull', async () => {
   const onPublish = vi.fn()
   mocks.syncComponent.mockResolvedValue({ updated: true })
   const waiting = status({

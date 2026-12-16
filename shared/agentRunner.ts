@@ -10,18 +10,31 @@
  */
 import { reasoningEffortOptions, ACCOUNT_KIND_LABELS, type AccountKindName } from './modelMenu.ts'
 import { isCustomProviderKind, type CustomProviderKind } from './customProvider.ts'
+import {
+  CLI_AGENTS,
+  CLI_AGENT_NAMES,
+  CLI_AGENT_PROVIDERS,
+  cliAgentProvider,
+  type CliAgentProvider,
+  type LocalProvider,
+} from './localAgent.ts'
 
 /** A connection by name, or a custom provider (`custom:<id>`) a person added. */
-export type RunnerProvider = 'claude-local' | AccountKindName | CustomProviderKind
+export type RunnerProvider = LocalProvider | AccountKindName | CustomProviderKind
 
 /** The connections Doop knows by name; custom providers are named by their person. */
-const RUNNER_PROVIDERS: readonly ('claude-local' | AccountKindName)[] = [
+const RUNNER_PROVIDERS: readonly (LocalProvider | AccountKindName)[] = [
   'claude-local',
+  ...CLI_AGENT_PROVIDERS,
   ...(Object.keys(ACCOUNT_KIND_LABELS) as AccountKindName[]),
 ]
 
-export const RUNNER_NAMES: Record<'claude-local' | AccountKindName, string> = {
+export const RUNNER_NAMES: Record<LocalProvider | AccountKindName, string> = {
   'claude-local': 'Claude Plan',
+  ...(Object.fromEntries(CLI_AGENTS.map((agent) => [cliAgentProvider(agent), CLI_AGENT_NAMES[agent]])) as Record<
+    CliAgentProvider,
+    string
+  >),
   ...ACCOUNT_KIND_LABELS,
 }
 
@@ -80,7 +93,7 @@ export interface AgentRunner {
   /** 'Claude Plan', 'ChatGPT', 'OpenAI'… */
   name: string
   email?: string
-  /** the Claude Plan: whether the desktop that runs it is polling right now */
+  /** the Claude Plan or a CLI agent: whether a desktop that can run it is polling right now */
   online?: boolean
   /** The subscription sign-in was refused, so work sent here fails
    *  until the person connects it again in Settings */

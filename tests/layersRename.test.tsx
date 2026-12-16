@@ -161,7 +161,7 @@ describe('renaming in the Layers panel', () => {
   })
 
   it.each(['view', 'comment'] as const)('does not rename on a %s link', async (role) => {
-    act(() => useStore.getState().setRole(role))
+    act(() => useStore.getState().setRole(role, false))
     doubleClick('f1')
     doubleClick('image')
     expect(input()).toBeNull()

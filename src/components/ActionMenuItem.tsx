@@ -5,6 +5,7 @@ import { chordHint, firstChord } from '../lib/actions/chords'
 import { actionById, isEnabled, runAction } from '../lib/actions/registry'
 import { useT } from '../lib/i18n'
 import { moveFramesToPage } from '../lib/pageEdits'
+import { beginMutation } from '../lib/editorMutation'
 import { canEditOpenCanvas, useStore } from '../lib/store'
 import { ContextMenuItem, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger } from './ui/context-menu'
 import { MenuHint } from './ui/menu'
@@ -54,12 +55,13 @@ export function MoveToPageMenu({ frames }: { frames: readonly Frame[] }) {
   const pages = canvasPages(canvas).filter((page) => !(here.size === 1 && here.has(page.id)))
   if (canvasPages(canvas).length < 2 || !pages.length) return null
   const move = (pageId: string) => {
+    const { current: isCurrent } = beginMutation(canvas.id)
     moveFramesToPage(
       canvas,
       movable.map((f) => f.id),
       pageId,
     ).catch(() => {
-      if (useStore.getState().canvas?.id === canvas.id) useStore.getState().pushNotice(t('panels.pagesMoveFailed'))
+      if (isCurrent()) useStore.getState().pushNotice(t('panels.pagesMoveFailed'))
     })
   }
   return (

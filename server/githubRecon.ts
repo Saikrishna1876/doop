@@ -474,7 +474,8 @@ export async function runRepoCards(
     byConnection.set(card.payload.connectionId, list)
   }
   for (const card of cards) {
-    if (!isRepoCard(card)) actions.failCard(canvasId, card.id, 'This card lost its repository details. Import again.')
+    if (!isRepoCard(card))
+      await actions.failCard(canvasId, card.id, 'This card lost its repository details. Import again.')
   }
 
   for (const [connectionId, group] of byConnection) {
@@ -482,14 +483,14 @@ export async function runRepoCards(
     const conn = await getConnection(canvasId, connectionId)
     if (!conn) {
       const reason = `The connection to ${repo} was removed. Reconnect the repository and import again.`
-      for (const card of group) actions.failCard(canvasId, card.id, reason)
+      for (const card of group) await actions.failCard(canvasId, card.id, reason)
       continue
     }
     let paths: string[]
     try {
       paths = await fetchTreePaths(conn)
     } catch (err) {
-      for (const card of group) actions.failCard(canvasId, card.id, failureReason(err))
+      for (const card of group) await actions.failCard(canvasId, card.id, failureReason(err))
       continue
     }
 
@@ -502,19 +503,19 @@ export async function runRepoCards(
        agent follows, and it grounds the sketches below */
     for (const card of group.filter((c) => c.kind === 'design-system')) {
       if (accountDead) {
-        actions.failCard(canvasId, card.id, accountDead)
+        await actions.failCard(canvasId, card.id, accountDead)
         continue
       }
       try {
         actions.narrateAgent(canvasId, actor, `Reading ${repo}’s design system — theme, tokens, type`)
         const md = await extractDesignSystem(conn, paths, model)
         actions.setGuideline(canvasId, designSystemSlug(repo), md, actor, undefined, `${repo} design system`)
-        actions.advanceCard(canvasId, card.id, actor)
+        await actions.advanceCard(canvasId, card.id, actor)
       } catch (err) {
         console.error(`[github-recon] design system extraction for ${repo} failed`, err)
         const reason = failureReason(err)
         if (isAccountError(err)) accountDead = reason
-        actions.failCard(canvasId, card.id, reason)
+        await actions.failCard(canvasId, card.id, reason)
       }
     }
 
@@ -524,7 +525,7 @@ export async function runRepoCards(
     const worker = async () => {
       for (let card = queue.shift(); card; card = queue.shift()) {
         if (accountDead) {
-          actions.failCard(canvasId, card.id, accountDead)
+          await actions.failCard(canvasId, card.id, accountDead)
           continue
         }
         const screen = card.payload.screen!
@@ -538,12 +539,12 @@ export async function runRepoCards(
           )
           await sketchScreen(canvasId, conn, screen, paths, model, actor)
           markSynced(conn.id)
-          actions.advanceCard(canvasId, card.id, actor)
+          await actions.advanceCard(canvasId, card.id, actor)
         } catch (err) {
           console.error(`[github-recon] ${screen.route} failed`, err)
           const reason = failureReason(err)
           if (isAccountError(err)) accountDead = reason
-          actions.failCard(canvasId, card.id, reason)
+          await actions.failCard(canvasId, card.id, reason)
         }
       }
     }
@@ -860,11 +861,11 @@ export async function deliverRepoCard(
     if (card.kind === 'design-system') {
       if (!input.markdown?.trim()) throw new Error('a design-system card takes `markdown`')
       const guideline = await landDesignSystemFromAgent(canvasId, card, input.markdown, actor)
-      actions.advanceCard(canvasId, card.id, actor)
+      await actions.advanceCard(canvasId, card.id, actor)
       return { guideline }
     }
     const frame = await landSketchFromAgent(canvasId, card, input.html, actor, surface)
-    actions.advanceCard(canvasId, card.id, actor)
+    await actions.advanceCard(canvasId, card.id, actor)
     return { frame }
   } finally {
     delivering.delete(card.id)
@@ -933,13 +934,13 @@ async function runRepoCardsOnHarness(
   const sections = new Map<string, string>()
   for (const card of cards) {
     if (!isRepoCard(card)) {
-      actions.failCard(canvasId, card.id, 'This card lost its repository details. Import again.')
+      await actions.failCard(canvasId, card.id, 'This card lost its repository details. Import again.')
       continue
     }
     try {
       const brief = await repoCardBrief(canvasId, card)
       if (!brief) {
-        actions.failCard(
+        await actions.failCard(
           canvasId,
           card.id,
           `The connection to ${card.payload.repo} was removed. Reconnect the repository and import again.`,
@@ -957,7 +958,7 @@ async function runRepoCardsOnHarness(
         ].join('\n\n'),
       )
     } catch (err) {
-      actions.failCard(canvasId, card.id, failureReason(err))
+      await actions.failCard(canvasId, card.id, failureReason(err))
     }
   }
   if (!open.size) return
@@ -997,7 +998,7 @@ async function runRepoCardsOnHarness(
           }
           if (block.name === 'finish_repo_card') {
             if (typeof input.failed_reason === 'string' && input.failed_reason) {
-              actions.failCard(canvasId, card.id, input.failed_reason.slice(0, 300))
+              await actions.failCard(canvasId, card.id, input.failed_reason.slice(0, 300))
               return reply(block, 'Card marked failed.')
             }
             actions.narrateAgent(
@@ -1035,5 +1036,6 @@ async function runRepoCardsOnHarness(
     : result.fromDoop
       ? result.text
       : `Your Claude Plan stopped: ${result.text.slice(0, 200)}. Retry when you are ready.`
-  for (const card of open.values()) if (!card.endedAt && !card.failedAt) actions.failCard(canvasId, card.id, reason)
+  for (const card of open.values())
+    if (!card.endedAt && !card.failedAt) await actions.failCard(canvasId, card.id, reason)
 }

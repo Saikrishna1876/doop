@@ -9,7 +9,7 @@ import {
   type AdminUser,
   type AdminWorkspace,
 } from '../lib/api'
-import { navigate } from '../App'
+import { navigate } from '../lib/navigate'
 import { timeAgo } from '../lib/time'
 import { RailFooter, railLayout } from '../components/AppRail'
 import {

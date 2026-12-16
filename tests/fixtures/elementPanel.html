@@ -16,6 +16,7 @@
       import { layoutZoomFor } from '/src/lib/layoutZoom.ts'
       import { TooltipProvider } from '/src/components/ui/tooltip.tsx'
       import { pickedSelectors, useStore } from '/src/lib/store.ts'
+      import { useCamera } from '/src/lib/camera.ts'
       import { clearHistory, undo, redo } from '/src/lib/history.ts'
       import { editElementGeometry } from '/src/lib/frameBridge.ts'
       import { nudgeSelection } from '/src/lib/layerEdits.ts'
@@ -69,7 +70,7 @@
         const selectedId = useStore((s) => s.selectedId)
         /* the panel shows while open, as CanvasPage mounts it */
         const panelOpen = useStore((s) => s.elementPanelOpen)
-        const zoom = useStore((s) => s.viewport.zoom)
+        const zoom = useCamera((s) => s.viewport.zoom)
         /* size badges render into a screen-space layer, as the Stage provides */
         const [labelLayer, setLabelLayer] = React.useState(null)
         if (!frame) return null

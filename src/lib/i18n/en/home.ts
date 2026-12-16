@@ -102,7 +102,8 @@ export const home = {
   draftsAria: 'Drafts per prompt: {count}',
   drafts: { one: '{count} draft', other: '{count} drafts' },
   draftsCaption: 'Drafts per prompt',
-  draftsDescription: { one: 'One take on the brief', other: '{count} takes, side by side, to pick from' },
+  singleDraftDescription: 'One take on the brief',
+  multipleDraftsDescription: '{count} takes, side by side, to pick from',
   draftsCustom: 'Custom',
   draftsCustomDescription: 'Any number',
   draftsFewer: 'Fewer drafts',
@@ -114,6 +115,7 @@ export const home = {
   /* agent allowance */
   meterGeminiCloud: 'Doop Agent on your Gemini cloud connection',
   meterClaudeLocal: 'Doop Agent on your local Claude CLI',
+  meterCliAgent: 'Doop Agent on your local {agent}',
   meterChatgpt: 'Doop Agent on your ChatGPT',
   meterProviderKey: 'Doop Agent on your {provider} key',
   meterCustomProvider: 'Doop Agent on {provider}',

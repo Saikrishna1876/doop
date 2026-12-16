@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { navigate } from '../App'
+import { navigate } from '../lib/navigate'
 import { useT, type PlainMessageKey } from '../lib/i18n'
 import { ModelAccountPanel } from '../components/ModelAccount'
 import { ImageModelCard } from '../components/ImageModelCard'
@@ -65,7 +65,7 @@ function isPane(value: string | null): value is Pane {
 /** ?pane= deep-links a section — the connect modal sends people to ?pane=keys. */
 function initialPane(): Pane {
   const pane = new URLSearchParams(location.search).get('pane')
-  return isPane(pane) ? pane : 'agent'
+  return isPane(pane) ? pane : 'general'
 }
 
 /**

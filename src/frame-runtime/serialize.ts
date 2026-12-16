@@ -1,9 +1,11 @@
 import { bleedSheet } from './bleed'
-import { restoreCropBgInClone } from './images'
+import { restoreCropBgInClone } from './cropVisibility'
+import { isScriptMadeStyle } from './designHead'
 import { SNAPSHOT_TIMEOUT_MS } from './protocol'
 import { replayScript } from './replay'
+import { clearTimeout, setTimeout } from './timers'
 import { stillSheet, vCursorSheet, vOutlineSheet, vSheet } from './sheets'
-import { serializeText } from './text'
+import { serializeText } from './paragraphs'
 
 /* The document as the design wrote it: the runtime's own marks, tags and
    sheets taken out of a copy, for the editor's save path and for an image
@@ -46,7 +48,23 @@ function cleanClone(root: HTMLElement): HTMLElement {
 }
 
 export function serialize(): string {
-  return '<!doctype html>\n' + cleanClone(document.documentElement.cloneNode(true) as HTMLElement).outerHTML
+  const root = document.documentElement.cloneNode(true) as HTMLElement
+  dropScriptMadeStyles(root)
+  return '<!doctype html>\n' + cleanClone(root).outerHTML
+}
+
+/* A style a design script wrote into the head is what that script makes
+   when the page loads, not part of the design: saved, it would come back as
+   a stale copy beside the one the script makes again (Tailwind's Play CDN
+   writes its whole generated stylesheet). The clone's head lines up with
+   the live one node for node, so the live head says which to drop. */
+function dropScriptMadeStyles(root: HTMLElement): void {
+  const head = root.querySelector('head')
+  if (!head) return
+  const live = document.head.childNodes
+  const drop: ChildNode[] = []
+  for (let i = 0; i < live.length; i++) if (isScriptMadeStyle(live[i]!)) drop.push(head.childNodes[i]!)
+  for (const node of drop) node.remove()
 }
 
 function rulesText(sheet: CSSStyleSheet): string | null {
@@ -84,81 +102,105 @@ export function exportSnapshot(): Promise<string | null> {
   return imagesSettled().then(snapshotNow)
 }
 
+/* For each image, the source its last load or error event was dispatched
+   for. Chromium marks an image complete a task before it fires `load`, so
+   between the two an image reads as settled while the design's own load
+   handler (one that adds the next image, say) has not run yet. Recorded by
+   a capturing listener on the document, which runs ahead of every listener
+   on the image itself; keyed by source, since an image whose `src` changes
+   (Replace image, a design's script) loads again. */
+const dispatchedFor = new WeakMap<HTMLImageElement, string>()
+
+function sourceOf(img: HTMLImageElement): string {
+  return img.currentSrc || img.src
+}
+
+/* Set up by main.ts before any design markup arrives, so every image's
+   event is seen. */
+export function installImageEvents(): void {
+  const seen = (event: Event): void => {
+    if (event.target instanceof HTMLImageElement) dispatchedFor.set(event.target, sourceOf(event.target))
+  }
+  document.addEventListener('load', seen, true)
+  document.addEventListener('error', seen, true)
+}
+
+/* How long an image the browser calls complete may take to fire its event
+   before the export stops waiting for it: one loaded off the document and
+   added afterwards fired its event where the listener could not see it. */
+const EVENT_GRACE_MS = 1000
+
+/* An image the export must wait for: still loading, or loaded with its event
+   (and so the design's handlers) still to come. An image with no source
+   fires nothing; a lazy one may be waiting to be scrolled to. */
+function stillPending(img: HTMLImageElement): boolean {
+  if (img.loading === 'lazy') return false
+  if (!img.complete) return true
+  if (!img.hasAttribute('src') && !img.hasAttribute('srcset')) return false
+  return dispatchedFor.get(img) !== sourceOf(img)
+}
+
 /* Resolves once no image is still on its way. Until an image's bytes are
    in, the browser reports no source for it (`currentSrc` is empty), so a
    snapshot taken then carried a srcset image with no src at all, and an
    object URL as the bare `blob:` address, which the parent cannot fetch. An
-   image that failed has settled too: the parent finds that out for itself.
-   A lazy image may be waiting to be scrolled to, which no export waits on. */
+   image that failed has settled too: the parent finds that out for itself. */
 async function imagesSettled(): Promise<void> {
   const deadline = AbortSignal.timeout(SNAPSHOT_TIMEOUT_MS)
-  let changed = false
-  let wake: (() => void) | undefined
-  const onChange = (): void => {
-    changed = true
-    wake?.()
-  }
-  const onImageEvent = (event: Event): void => {
-    if (event.target instanceof HTMLImageElement) onChange()
-  }
-  const observer = new MutationObserver((records) => {
-    if (records.some(changesImageRequests)) onChange()
-  })
-  observer.observe(document, {
-    subtree: true,
-    childList: true,
-    attributeFilter: ['src', 'srcset', 'sizes', 'media', 'type', 'loading'],
-  })
-  document.addEventListener('load', onImageEvent, true)
-  document.addEventListener('error', onImageEvent, true)
-  deadline.addEventListener('abort', onChange)
-  try {
-    for (;;) {
-      deadline.throwIfAborted()
-      changed = false
-      const images = Array.from(document.images).filter((img) => img.loading !== 'lazy')
-      if (!images.length) return
-      if (images.some((img) => !img.complete)) {
-        // Removing an image or its source can settle it without a load event.
-        await new Promise<void>((resolve) => {
-          wake = resolve
-        })
-        wake = undefined
-        continue
-      }
-      await afterQueuedImageEvents()
-      deadline.throwIfAborted()
-      if (!changed && images.every((img) => img.complete)) return
-    }
-  } finally {
-    observer.disconnect()
-    document.removeEventListener('load', onImageEvent, true)
-    document.removeEventListener('error', onImageEvent, true)
-    deadline.removeEventListener('abort', onChange)
+  for (;;) {
+    deadline.throwIfAborted()
+    const pending = Array.from(document.images).filter(stillPending)
+    if (!pending.length) return
+    await waitForImages(pending, deadline)
+    // A design's own load handler may have added another image.
   }
 }
 
-function changesImageRequests(record: MutationRecord): boolean {
-  if (record.type === 'attributes') {
-    return (
-      record.target instanceof HTMLImageElement ||
-      (record.target instanceof HTMLSourceElement && record.target.parentElement instanceof HTMLPictureElement)
+async function waitForImages(images: HTMLImageElement[], deadline: AbortSignal): Promise<void> {
+  const waiting = new Map<HTMLImageElement, () => void>()
+  // Removing an image or its source can cancel a request without firing an event.
+  const observer = new MutationObserver(() => {
+    for (const [img, settle] of waiting) {
+      if (!img.isConnected || !stillPending(img)) settle()
+    }
+  })
+  observer.observe(document, { subtree: true, childList: true, attributeFilter: ['src', 'srcset', 'loading'] })
+  const stop = (): void => {
+    for (const settle of waiting.values()) settle()
+  }
+  deadline.addEventListener('abort', stop)
+  const waits: Promise<void>[] = []
+  for (const img of images) {
+    waits.push(
+      new Promise((resolve) => {
+        let grace: number | null = null
+        const settled = (): void => {
+          waiting.delete(img)
+          img.removeEventListener('load', settled)
+          img.removeEventListener('error', settled)
+          clearTimeout(grace)
+          resolve()
+        }
+        waiting.set(img, settled)
+        img.addEventListener('load', settled)
+        img.addEventListener('error', settled)
+        /* complete already: its event is due, but never wait on it for good */
+        if (img.complete)
+          grace = setTimeout(() => {
+            /* counted as fired, so the next look does not wait on it again */
+            dispatchedFor.set(img, sourceOf(img))
+            settled()
+          }, EVENT_GRACE_MS)
+      }),
     )
   }
-  if (record.target instanceof HTMLPictureElement) return true
-  return [...record.addedNodes, ...record.removedNodes].some(
-    (node) => node instanceof Element && (node.matches('img, picture') || node.querySelector('img, picture') !== null),
-  )
-}
-
-function afterQueuedImageEvents(): Promise<void> {
-  // An image can be complete before its load event runs. A details toggle
-  // queues behind image events on the DOM manipulation task source.
-  const details = document.createElement('details')
-  return new Promise((resolve) => {
-    details.addEventListener('toggle', () => resolve(), { once: true })
-    details.open = true
-  })
+  try {
+    await Promise.all(waits)
+  } finally {
+    observer.disconnect()
+    deadline.removeEventListener('abort', stop)
+    stop()
+  }
 }
 
 function snapshotNow(): Promise<string | null> {
@@ -173,8 +215,11 @@ function snapshotNow(): Promise<string | null> {
     if (src) clone.setAttribute('src', src)
     clone.removeAttribute('srcset')
     clone.removeAttribute('sizes')
-    /* an object URL names bytes only this document can reach */
-    if (src && src.indexOf('blob:') === 0) reads.push(readBlobUrl(src, clone))
+    /* an object URL names bytes only this document can reach. Chromium
+       leaves currentSrc empty until the image has loaded, so one still
+       loading (a script has just made it) is known by its src. */
+    const objectUrl = src || imgs[i]!.src
+    if (objectUrl.indexOf('blob:') === 0) reads.push(readBlobUrl(objectUrl, clone))
   }
   root.querySelectorAll('picture > source').forEach((source) => {
     source.remove()

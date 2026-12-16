@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { COMMUNITY_CATEGORIES, type ClientCanvas, type CommunityCategory } from '../../shared/types'
-import { toLinkAccess, type LinkAccess } from '../../shared/canvasRole'
-import { navigate } from '../App'
+import { toLinkAccess, type CanvasRole, type LinkAccess } from '../../shared/canvasRole'
+import type { FolderSummary } from '../../shared/folders'
+import { navigate } from '../lib/navigate'
 import type { WorkspaceSummary } from '../../shared/types'
 import { api, ApiError, paywalledWorkspace, type CanvasMember } from '../lib/api'
 import { PERSONAL_WORKSPACE, UpgradeModal } from './WorkspaceModals'
@@ -11,7 +12,8 @@ import { Avatar } from './ui/avatar'
 import { Button } from './ui/button'
 import { Checkbox } from './ui/checkbox'
 import { IconButton } from './ui/icon-button'
-import { BuildingIcon, CopyIcon, XIcon } from './ui/icons'
+import { BuildingIcon, CopyIcon, FolderIcon, XIcon } from './ui/icons'
+import { useAccessSummary } from './FolderModals'
 import { Input } from './ui/input'
 import { PersonRow } from './ui/list'
 import { Modal, ModalTitle } from './ui/modal'
@@ -22,7 +24,16 @@ import { useT, type PlainMessageKey } from '@/lib/i18n'
 
 type ShareableCanvas = Pick<
   ClientCanvas,
-  'id' | 'name' | 'ownerId' | 'linkAccess' | 'memberIds' | 'workspaceId' | 'publishedAt' | 'description' | 'category'
+  | 'id'
+  | 'name'
+  | 'ownerId'
+  | 'linkAccess'
+  | 'memberIds'
+  | 'workspaceId'
+  | 'folderId'
+  | 'publishedAt'
+  | 'description'
+  | 'category'
 >
 type SharePatch = Partial<
   Pick<ShareableCanvas, 'linkAccess' | 'memberIds' | 'workspaceId' | 'publishedAt' | 'description' | 'category'>
@@ -55,6 +66,15 @@ const CATEGORY_LABELS: Record<CommunityCategory, PlainMessageKey> = {
 
 const LINK_ACCESS_ORDER: readonly LinkAccess[] = ['none', 'view', 'comment', 'edit']
 
+/* What one invited person may do, as their picker says it. */
+const INVITE_ROLE_LABELS: Record<CanvasRole, PlainMessageKey> = {
+  view: 'panels.shareCanView',
+  comment: 'panels.shareCanComment',
+  edit: 'panels.shareCanEdit',
+}
+
+const INVITE_ROLE_ORDER: readonly CanvasRole[] = ['view', 'comment', 'edit']
+
 /* One sharing surface for the canvas and dashboard. The caller owns canvas
    state; this component reports optimistic access changes back to it. */
 export function ShareModal({
@@ -76,6 +96,8 @@ export function ShareModal({
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([])
   const [upgrade, setUpgrade] = useState<string | null>(null)
   const [email, setEmail] = useState('')
+  const [inviteRole, setInviteRole] = useState<CanvasRole>('edit')
+  const [folder, setFolder] = useState<FolderSummary | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const t = useT()
@@ -95,7 +117,25 @@ export function ShareModal({
     }
   }, [canvas.id])
 
+  /* filed in a folder: its access, not the whole workspace's, is who sees it */
+  const { workspaceId: canvasWorkspace, folderId: canvasFolder } = canvas
+  useEffect(() => {
+    if (!canvasWorkspace || !canvasFolder) return
+    let active = true
+    api
+      .listFolders(canvasWorkspace)
+      .then((res) => active && setFolder(res.folders.find((f) => f.id === canvasFolder) ?? null))
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [canvasWorkspace, canvasFolder])
+  const accessSummary = useAccessSummary()
+
   const workspace = canvas.workspaceId ? workspaces.find((w) => w.id === canvas.workspaceId) : undefined
+  /* the owner invites and sets roles; so do the workspace's admins on its canvases */
+  const canInvite = isOwner || (!!workspace && workspace.role !== 'member')
+  const inFolder = canvas.folderId ? folder : null
   /* the workspace's admins keep its canvases to the team: no link, no gallery */
   const sharingOff = workspace?.linkSharing === 'off'
   const linkAccess = sharingOff ? 'none' : storedLinkAccess
@@ -136,9 +176,11 @@ export function ShareModal({
     setBusy(true)
     setError(null)
     try {
-      const member = await api.inviteMember(canvas.id, clean)
+      const member = await api.inviteMember(canvas.id, clean, inviteRole)
       setPeople((current) =>
-        current?.some((person) => person.userId === member.userId) ? current : [...(current ?? []), member],
+        current?.some((person) => person.userId === member.userId)
+          ? current.map((person) => (person.userId === member.userId ? member : person))
+          : [...(current ?? []), member],
       )
       if (!canvas.memberIds?.includes(member.userId)) {
         onChange({ memberIds: [...(canvas.memberIds ?? []), member.userId] })
@@ -168,6 +210,26 @@ export function ShareModal({
         caught instanceof ApiError
           ? String(caught.body.error ?? t('panels.shareRemoveFailed'))
           : t('panels.shareRemoveFailed'),
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function setRole(userId: string, role: CanvasRole) {
+    if (busy) return
+    setBusy(true)
+    setError(null)
+    try {
+      await api.setMemberRole(canvas.id, userId, role)
+      setPeople(
+        (current) => current?.map((person) => (person.userId === userId ? { ...person, role } : person)) ?? null,
+      )
+    } catch (caught) {
+      setError(
+        caught instanceof ApiError
+          ? String(caught.body.error ?? t('panels.shareRoleFailed'))
+          : t('panels.shareRoleFailed'),
       )
     } finally {
       setBusy(false)
@@ -207,7 +269,7 @@ export function ShareModal({
     <Modal size="sm" onClose={onClose}>
       <>
         <ModalTitle className="min-w-0">{t('panels.shareTitle', { name: canvas.name })}</ModalTitle>
-        {isOwner && (
+        {canInvite && (
           <>
             <div className="mt-4 flex flex-col items-stretch gap-2 sm:flex-row">
               <Input
@@ -219,6 +281,12 @@ export function ShareModal({
                 disabled={busy}
                 onChange={(event) => setEmail(event.target.value)}
                 onKeyDown={(event) => event.key === 'Enter' && invite()}
+              />
+              <RolePicker
+                value={inviteRole}
+                disabled={busy}
+                label={t('panels.shareInviteRoleAria')}
+                onPick={setInviteRole}
               />
               <Button
                 variant="primary"
@@ -243,26 +311,52 @@ export function ShareModal({
               trailing={
                 person.owner ? (
                   <span className="text-label text-ink-faint">{t('panels.shareOwner')}</span>
-                ) : isOwner || person.userId === meId ? (
-                  <IconButton
-                    variant="danger"
-                    size="sm"
-                    aria-label={
-                      person.userId === meId ? t('panels.shareLeave') : t('panels.shareRemove', { name: person.name })
-                    }
-                    disabled={busy}
-                    onClick={() => remove(person.userId)}
-                  >
-                    <XIcon width={14} height={14} />
-                  </IconButton>
                 ) : (
-                  <span className="text-label text-ink-faint">{t('panels.shareCanEdit')}</span>
+                  <>
+                    {canInvite ? (
+                      <RolePicker
+                        value={person.role ?? 'edit'}
+                        disabled={busy}
+                        label={t('panels.shareRoleAria', { name: person.name })}
+                        onPick={(role) => void setRole(person.userId, role)}
+                      />
+                    ) : (
+                      <span className="text-label text-ink-faint">{t(INVITE_ROLE_LABELS[person.role ?? 'edit'])}</span>
+                    )}
+                    {(canInvite || person.userId === meId) && (
+                      <IconButton
+                        variant="danger"
+                        size="sm"
+                        aria-label={
+                          person.userId === meId
+                            ? t('panels.shareLeave')
+                            : t('panels.shareRemove', { name: person.name })
+                        }
+                        disabled={busy}
+                        onClick={() => remove(person.userId)}
+                      >
+                        <XIcon width={14} height={14} />
+                      </IconButton>
+                    )}
+                  </>
                 )
               }
             />
           ))}
           {people === null && <p className="text-label text-ink-faint">{t('common.loading')}</p>}
-          {canvas.workspaceId && (
+          {inFolder && workspace && (
+            <PersonRow
+              className="px-[2px] py-1.5"
+              avatar={
+                <span className="grid size-7 flex-none place-items-center rounded-full bg-paper-deep text-ink-soft">
+                  <FolderIcon width={14} height={14} aria-hidden />
+                </span>
+              }
+              name={t('panels.shareInFolder', { folder: inFolder.name })}
+              detail={accessSummary(inFolder.access, workspace.name)}
+            />
+          )}
+          {canvas.workspaceId && !canvas.folderId && (
             <PersonRow
               className="px-[2px] py-1.5"
               avatar={
@@ -449,5 +543,33 @@ function CommunityListing({
         </div>
       )}
     </div>
+  )
+}
+
+function RolePicker({
+  value,
+  disabled,
+  label,
+  onPick,
+}: {
+  value: CanvasRole
+  disabled: boolean
+  label: string
+  onPick: (role: CanvasRole) => void
+}) {
+  const t = useT()
+  return (
+    <Select value={value} disabled={disabled} onValueChange={(next) => onPick(next as CanvasRole)}>
+      <SelectTrigger size="sm" className="w-[130px] flex-none" aria-label={label}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {INVITE_ROLE_ORDER.map((role) => (
+          <SelectItem key={role} value={role}>
+            {t(INVITE_ROLE_LABELS[role])}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   )
 }

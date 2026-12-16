@@ -1,5 +1,5 @@
 import type { Frame } from '../../shared/types'
-import { api, ApiError } from './api'
+import { api } from './api'
 import { isCanvasElement, queueDrawingSave, type Point } from './drawing'
 import {
   apply,
@@ -11,7 +11,7 @@ import {
   type Matrix,
   type Subpath,
 } from './svgPath'
-import { recordUpdates } from './history'
+import { commitVersionedFrame } from './frameMutations'
 import { requestFrame } from './frameBridge'
 import type { FrameRequests } from '../frame-runtime/protocol'
 import { useStore } from './store'
@@ -245,37 +245,19 @@ export function updatePathFrame(frame: Frame, source: PathEditSource, path: Edit
 
 export async function savePathEdit(frame: Frame, source: PathEditSource, path: EditablePath): Promise<Frame | null> {
   let saved: Frame | null = null
-  await queueDrawingSave(async () => {
-    const state = useStore.getState()
-    const canvas = state.canvas?.id === frame.canvasId ? state.canvas : await api.getCanvas(frame.canvasId)
-    const latest = canvas.frames.find((f) => f.id === frame.id)
-    if (!latest || latest.locked || latest.hidden) throw new Error('The path is no longer editable.')
-    const patch = updatePathFrame(latest, source, path)
-    if (!patch) throw new Error('The path changed while you were editing. Reopen it to continue.')
-    try {
-      saved = await api.updateFrame(latest.id, patch, latest.updatedAt)
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 409) {
-        const remote = error.body.frame as Frame | undefined
-        const current = useStore.getState()
-        const local = current.canvas?.frames.find((f) => f.id === frame.id)
-        if (
-          current.canvas?.id === frame.canvasId &&
-          remote?.id === frame.id &&
-          remote.canvasId === frame.canvasId &&
-          local &&
-          remote.updatedAt > local.updatedAt
-        )
-          current.upsertFrame(remote)
-      }
-      throw error
-    }
-    if (useStore.getState().canvas?.id === frame.canvasId) {
-      const current = useStore.getState().canvas?.frames.find((f) => f.id === frame.id)
-      // A newer room update may arrive before this HTTP response.
-      if (current && current.updatedAt <= saved.updatedAt) useStore.getState().upsertFrame(saved)
-      recordUpdates([{ frameId: latest.id, before: latest, after: patch }])
-    }
-  }, 'Couldn’t save the path. Please try again.')
+  await queueDrawingSave(
+    frame.canvasId,
+    async (session) => {
+      const state = useStore.getState()
+      const canvas =
+        !session.disposed && state.canvas?.id === frame.canvasId ? state.canvas : await api.getCanvas(frame.canvasId)
+      const latest = canvas.frames.find((f) => f.id === frame.id)
+      if (!latest || latest.locked || latest.hidden) throw new Error('The path is no longer editable.')
+      const patch = updatePathFrame(latest, source, path)
+      if (!patch) throw new Error('The path changed while you were editing. Reopen it to continue.')
+      saved = await commitVersionedFrame(latest, patch, session)
+    },
+    'Couldn’t save the path. Please try again.',
+  )
   return saved
 }

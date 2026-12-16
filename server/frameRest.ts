@@ -328,6 +328,13 @@ function holdsReferences(stored: string): boolean {
   return indexOfAscii(stored, `<${USE_TAG}`) !== -1 || stored.includes(DOOP_ATTR.lostUse)
 }
 
+/** Does reading this stored HTML look at its components' earlier revisions? An instance
+ *  stored written out behind its component is read against the revision it is marked with,
+ *  and a reference to a definition that lost its markup renders from its newest kept one. */
+export function readsKeptRevisions(stored: string, defs: readonly ComponentDef[]): boolean {
+  return holdsInstancesBehind(stored, defs) || (holdsReferences(stored) && defs.some(isHollow))
+}
+
 /** Is there anything for `wakingHtml` to do? A string scan: most frames need nothing. */
 export function needsWaking(stored: string, defs: readonly ComponentDef[]): boolean {
   return holdsReferences(stored) || holdsInstancesBehind(stored, defs)

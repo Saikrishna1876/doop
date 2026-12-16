@@ -129,9 +129,9 @@ const openLink = (id: string) => `<${canvasUrl(id)}|Open design in Doop>`
 /** The last surviving frame this card edited. Never another frame on the
  *  canvas: the channel is not a canvas member, so only the card's own work
  *  may reach it. */
-function resultFrameId(session: Session): string | undefined {
+async function resultFrameId(session: Session): Promise<string | undefined> {
   if (!session.canvasId || !session.taskId) return undefined
-  const card = actions.getTasks(session.canvasId).find((task) => task.id === session.taskId)
+  const card = await actions.task(session.canvasId, session.taskId)
   return [...(card?.frameIds ?? [])].reverse().find((id) => !!store.getFrame(id))
 }
 
@@ -194,10 +194,10 @@ async function updateAck(installation: Installation, session: Session, text: str
   await post(installation, session, { text })
 }
 
-function resultMessage(session: Session): Message {
+async function resultMessage(session: Session): Promise<Message> {
   const link = session.canvasId ? openLink(session.canvasId) : ''
   if (session.status !== 'complete') return { text: `${session.error || 'The design was stopped.'} ${link}`.trim() }
-  const frameId = resultFrameId(session)
+  const frameId = await resultFrameId(session)
   const text = `Doop finished the design. ${link}`
   const blocks: Record<string, unknown>[] = [{ type: 'section', text: { type: 'mrkdwn', text } }]
   if (frameId) {
@@ -317,10 +317,10 @@ async function dispatch(session: Session) {
     })
     if (!committed) return
     if (!existing) store.init([canvas])
-    actions.publishQueuedCard(canvas.id, card)
+    await actions.publishQueuedCard(canvas.id, card)
     const [latest] = await db.select().from(slackSessions).where(eq(slackSessions.id, session.id))
     if (latest?.status !== 'running') {
-      actions.failCard(canvas.id, card.id, 'The Slack design request was stopped.')
+      await actions.failCard(canvas.id, card.id, 'The Slack design request was stopped.')
       return
     }
     const { onFeedback } = await import('../resident.ts')
@@ -363,7 +363,7 @@ async function processSession(session: Session) {
     if (await isBanned(installation.userId)) {
       // Access was revoked after the request was queued: stop the installer's work and say why.
       const rows = await db.transaction((tx) => cancelStoredSessions(tx, installation.teamId, SUSPENDED))
-      stopPublishedCards(rows, SUSPENDED)
+      await stopPublishedCards(rows, SUSPENDED)
       const [latest] = await db.select().from(slackSessions).where(eq(slackSessions.id, session.id))
       if (!latest) return
       session = latest
@@ -387,7 +387,7 @@ async function processSession(session: Session) {
       return
     }
     if (session.status === 'running' && session.canvasId && session.taskId) {
-      const card = actions.getTasks(session.canvasId).find((task) => task.id === session.taskId)
+      const card = await actions.task(session.canvasId, session.taskId)
       // The run's hour starts at dispatch: a request may queue behind the concurrency limit for longer.
       const finished =
         !!card?.failedAt ||
@@ -407,7 +407,7 @@ async function processSession(session: Session) {
           error: success ? null : 'The design did not finish. Open the canvas to inspect the work and retry in Doop.',
         }
         if (!success && card && !card.failedAt && !card.endedAt) {
-          actions.failCard(session.canvasId!, card.id, 'Slack design request timed out.')
+          await actions.failCard(session.canvasId!, card.id, 'Slack design request timed out.')
         }
         const updated = await db
           .update(slackSessions)
@@ -420,7 +420,7 @@ async function processSession(session: Session) {
       }
     }
     if (terminal.includes(session.status) && !session.reported) {
-      await post(installation, session, resultMessage(session))
+      await post(installation, session, await resultMessage(session))
       await db.update(slackSessions).set({ reported: true }).where(eq(slackSessions.id, session.id))
     }
   } finally {
@@ -444,9 +444,9 @@ async function cancelStoredSessions(tx: Pick<Db, 'update'>, teamId: string, reas
   return rows
 }
 
-function stopPublishedCards(rows: Session[], reason: string) {
+async function stopPublishedCards(rows: Session[], reason: string) {
   for (const session of rows) {
-    if (session.canvasId && session.taskId) actions.failCard(session.canvasId, session.taskId, reason)
+    if (session.canvasId && session.taskId) await actions.failCard(session.canvasId, session.taskId, reason)
   }
 }
 
@@ -462,7 +462,7 @@ export async function disconnectAgent(userId: string) {
     await tx.delete(slackInstallations).where(eq(slackInstallations.teamId, row.teamId))
     return stopped
   })
-  stopPublishedCards(rows, reason)
+  await stopPublishedCards(rows, reason)
 }
 
 /** Slack told us the app was uninstalled or its tokens revoked. */

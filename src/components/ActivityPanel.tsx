@@ -517,9 +517,36 @@ function TaskMark({ task }: { task: AgentTask }) {
   return <DotMatrix />
 }
 
-function ActivityList() {
+/** how long after a failed read of the activity lines the tab asks again */
+const ACTIVITY_RETRY_MS = 3000
+
+export function ActivityList() {
   const activity = useStore((s) => s.activity)
+  const read = useStore((s) => s.activityRead)
+  const canvasId = useStore((s) => s.canvas?.id)
   const t = useT()
+  const join = useStore((s) => s.activityJoin)
+  /* a read that failed is asked again while the tab stays open */
+  const [retry, setRetry] = useState(0)
+  /* the server keeps no lines in memory: they are read when the tab is shown, once per join (a
+     rejoin while a read is on its way starts another: the first one's answer is not taken) */
+  useEffect(() => {
+    if (!canvasId || read) return
+    let current = true
+    let again: ReturnType<typeof setTimeout> | undefined
+    api
+      .canvasActivity(canvasId)
+      .then((items) => {
+        if (current) useStore.getState().takeActivity(items, join)
+      })
+      .catch(() => {
+        if (current) again = setTimeout(() => setRetry((n) => n + 1), ACTIVITY_RETRY_MS)
+      })
+    return () => {
+      current = false
+      clearTimeout(again)
+    }
+  }, [canvasId, read, join, retry])
   return (
     <PanelBody className="py-2">
       {activity.length === 0 && <div className={emptyNote}>{t('panels.activityEmpty')}</div>}

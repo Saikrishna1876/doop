@@ -8,12 +8,11 @@ import type { Frame } from '../../../shared/types'
 import { canvasPages } from '../../../shared/pages'
 import { readingOrder } from '../../../shared/frameOrder'
 import { normalizeRotation } from '../../../shared/frameRotation'
-import { api } from '../api'
 import { t } from '../i18n'
 import { canEditOpenCanvas, pickedSelectors, useStore } from '../store'
 import { currentPageCanvas } from '../pages'
 import { LAYER_TEXT_PROPERTIES } from '../richText'
-import { recordUpdates, trackSave } from '../history'
+import { commitFrameBatch } from '../frameMutations'
 import { isCanvasElement } from '../drawing'
 import {
   computedStyles,
@@ -112,23 +111,7 @@ function patchFrames(changes: { frame: Frame; patch: FramePatch }[]) {
     (Object.keys(patch) as (keyof FramePatch)[]).some((k) => frame[k] !== patch[k]),
   )
   if (!real.length) return
-  recordUpdates(
-    real.map(({ frame, patch }) => {
-      const before: FramePatch = {}
-      for (const k of Object.keys(patch) as (keyof FramePatch)[]) before[k] = frame[k] as never
-      return { frameId: frame.id, before, after: patch }
-    }),
-  )
-  const store = useStore.getState()
-  for (const { frame, patch } of real) store.patchFrameLocal(frame.id, patch)
-  trackSave(
-    Promise.all(
-      real.map(({ frame, patch }) =>
-        /* a straight frame keeps no rotation, which JSON would drop: send 0 */
-        api.updateFrame(frame.id, 'rotation' in patch ? { ...patch, rotation: patch.rotation ?? 0 } : patch),
-      ),
-    ).catch(console.error),
-  )
+  commitFrameBatch(real.map(({ frame, patch }) => ({ frameId: frame.id, before: frame, after: patch })))
 }
 
 const boxOf = (f: Frame): Box => ({ x: f.x, y: f.y, width: f.width, height: f.height })
@@ -812,13 +795,13 @@ export function pasteProperties(): boolean {
   return true
 }
 
-/* ---- pick a colour from anywhere on screen ---- */
+/* ---- pick a color from anywhere on screen ---- */
 
 type EyeDropperCtor = new () => { open(): Promise<{ sRGBHex: string }> }
 
 export const canPickColor = () => typeof (window as { EyeDropper?: EyeDropperCtor }).EyeDropper === 'function'
 
-/** ⌃C: the eyedropper. The colour fills the picked layers (text layers take
+/** ⌃C: the eyedropper. The color fills the picked layers (text layers take
  *  it as their ink) and lands on the clipboard either way. */
 export async function pickColor(): Promise<void> {
   const Dropper = (window as { EyeDropper?: EyeDropperCtor }).EyeDropper
@@ -966,8 +949,5 @@ export function stepPage(dir: 1 | -1): boolean {
 export function saveFramesHtml(changes: { frame: Frame; html: string }[]) {
   const real = changes.filter(({ frame, html }) => !frame.locked && frame.html !== html)
   if (!real.length) return
-  recordUpdates(real.map(({ frame, html }) => ({ frameId: frame.id, before: { html: frame.html }, after: { html } })))
-  const store = useStore.getState()
-  for (const { frame, html } of real) store.patchFrameLocal(frame.id, { html })
-  trackSave(Promise.all(real.map(({ frame, html }) => api.updateFrame(frame.id, { html }))).catch(console.error))
+  commitFrameBatch(real.map(({ frame, html }) => ({ frameId: frame.id, before: frame, after: { html } })))
 }

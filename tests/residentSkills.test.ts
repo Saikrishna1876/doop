@@ -7,6 +7,8 @@ vi.mock('../server/db/persist.ts', () => ({
   saveTask: () => {},
   saveFeedback: () => {},
   saveComment: () => {},
+  readComments: async () => [],
+  hasOpenAgentComments: async () => false,
   saveActivity: () => {},
   saveDecision: () => {},
   saveProposal: () => {},
@@ -82,11 +84,10 @@ describe('the skills a run is given', () => {
     actions.hydrateLogs({
       tasks: new Map(),
       feedback: new Map(),
-      comments: new Map([[CANVAS, [later, reply, root]]]),
-      activity: new Map(),
       decisions: new Map(),
       proposals: new Map(),
     })
+    actions.setComments(CANVAS, [later, reply, root])
     expect(requestedSkillsPrompt(ours, { ...none, comments: [reply] })).toContain(body('brand-check'))
     /* alice has /tone, but only the agent's later message names it */
     expect(requestedSkillsPrompt({ ownerId: 'alice' }, { ...none, comments: [reply] })).toBeUndefined()

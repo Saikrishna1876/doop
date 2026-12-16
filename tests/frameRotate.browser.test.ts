@@ -548,7 +548,7 @@ describe.skipIf(!findBrowserPath())('frame rotate zones', () => {
     const before = copies.length
     await altDrag(80, 40)
     await expect.poll(async () => (await storeFrames()).length).toBe(2)
-    await page.evaluate(() => window.dispatchEvent(new PointerEvent('pointercancel')))
+    await page.evaluate(() => window.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 1 })))
     await page.mouse.up()
     await page.keyboard.up('Alt')
     await new Promise((r) => setTimeout(r, 200))

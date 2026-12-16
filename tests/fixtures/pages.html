@@ -19,6 +19,7 @@
       import { createRoot } from 'react-dom/client'
       import { Stage } from '/src/components/Stage.tsx'
       import { useStore } from '/src/lib/store.ts'
+      import { useCamera } from '/src/lib/camera.ts'
       import { TooltipProvider } from '/src/components/ui/tooltip.tsx'
       import '/src/styles.css'
       window.seedPages = (canvas) => useStore.getState().setCanvas(canvas)
@@ -71,7 +72,7 @@
       })
       window.pageState = () => ({
         activePageId: useStore.getState().activePageId,
-        viewport: useStore.getState().viewport,
+        viewport: useCamera.getState().viewport,
         selectedId: useStore.getState().selectedId,
         selectedElement: useStore.getState().selectedElement,
         elementPanelOpen: useStore.getState().elementPanelOpen,

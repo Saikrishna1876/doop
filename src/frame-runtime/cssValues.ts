@@ -1,5 +1,5 @@
 /* Reading computed CSS values: pure string work, kept apart from the DOM so
-   it can be tested on its own (tests/frameRuntimeCss.test.ts). */
+   it can be tested on its own (tests/frameRuntimeCss.fast.test.ts). */
 
 /** a computed length or number to two decimals; null when it is none */
 export function px(v: string): number | null {
@@ -13,8 +13,8 @@ export function matrixOf(transform: string): number[] | null {
   return m ? m[1]!.split(',').map(parseFloat) : null
 }
 
-/* the alpha of a computed colour: rgb()/rgba(), and the slash form of
-   every other colour function (oklch(… / 0), color(srgb … / 0.5)) */
+/* the alpha of a computed color: rgb()/rgba(), and the slash form of
+   every other color function (oklch(… / 0), color(srgb … / 0.5)) */
 export function colorAlphaOf(color: string): number {
   if (!color || color === 'transparent') return 0
   const slash = /\/\s*([\d.]+)(%?)\s*\)\s*$/.exec(color)

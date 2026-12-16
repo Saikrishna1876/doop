@@ -25,7 +25,10 @@ vi.mock('../server/db/index.ts', () => {
   })
   return { db: chain }
 })
-vi.mock('../server/access.ts', () => ({ hasDurableCanvasAccess: mocks.access }))
+vi.mock('../server/access.ts', () => ({
+  hasDurableCanvasAccess: mocks.access,
+  durableHolders: async (ids: string[], canvas: unknown) => ids.filter((id) => mocks.access(id, canvas)),
+}))
 vi.mock('../server/store.ts', () => ({
   store: { getCanvas: (id: string) => (id === 'c1' ? CANVAS : id === 'c2' ? OTHER : undefined) },
 }))

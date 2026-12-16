@@ -1,5 +1,7 @@
 import { isDeleted, isHollow, renderRevOf, type ComponentDef } from '../shared/components.ts'
-import { renameThemeAttrs } from '../shared/designTokens.ts'
+import { renameThemeAttrs, type DesignToken } from '../shared/designTokens.ts'
+import { usesFamily, type CustomFont } from '../shared/fonts.ts'
+import { WEB_FONTS } from '../shared/webFonts.ts'
 import { INSTANCE_MARK } from './frameRest.ts'
 
 /**
@@ -19,6 +21,54 @@ export type TokenRename = { kind: 'token' | 'theme'; from: string; to: string }
 /** A component a rename gave a new revision whose markup moved: its instances marked `from`
  *  render as it does now once their own markup is renamed, so they are marked `to`. */
 export type MarkAdvance = { id: string; from: number; to: number }
+
+/** What a restyle is for: a rename of a token or a theme (and the instance marks it moved), or
+ *  the token values a write set while renaming nothing, each theme's value included. */
+export type RestyleCause = { rename: TokenRename; marks: readonly MarkAdvance[] } | { values: readonly string[] }
+
+/** The values a token write sets: its default and each theme's. */
+export function valuesOf(token: Pick<DesignToken, 'value' | 'themes'>): string[] {
+  return [token.value, ...Object.values(token.themes ?? {})]
+}
+
+/** The values, with those of every token they reach through `var()`, whole aliases and
+ *  references inside an expression alike, each theme's included. */
+function reachedValues(values: readonly string[], tokens: readonly DesignToken[]): string[] {
+  const reached = [...values]
+  const seen = new Set<string>()
+  for (let at = 0; at < reached.length; at++) {
+    for (const [, name = ''] of reached[at]!.matchAll(/var\(\s*(--[a-zA-Z0-9_-]+)/g)) {
+      if (seen.has(name)) continue
+      seen.add(name)
+      const token = tokens.find((t) => t.name === name)
+      if (token) reached.push(...valuesOf(token))
+    }
+  }
+  return reached
+}
+
+/**
+ * Can a restyle for this cause leave every frame as it is without reading one? Where frames
+ * are stored lean, the token block is composed in on the way out and never stored, so a write
+ * that renames nothing changes a frame only through a font: the @font-face rules and the
+ * hosted-font link for a family the composed document names stay in the frame
+ * (shared/fonts.ts, shared/webFonts.ts), and both only ever add. A write whose values (and the
+ * values they alias) name no family the canvas can load adds none, so no frame changes. Other
+ * drift a full pass would mend in passing (a font uploaded since a frame was written) waits for
+ * that frame's own next write, as it would on a canvas that changed no token.
+ */
+export function restylesNoFrame(
+  cause: RestyleCause,
+  supplies: { tokens: readonly DesignToken[]; fonts: readonly CustomFont[] },
+  leanFrames: boolean,
+): boolean {
+  if (!leanFrames || 'rename' in cause) return false
+  if (!cause.values.length) return true
+  const declarations = reachedValues(cause.values, supplies.tokens)
+    .map((value) => `--value: ${value};`)
+    .join('\n')
+  return ![...supplies.fonts, ...WEB_FONTS].some((font) => usesFamily(declarations, font.family))
+}
 
 export function renameTokenRefs(html: string, from: string, to: string): string {
   const escaped = from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')

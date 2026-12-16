@@ -89,25 +89,17 @@ struct NativeCanvasView: View {
                 CommentPopover(model: model, anchor: model.commentAnchor,
                                trailingInset: sideRailWidth == 0 && canvasToolsVisible ? toolsWidth + 12 : 0)
             }
+            .padding(.top, headerInset)
             .background(GeometryReader { proxy in
                 Color.clear
                     .onAppear { contentFrame = proxy.frame(in: .global) }
                     .onChange(of: proxy.frame(in: .global)) { contentFrame = $0 }
             })
             .background {
-                // The renderer fills the home-indicator area (and a side rail, below);
-                // controls retain the safe area. CanvasView clips its layers below the header.
+                // Extend only the artwork behind the status bar and camera cutout.
+                // Controls and the keyboard keep their normal safe areas.
                 BlitzCanvasSurface(model: model)
-                    .overlay(alignment: .bottomTrailing) {
-                        // In a side rail the tools sit in the rail, over the canvas.
-                        if sideRailWidth > 0 && canvasToolsVisible {
-                            // The system centres the rail's buttons inside a 12 pt trailing margin.
-                            canvasTools.frame(width: max(sideRailWidth - 12, 0))
-                                .padding(.trailing, 12)
-                                .padding(.bottom, max(screenFrame.maxY - contentFrame.maxY, 0) + 12)
-                        }
-                    }
-                    .ignoresSafeArea(.container, edges: sideRailWidth > 0 ? [.top, .bottom, .trailing] : .bottom)
+                    .ignoresSafeArea(.container, edges: edgeToEdgeCanvas ? .all : .bottom)
                     .background {
                         GeometryReader { proxy in
                             Color.clear
@@ -115,6 +107,20 @@ struct NativeCanvasView: View {
                                 .onChange(of: proxy.frame(in: .global)) { screenFrame = $0 }
                         }.ignoresSafeArea()
                     }
+            }
+            .overlay(alignment: .top) {
+                if usesFloatingHeader { canvasHeader }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if sideRailWidth > 0 && canvasToolsVisible {
+                    // Extend into the rail horizontally. The composer and tools share the
+                    // same bottom safe area, including while the keyboard is visible.
+                    canvasTools.frame(width: max(sideRailWidth - 12, 0))
+                        .padding(.trailing, 12)
+                        .padding(.bottom, 12)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                        .ignoresSafeArea(.container, edges: .trailing)
+                }
             }
             .overlay(alignment: .topTrailing) {
                 if sideRailWidth == 0 && canvasToolsVisible {
@@ -125,6 +131,7 @@ struct NativeCanvasView: View {
                                 .onChange(of: proxy.size.width) { toolsWidth = $0 }
                         })
                         .padding(12)
+                        .padding(.top, headerInset)
                 }
             }
             .overlay(alignment: .trailing) {
@@ -168,89 +175,87 @@ struct NativeCanvasView: View {
                 }
                 .frame(maxWidth: 420)
                 .padding(.horizontal, 64)
-                .padding(.top, 12)
+                .padding(.top, 12 + headerInset)
                 .animation(.snappy(duration: 0.25), value: model.workingAgents)
             }
             .overlay(alignment: .topLeading) {
                 // With a side rail the bar's title is hidden, and items placed in the bar are
                 // moved into its overflow menu once the rail fills up (a collaborator's people
-                // button is enough). The name and the first working agent are pills of our own.
-                if sideRailWidth > 0 {
-                    // The agent gets a line of its own: beside a long canvas name its status had no room.
-                    VStack(alignment: .leading, spacing: 8) {
-                        Button { openPagePicker() } label: {
-                            canvasTitle
-                                .padding(.horizontal, 22).frame(height: 40)
-                                .modifier(ComposerGlass(cornerRadius: 20))
-                                .contentShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .layoutPriority(1)
-                        .accessibilityLabel(canvasTitleAccessibilityLabel)
-                        .accessibilityIdentifier("canvas.name")
-                        if let agent = model.workingAgents.first {
-                            // At most 420 pt wide, and as narrow as its status: the spacer takes
-                            // the rest of the cap, so the glass never stretches past the words.
-                            HStack(spacing: 0) {
-                                Button { model.goToWork(of: agent) } label: {
-                                    WorkingAgentLabel(agent: agent, others: model.workingAgents.count - 1)
-                                        .padding(.leading, 18).padding(.trailing, 20).frame(height: 40)
-                                        .modifier(ComposerGlass(cornerRadius: 20))
-                                        .contentShape(Capsule())
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier("canvas.workingAgent")
-                                Spacer(minLength: 0)
+                // button is enough). The name and the first working agent are pills of our own,
+                // as the canvas actions are a capsule of our own (`railActions`).
+                if sideRailWidth > 0 && (sidePanel == nil || hasRoomBesidePanel) {
+                    // The content already ends at the inner edge of the system rail.
+                    HStack(alignment: .top, spacing: 8) {
+                        // The agent gets a line of its own: beside a long canvas name its status had no room.
+                        VStack(alignment: .leading, spacing: 8) {
+                            Button { openPagePicker() } label: {
+                                canvasTitle
+                                    .font(.title3.weight(.semibold))
+                                    .padding(.horizontal, 22).frame(height: 48)
+                                    .modifier(FloatingGlass())
+                                    .contentShape(Capsule())
                             }
-                            .frame(maxWidth: 420)
-                            .transition(.move(edge: .top).combined(with: .opacity))
+                            .buttonStyle(.plain)
+                            .layoutPriority(1)
+                            .accessibilityLabel(canvasTitleAccessibilityLabel)
+                            .accessibilityIdentifier("canvas.name")
+                            if let agent = model.workingAgents.first {
+                                // At most 420 pt wide, and as narrow as its status: the spacer takes
+                                // the rest of the cap, so the glass never stretches past the words.
+                                HStack(spacing: 0) {
+                                    Button { model.goToWork(of: agent) } label: {
+                                        WorkingAgentLabel(agent: agent, others: model.workingAgents.count - 1)
+                                            .padding(.leading, 18).padding(.trailing, 20).frame(height: 40)
+                                            .modifier(ComposerGlass(cornerRadius: 20))
+                                            .contentShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityIdentifier("canvas.workingAgent")
+                                    Spacer(minLength: 0)
+                                }
+                                .frame(maxWidth: 420)
+                                .transition(.move(edge: .top).combined(with: .opacity))
+                            }
                         }
+                        Spacer(minLength: 0)
+                        if sidePanel == nil { railActions }
                     }
-                    .padding(.leading, 16).padding(.top, 8)
-                    // Clear of the rail, and of a panel open beside the canvas.
-                    .padding(.trailing, sideRailWidth + 16 + (sidePanel == nil ? 0 : sidePanelWidth + 8))
+                    .padding(.leading, 16)
+                    .padding(.trailing, sidePanel == nil ? 0 : sidePanelWidth + 4)
                     .animation(.snappy(duration: 0.25), value: model.workingAgents)
                 }
             }
         }
         .background(CanvasBackSwipeGuard())
-        // With a side rail the buttons live in the rail and the name is a glass pill over the
-        // canvas, so the bar holds nothing: let the canvas show through it, as through the rail.
         .navigationTitle(sideRailWidth > 0 ? "" : model.canvas?.name ?? initialName).navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(sideRailWidth > 0 ? .hidden : .automatic, for: .navigationBar)
+        .toolbar(usesFloatingHeader ? .hidden : .automatic, for: .navigationBar)
+        .toolbarBackground(edgeToEdgeCanvas ? .hidden : .automatic, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .principal) {
                 // The bar's own title, with the lock in front while editing is disabled;
                 // a tap opens Pages, where editing is switched back on.
-                if sideRailWidth == 0 {
+                if !edgeToEdgeCanvas {
                     // Not .disabled: that would draw the title grey while the canvas loads.
-                    Button { if model.canvas != nil { openPagePicker() } } label: { canvasTitle }
+                    Button { if model.canvas != nil { openPagePicker() } } label: { canvasTitle.font(.headline) }
                         .buttonStyle(.plain)
                         .accessibilityLabel(canvasTitleAccessibilityLabel)
                         .accessibilityIdentifier("canvas.title")
                 }
             }
-            ToolbarItem(placement: .primaryAction) {
-                if !model.presences.isEmpty {
-                    Button { openPeoplePicker() } label: { Image(systemName: "person.2") }
-                        .accessibilityLabel("\(model.presences.count) \(model.presences.count == 1 ? "person" : "people") on this canvas")
-                        .accessibilityIdentifier("canvas.presence")
+            // With a side rail these sit in a capsule of our own by the camera (`railActions`):
+            // in the bar the system stacks them in the rail, under the back button.
+            if !edgeToEdgeCanvas {
+                ToolbarItem(placement: .primaryAction) {
+                    if !model.presences.isEmpty {
+                        Button { openPeoplePicker() } label: { Image(systemName: "person.2") }
+                            .accessibilityLabel(presenceLabel)
+                            .accessibilityIdentifier("canvas.presence")
+                    }
                 }
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Menu {
-                    Section {
-                        Button { openPagePicker() } label: { Label("Pages", systemImage: "doc.on.doc") }
-                            .disabled(model.canvas == nil)
-                            .accessibilityIdentifier("canvas.pagePicker")
-                    }
-                    Button { sheet = .tasks } label: { Label("Agent tasks", systemImage: "sparkles") }
-                    Button { sheet = .comments } label: { Label("Comments", systemImage: "bubble.left.and.bubble.right") }
-                    ShareLink(item: model.client.server.origin.appendingPathComponent("c/\(model.id)")) { Label("Share canvas link", systemImage: "square.and.arrow.up") }
-                    if model.selected != nil {
-                        Button { openExport() } label: { Label("Export selection", systemImage: "square.and.arrow.up.on.square") }
-                    }
-                } label: { Image(systemName: "ellipsis.circle") }.accessibilityLabel("Canvas actions")
+                ToolbarItem(placement: .primaryAction) {
+                    Menu { canvasActions } label: { Image(systemName: "ellipsis.circle") }
+                        .accessibilityLabel("Canvas actions")
+                }
             }
         }
         // With a side rail, panels open beside the canvas instead of as sheets.
@@ -525,7 +530,7 @@ struct NativeCanvasView: View {
                 Image(systemName: "lock.fill").font(.subheadline.weight(.semibold))
                     .foregroundStyle(ComposerColors.muted)
             }
-            Text(model.canvas?.name ?? initialName).font(.headline).lineLimit(1)
+            Text(model.canvas?.name ?? initialName).lineLimit(1)
         }
         .contentShape(Rectangle())
     }
@@ -547,6 +552,7 @@ struct NativeCanvasView: View {
                 }
             }
         }
+        .tint(Color(uiColor: .systemGreen))
         .padding(.horizontal, 12).padding(.vertical, 8).frame(minHeight: 56)
         .accessibilityIdentifier("canvas.editingDisabled")
     }
@@ -780,13 +786,56 @@ struct NativeCanvasView: View {
         promptFocused = true
     }
 
+    private var presenceLabel: String {
+        "\(model.presences.count) \(model.presences.count == 1 ? "person" : "people") on this canvas"
+    }
+
+    /// The canvas menu, in the bar or in `railActions`.
+    @ViewBuilder private var canvasActions: some View {
+        Section {
+            Button { openPagePicker() } label: { Label("Pages", systemImage: "doc.on.doc") }
+                .disabled(model.canvas == nil)
+                .accessibilityIdentifier("canvas.pagePicker")
+        }
+        Button { sheet = .tasks } label: { Label("Agent tasks", systemImage: "sparkles") }
+        Button { sheet = .comments } label: { Label("Comments", systemImage: "bubble.left.and.bubble.right") }
+        ShareLink(item: model.client.server.origin.appendingPathComponent("c/\(model.id)")) { Label("Share canvas link", systemImage: "square.and.arrow.up") }
+        if model.selected != nil {
+            Button { openExport() } label: { Label("Export selection", systemImage: "square.and.arrow.up.on.square") }
+        }
+    }
+
+    /// Shared actions for the floating phone header and the side rail.
+    private var railActions: some View {
+        HStack(spacing: 0) {
+            if !model.presences.isEmpty {
+                Button { openPeoplePicker() } label: {
+                    Image(systemName: "person.2").frame(width: 52, height: 48).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(presenceLabel)
+                .accessibilityIdentifier("canvas.presence")
+            }
+            Menu { canvasActions } label: {
+                Image(systemName: "ellipsis").frame(width: model.presences.isEmpty ? 48 : 52, height: 48).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Canvas actions")
+        }
+        .font(.system(size: 22, weight: .regular))
+        .fixedSize()
+        .modifier(FloatingGlass())
+    }
+
     /// The panel open beside the canvas: with a side rail, panels are not sheets.
     private var sidePanel: Panel? { sideRailWidth > 0 ? sheet : nil }
+
+    private var hasRoomBesidePanel: Bool { contentFrame.width >= 600 }
 
     /// A wide layout gets a side panel like a split view; a narrow one a near-full card.
     private var sidePanelWidth: CGFloat {
         let width = contentFrame.width
-        return width >= 600 ? min(max(width * 0.45, 320), 440) : max(width - 16, 0)
+        return hasRoomBesidePanel ? min(max(width * 0.45, 320), 440) : max(width - 16, 0)
     }
 
     @ViewBuilder private func panelContent(_ panel: Panel) -> some View {
@@ -802,9 +851,12 @@ struct NativeCanvasView: View {
             // Beside the canvas the list stays open, so a pick shows at once and the next is a tap away.
             PanelNavigation("Pages") {
                 ScrollView {
-                    pageRows { model.selectPage($0) }.padding(.horizontal, 8).padding(.vertical, 8)
-                    Divider().padding(.horizontal, 20)
-                    editingDisabledToggle.padding(.horizontal, 8)
+                    VStack(spacing: 0) {
+                        pageRows { model.selectPage($0) }.padding(.vertical, 8)
+                        Divider().padding(.horizontal, 12)
+                        editingDisabledToggle
+                    }
+                    .padding(.horizontal, 8)
                 }
             }
         case .export(let selection):
@@ -814,6 +866,45 @@ struct NativeCanvasView: View {
 
     private var canvasToolsVisible: Bool {
         !showContextPicker && !modelPickerOpen && !pagePickerOpen && !peoplePickerOpen
+    }
+
+    private var usesFloatingHeader: Bool { UIDevice.current.userInterfaceIdiom == .phone && sideRailWidth == 0 }
+    private var edgeToEdgeCanvas: Bool { usesFloatingHeader || sideRailWidth > 0 }
+    private var headerInset: CGFloat { usesFloatingHeader ? 60 : 0 }
+
+    // A transparent navigation bar still intercepts touches across its entire width.
+    // Give only the controls a hit area so drags in the gaps start on the canvas.
+    private var canvasHeader: some View {
+        ZStack {
+            HStack {
+                Button { dismiss() } label: {
+                    Image(systemName: "chevron.backward")
+                        .font(.system(size: 20, weight: .semibold))
+                        .frame(width: 48, height: 48)
+                        .modifier(FloatingGlass())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Back")
+                Spacer()
+                railActions
+            }
+            Button { if model.canvas != nil { openPagePicker() } } label: {
+                canvasTitle.font(.headline)
+                    .padding(.horizontal, 14).frame(height: 44)
+                    .modifier(FloatingGlass())
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(canvasTitleAccessibilityLabel)
+            .accessibilityIdentifier("canvas.title")
+            // Keep the title centered when possible, allowing it to shift left on
+            // narrow phones when the people button joins the menu.
+            .padding(.leading, model.presences.isEmpty ? 60 : min(116, max(60, contentFrame.width - 310)))
+            .padding(.trailing, model.presences.isEmpty ? 60 : 116)
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 12)
     }
 
     /// The width of a system side rail on the trailing edge (iPhone Duo unfolded keeps the
@@ -1129,7 +1220,7 @@ extension EnvironmentValues {
 }
 
 /// A collaborator's face, as on their canvas cursor: an agent's brand mark, or a person's
-/// initials on a tint of their colour.
+/// initials on a tint of their color.
 private struct PresenceAvatar: View {
     let presence: CanvasPresence
     var body: some View {
@@ -1241,6 +1332,27 @@ private struct ComposerHeightKey: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
 
+/// Keep range selection and scrolling for long sources without accepting text input.
+private struct FrameHTMLView: UIViewRepresentable {
+    let html: String
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.isEditable = false
+        view.isSelectable = true
+        view.backgroundColor = .clear
+        view.textColor = .label
+        view.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(for: .monospacedSystemFont(ofSize: 12, weight: .regular))
+        view.adjustsFontForContentSizeCategory = true
+        view.accessibilityLabel = "Frame HTML"
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        if view.text != html { view.text = html }
+    }
+}
+
 private struct FrameInspector: View {
     @ObservedObject var model: CanvasModel
     let original: DesignFrame
@@ -1249,7 +1361,6 @@ private struct FrameInspector: View {
     @State private var name = ""
     @State private var width = 390.0
     @State private var height = 844.0
-    @State private var html = ""
     @State private var error: String?
     @State private var saving = false
     @State private var deleting = false
@@ -1262,14 +1373,13 @@ private struct FrameInspector: View {
                     HStack { Text("Width"); Spacer(); TextField("Width", value: $width, format: .number).keyboardType(.decimalPad).multilineTextAlignment(.trailing) }
                     HStack { Text("Height"); Spacer(); TextField("Height", value: $height, format: .number).keyboardType(.decimalPad).multilineTextAlignment(.trailing) }
                 }
-                Section("HTML") {
-                    TextEditor(text: $html).font(.system(.caption, design: .monospaced)).frame(minHeight: 280)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityLabel("Frame HTML")
+                Section("HTML (read-only)") {
+                    FrameHTMLView(html: original.html).frame(height: 280)
                 }
                 if let error { Section { Text(error).foregroundStyle(.red) } }
                 Section { Button("Delete frame", role: .destructive) { deleting = true }.disabled(model.editingDisabled) }
             }
-            .onAppear { name = original.name; width = original.width; height = original.height; html = original.html }
+            .onAppear { name = original.name; width = original.width; height = original.height }
             .confirmationDialog("Delete this frame?", isPresented: $deleting, titleVisibility: .visible) {
                 Button("Delete", role: .destructive) { Task { do { try await model.deleteFrame(original.id); close() } catch { self.error = error.localizedDescription } } }
             }
@@ -1279,15 +1389,11 @@ private struct FrameInspector: View {
         guard width.isFinite, height.isFinite, (1...10000).contains(width), (1...10000).contains(height), !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             error = "Enter a name and dimensions between 1 and 10,000."; return
         }
-        guard let current = model.canvas?.frames.first(where: { $0.id == original.id }) else { error = "This frame was deleted."; return }
+        guard model.canvas?.frames.contains(where: { $0.id == original.id }) == true else { error = "This frame was deleted."; return }
         var patch: [String: Any] = [:]
         if name != original.name { patch["name"] = name }
         if width != original.width { patch["width"] = width }
         if height != original.height { patch["height"] = height }
-        if html != original.html {
-            guard current.html == original.html else { error = "This frame was edited by a collaborator. Close and reopen properties before changing its HTML."; return }
-            patch["html"] = html
-        }
         saving = true
         Task { do { if !patch.isEmpty { try await model.patchFrame(original.id, patch: patch) }; close() } catch { self.error = error.localizedDescription }; saving = false }
     }

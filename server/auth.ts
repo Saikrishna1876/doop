@@ -609,7 +609,7 @@ function buildAuth() {
         if (mayPromote({ email: user.email, emailVerified: true })) await promote(user.id, user.email)
         /* a verified address is the moment a workspace invite may be honoured */
         await acceptInvites(user.id, user.email)
-        joinDefaultWorkspace(user.id, defaultWorkspaceId())
+        await joinDefaultWorkspace(user.id, defaultWorkspaceId())
       },
       sendVerificationEmail: async ({ user, url, token }) => {
         /* the new address's link of an email change, where `user` already
@@ -653,8 +653,11 @@ function buildAuth() {
           },
           after: async (user) => {
             const first = (user.name || 'Your').split(/\s+/)[0]
-            const canvas = store.createCanvas(`${first}'s first canvas`, user.id)
-            demo.markPending(canvas.id)
+            /* the rest of sign-up goes on when its row could not be stored: they start with none */
+            const canvas = await store
+              .createStoredCanvas(`${first}'s first canvas`, user.id)
+              .catch((error: unknown) => console.error(`[auth] no first canvas for ${user.id}`, error))
+            if (canvas) demo.markPending(canvas.id)
             /* the other half of the ADMIN_EMAILS reconcile: syncAdmins covers
                people who already existed at boot, this covers signups after.
                With SMTP on, a fresh signup is never verified yet, so the
@@ -670,7 +673,7 @@ function buildAuth() {
             /* the default workspace is a membership like an invite, so it
                waits for a proven address the same way; a provider sign-up
                (SSO, Google) arrives verified and joins at once */
-            if (!mailerConfigured || user.emailVerified) joinDefaultWorkspace(user.id, defaultWorkspaceId())
+            if (!mailerConfigured || user.emailVerified) await joinDefaultWorkspace(user.id, defaultWorkspaceId())
           },
         },
       },

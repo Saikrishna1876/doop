@@ -73,7 +73,7 @@ export interface OAuthConnect {
 export interface CanvasRouteHelpers {
   /** resolves the canvas when the caller's role covers `need` ('view' to
    *  read or export, 'edit' to change or import into it) */
-  requireCanvas(req: express.Request, res: express.Response, canvasId: string, need: CanvasRole): Canvas | null
+  requireCanvas(req: express.Request, res: express.Response, canvasId: string, need: CanvasRole): Promise<Canvas | null>
   /** the shared import rate slot (websites, repos, design files alike) */
   takeImportSlot(userId: string): boolean
   /** undo what the request has written so far, before answering a failure itself */
@@ -88,13 +88,13 @@ export interface McpToolHelpers {
   agentName: z.ZodType<string>
   actorFrom(agentName?: string): Actor
   /** the canvas when the connected user's role covers `need` */
-  canvasFor(canvasId: string, need: CanvasRole): Canvas | undefined
+  canvasFor(canvasId: string, need: CanvasRole): Promise<Canvas | undefined>
   noCanvas(id: string): McpToolResult
   err(message: string): McpToolResult
   text(data: unknown): McpToolResult
   textWithNudge(data: unknown, nudge: string): McpToolResult
-  withFeedback<T extends McpToolResult>(result: T, canvasId: string, actor?: Actor): T
-  withStatusNudge<T extends McpToolResult>(result: T, canvasId: string, actor?: Actor): T
+  withFeedback<T extends McpToolResult>(result: T, canvasId: string, actor?: Actor): Promise<T>
+  withStatusNudge<T extends McpToolResult>(result: T, canvasId: string, actor?: Actor): Promise<T>
   frameSummary(frame: Frame): Record<string, unknown>
   takeImportSlot(key: string): boolean
 }

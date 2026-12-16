@@ -1,3 +1,4 @@
+import { reportError } from '../errorReports.ts'
 import { Router, type Request, type Response } from 'express'
 import * as modelAccounts from '../modelAccounts.ts'
 import { wake as wakeUserWork } from '../localAgent.ts'
@@ -32,7 +33,10 @@ export const customProvidersRouter = Router()
 modelAccountsRouter.get('/', (req, res) => {
   accountsView(req.user!.id)
     .then((view) => res.json(view))
-    .catch(() => res.status(500).json({ error: 'account status unavailable' }))
+    .catch((error: unknown) => {
+      reportError(error, { where: 'model_account.read', req })
+      res.status(500).json({ error: 'account status unavailable' })
+    })
 })
 
 modelAccountsRouter.get('/models', async (req, res) => {
@@ -54,7 +58,8 @@ modelAccountsRouter.get('/models', async (req, res) => {
        key-authenticated /v1/models call */
     if (account.kind === 'mistral-sub') return res.json({ models: await modelAccounts.lechatMenu(live), live: true })
     res.json(await modelCatalogFor(live, menuFor(account)))
-  } catch {
+  } catch (error) {
+    reportError(error, { where: 'model_account.models', req })
     res.status(500).json({ error: 'models unavailable' })
   }
 })

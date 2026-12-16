@@ -1,5 +1,6 @@
+import { designRect } from './bleed'
 import { isLocked, styleTarget } from './dom'
-import { designRect, elementGeometry, parentBounds } from './geometry'
+import { elementGeometry, parentBounds } from './geometry'
 import { applyStyle, styleEdit } from './styles'
 import type { Rect } from './types'
 

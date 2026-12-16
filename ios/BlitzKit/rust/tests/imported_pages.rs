@@ -38,8 +38,14 @@ fn serve() -> u16 {
                 }
             }
             let path = request_line.split_whitespace().nth(1).unwrap_or("/");
+            if path == "/a/photo.png" {
+                let _ = stream.write_all(
+                    b"HTTP/1.1 302 Found\r\nLocation: /site/actors/swatch.png?signature=test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+                continue;
+            }
             let (kind, body) = match path {
-                "/site/actors/swatch.png" => ("image/png", red.clone()),
+                "/site/actors/swatch.png" | "/site/actors/swatch.png?signature=test" => ("image/png", red.clone()),
                 "/doop/actors/swatch.png" => ("image/png", blue.clone()),
                 _ => ("text/html", b"<!doctype html><title>Doop</title>".to_vec()),
             };
@@ -58,6 +64,10 @@ fn pixel_after_loading(html: &str, base_url: &str, x: usize, y: usize) -> [u8; 3
     let html = CString::new(html).unwrap();
     let base = CString::new(base_url).unwrap();
     let doc = doopblitz_doc_new(html.as_ptr(), base.as_ptr(), 100, 100, 1.0);
+    loaded_pixel_and_free(doc, x, y)
+}
+
+fn loaded_pixel_and_free(doc: *mut Doc, x: usize, y: usize) -> [u8; 3] {
     let deadline = Instant::now() + Duration::from_secs(10);
     let (mut w, mut h, mut len) = (0, 0, 0);
     loop {
@@ -141,4 +151,30 @@ fn an_entry_animation_with_a_reduced_motion_fallback_shows_its_content() {
         * { animation-duration: 0s !important; animation-delay: 0s !important }\
         @media (prefers-reduced-motion: reduce) { * { animation: none !important } .a { opacity: 1 } }";
     assert_eq!(box_at_time_zero(page), 0);
+}
+
+#[test]
+fn pasted_image_fills_its_frame_after_a_storage_redirect() {
+    let port = serve();
+    let base = format!("http://127.0.0.1:{port}/");
+    let html = format!(
+        r#"<!doctype html>
+<html style="width: 100%; height: 100%; margin: 0px;"><head></head>
+<body data-doop-canvas-element="true" style="width: 100%; height: 100%; margin: 0px;">
+<img data-doop-drawing="image" data-name="Photo" src="{base}a/photo.png" alt="Photo"
+style="position:absolute;left:0;top:0;width:100%;height:100%;box-sizing:border-box;margin:0;display:block;object-fit:contain;">
+</body></html>"#
+    );
+    assert_eq!(pixel_after_loading(&html, &base, 50, 50), RED);
+}
+
+#[test]
+fn updated_frame_paints_a_redirected_background_image() {
+    let base = CString::new(format!("http://127.0.0.1:{}/", serve())).unwrap();
+    let doc = doopblitz_doc_new(c"<body>".as_ptr(), base.as_ptr(), 100, 100, 1.0);
+    let (mut w, mut h, mut len) = (0, 0, 0);
+    doopblitz_buffer_free(doopblitz_doc_render(doc, &mut w, &mut h, &mut len), len);
+    let updated = c"<base href='/site/'><body style='margin:0'><div style='width:100px;height:100px;background:url(/a/photo.png)'></div>";
+    doopblitz_doc_set_html(doc, updated.as_ptr());
+    assert_eq!(loaded_pixel_and_free(doc, 50, 50), RED);
 }

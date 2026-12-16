@@ -95,8 +95,8 @@ original `openai/*` aliases set as well:
   cards is added to `EMBEDDING_CLIENTS` by both of its names.
 - Tools that carry it: `get_canvas`, `set_frame_html`, `edit_frame_html`, `update_frame`,
   `get_frame_screenshot`, `import_webpage`, `import_psd`. Each adds `structuredContent:
-CanvasPreview` (`{ canvas: {id,name,url}, frames: [{id,name,width,height,image_url,url,empty}]
-}`) via `withPreview()`. `append_frame_html` deliberately has no card: one card per streamed
+  CanvasPreview` (`{ canvas: {id,name,url}, frames: [{id,name,width,height,image_url,url,empty}]
+  }`) via `withPreview()`. `append_frame_html` deliberately has no card: one card per streamed
   chunk would flood the chat; the review screenshot after the stream shows the result. Neither
   does `create_frame`: in the streaming flow the frame is empty at that point, and a card showing
   a blank artboard never updates (seen in the first real ChatGPT test, 2026-10-16). A frame whose
@@ -111,7 +111,7 @@ CanvasPreview` (`{ canvas: {id,name,url}, frames: [{id,name,width,height,image_u
   to `window.open`) and ChatGPT's original `window.openai` globals (`toolOutput`,
   `openai:set_globals`, `openExternal`). The handshake messages were taken from
   `@modelcontextprotocol/ext-apps` 2.0.3 rather than bundling it, so there is no build step.
-  Colours come from the host's `--color-*` tokens with Doop fallbacks.
+  Colors come from the host's `--color-*` tokens with Doop fallbacks.
 - Image loads are metered: the card runs in a sandbox iframe that sends no Doop cookies, so each
   uncached render counts against the anonymous per-IP budget (`PREVIEW_RENDERS_PER_MIN`, 12).
   Three things keep it inside that budget: `get_frame_screenshot` primes the image cache with

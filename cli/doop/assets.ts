@@ -16,22 +16,35 @@ interface Uploaded {
   size_bytes?: number
 }
 
-async function uploadFile(context: Context, canvasId: string, path: string): Promise<Uploaded> {
-  if (!existsSync(path)) throw new CliError(`${path} does not exist`, EXIT.notFound)
+/** Bytes into the asset store, through the server's one-time upload ticket. */
+export async function uploadBytes(
+  context: Context,
+  canvasId: string,
+  bytes: Uint8Array<ArrayBuffer>,
+  what: string,
+): Promise<Uploaded> {
   const ticket = await callJson<{ upload_url: string }>(context.connection, 'upload_asset', {
     canvas_id: canvasId,
     local_file: true,
   })
   context.heard(ticket.result)
-  const response = await fetch(ticket.value.upload_url, { method: 'PUT', body: readFileSync(path) })
+  const response = await fetch(ticket.value.upload_url, { method: 'PUT', body: bytes })
   const answer = (await response.json().catch(() => ({}))) as Uploaded & { error?: string }
-  if (!response.ok || !answer.url) throw new CliError(`upload of ${path} failed: ${answer.error ?? response.status}`)
+  if (!response.ok || !answer.url) throw new CliError(`upload of ${what} failed: ${answer.error ?? response.status}`)
   return answer
+}
+
+function uploadFile(context: Context, canvasId: string, path: string): Promise<Uploaded> {
+  if (!existsSync(path)) throw new CliError(`${path} does not exist`, EXIT.notFound)
+  return uploadBytes(context, canvasId, readFileSync(path), path)
 }
 
 export async function asset(context: Context): Promise<Outcome> {
   const [action, ...sources] = context.args
-  if (action !== 'upload' || !sources.length) throw usage('usage: doop asset upload <file or URL>…')
+  if (action !== 'upload' || !sources.length) {
+    const hint = action && action !== 'upload' ? 'put the `upload` subcommand before the file or URL' : undefined
+    throw usage('usage: doop asset upload <file or URL>…', hint)
+  }
   const canvasId = context.canvasId()
   const uploaded: (Uploaded & { source: string })[] = []
   /* one at a time: uploads are rate-limited per account */

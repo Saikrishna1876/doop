@@ -162,7 +162,7 @@ function registerPreviewResource(server: McpServer, uri: string): void {
 
    The CSS reads the host's design tokens (`--color-background-primary` …)
    with fallbacks, so inside ChatGPT the card takes the thread's surface and
-   text colours instead of bringing its own. */
+   text colors instead of bringing its own. */
 export function framePreviewHtml(): string {
   return `<!doctype html>
 <html lang="en">

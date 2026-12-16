@@ -14,6 +14,7 @@ export const rail: Catalog['rail'] = {
   noPlanYet: 'Ainda sem plano',
   workspaceCanvases: 'Todos os canvases',
   workspacePeople: 'Pessoas',
+  workspaceGroups: 'Grupos',
   workspaceFonts: 'Fontes',
   workspaceAgents: 'Agentes',
   workspaceLibraries: 'Bibliotecas',

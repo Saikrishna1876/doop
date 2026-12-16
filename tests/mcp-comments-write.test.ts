@@ -1,3 +1,4 @@
+import { activityOf, saveActivity } from './support/activityLog.ts'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -11,7 +12,10 @@ import type { Canvas, ElementComment, Frame } from '../shared/types.ts'
  * action seams so they can force branches; the real-state tests below let the
  * action layer run and mock only persistence, so they can read the stored
  * comment/activity/decision logs back. */
+/* access reads from the server's memory: there is no database here */
+vi.mock('../server/accessReads.ts', () => import('./memoryAccess.ts'))
 vi.mock('../server/db/persist.ts', () => ({
+  readTasks: async () => ({ tasks: [], feedback: [] }),
   refreshAssetRefs: () => {},
   saveFrame: () => {},
   saveFrameNow: async () => {},
@@ -19,7 +23,9 @@ vi.mock('../server/db/persist.ts', () => ({
   saveTask: () => {},
   saveFeedback: () => {},
   saveComment: () => {},
-  saveActivity: () => {},
+  readComments: async () => [],
+  hasOpenAgentComments: async () => false,
+  saveActivity: (...args: Parameters<typeof saveActivity>) => saveActivity(...args),
   saveDecision: () => {},
   saveProposal: () => {},
 }))
@@ -125,7 +131,7 @@ async function seedRoot(text: string) {
   return root
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.restoreAllMocks()
   stubCanvas(CANVAS)
   /* writes always announce presence — keep it off the presence map */
@@ -156,9 +162,9 @@ describe('element-comment write MCP tools', () => {
   it('replies in a thread, attributes it to the agent, and announces presence', async () => {
     const root = comment({ id: 'm1' })
     const reply = comment({ id: 'm2', parentId: 'm1', from: 'Claude', text: 'Done' })
-    vi.spyOn(actions, 'findComment').mockReturnValue(root)
-    vi.spyOn(actions, 'openThread').mockReturnValue({ root, frame: FRAME })
-    const replySpy = vi.spyOn(actions, 'replyToComment').mockReturnValue(reply)
+    vi.spyOn(actions, 'comment').mockResolvedValue(root)
+    vi.spyOn(actions, 'openThread').mockResolvedValue({ root, frame: FRAME })
+    const replySpy = vi.spyOn(actions, 'replyToComment').mockResolvedValue(reply)
     const heartbeat = vi.spyOn(actions, 'heartbeatAgent').mockImplementation(() => {})
     const { client, close } = await connect()
     try {
@@ -185,11 +191,11 @@ describe('element-comment write MCP tools', () => {
   it('bills a reply on a shared canvas to the collaborator who sent it, not the canvas owner', async () => {
     stubCanvas({ ...CANVAS, ownerId: 'someone-else', memberIds: ['mate-1'] })
     const root = comment({ id: 'm1' })
-    vi.spyOn(actions, 'findComment').mockReturnValue(root)
-    vi.spyOn(actions, 'openThread').mockReturnValue({ root, frame: FRAME })
+    vi.spyOn(actions, 'comment').mockResolvedValue(root)
+    vi.spyOn(actions, 'openThread').mockResolvedValue({ root, frame: FRAME })
     const replySpy = vi
       .spyOn(actions, 'replyToComment')
-      .mockReturnValue(comment({ id: 'm2', parentId: 'm1', from: 'Claude', text: '@Doop tighten this' }))
+      .mockResolvedValue(comment({ id: 'm2', parentId: 'm1', from: 'Claude', text: '@Doop tighten this' }))
     vi.spyOn(allowance, 'consumeResidentTask').mockResolvedValue(gate())
     const { client, close } = await connect('mate-1')
     try {
@@ -214,8 +220,8 @@ describe('element-comment write MCP tools', () => {
   })
 
   it('rejects empty text and resolved threads', async () => {
-    vi.spyOn(actions, 'findComment').mockReturnValue(comment({ id: 'm1' }))
-    const openThread = vi.spyOn(actions, 'openThread').mockReturnValue(undefined)
+    vi.spyOn(actions, 'comment').mockResolvedValue(comment({ id: 'm1' }))
+    const openThread = vi.spyOn(actions, 'openThread').mockResolvedValue(undefined)
     const replySpy = vi.spyOn(actions, 'replyToComment')
     const { client, close } = await connect()
     try {
@@ -245,9 +251,9 @@ describe('element-comment write MCP tools', () => {
 
   it('does not spend the resident meter on a plain reply', async () => {
     const root = comment({ id: 'm1' })
-    vi.spyOn(actions, 'findComment').mockReturnValue(root)
-    vi.spyOn(actions, 'openThread').mockReturnValue({ root, frame: FRAME })
-    vi.spyOn(actions, 'replyToComment').mockReturnValue(comment({ id: 'm2', parentId: 'm1' }))
+    vi.spyOn(actions, 'comment').mockResolvedValue(root)
+    vi.spyOn(actions, 'openThread').mockResolvedValue({ root, frame: FRAME })
+    vi.spyOn(actions, 'replyToComment').mockResolvedValue(comment({ id: 'm2', parentId: 'm1' }))
     const consume = vi.spyOn(allowance, 'consumeResidentTask')
     const { client, close } = await connect()
     try {
@@ -266,11 +272,11 @@ describe('element-comment write MCP tools', () => {
 
   it('meters an @mention of a resident role and refunds when the thread closes mid-write', async () => {
     const root = comment({ id: 'm1' })
-    vi.spyOn(actions, 'findComment').mockReturnValue(root)
-    vi.spyOn(actions, 'openThread').mockReturnValue({ root, frame: FRAME })
+    vi.spyOn(actions, 'comment').mockResolvedValue(root)
+    vi.spyOn(actions, 'openThread').mockResolvedValue({ root, frame: FRAME })
     const consume = vi.spyOn(allowance, 'consumeResidentTask').mockResolvedValue(gate())
     const refund = vi.spyOn(allowance, 'refundResidentTask').mockResolvedValue(undefined)
-    const replySpy = vi.spyOn(actions, 'replyToComment').mockReturnValue(comment({ id: 'm2', parentId: 'm1' }))
+    const replySpy = vi.spyOn(actions, 'replyToComment').mockResolvedValue(comment({ id: 'm2', parentId: 'm1' }))
     const { client, close } = await connect()
     try {
       const ok = await call(client, 'reply_to_comment', {
@@ -286,7 +292,7 @@ describe('element-comment write MCP tools', () => {
 
       consume.mockClear()
       refund.mockClear()
-      replySpy.mockReturnValue(undefined)
+      replySpy.mockResolvedValue(undefined)
       const failed = await call(client, 'reply_to_comment', {
         canvas_id: CANVAS.id,
         comment_id: 'm1',
@@ -303,8 +309,8 @@ describe('element-comment write MCP tools', () => {
 
   it('refuses a metered reply once the resident allowance is spent', async () => {
     const root = comment({ id: 'm1' })
-    vi.spyOn(actions, 'findComment').mockReturnValue(root)
-    vi.spyOn(actions, 'openThread').mockReturnValue({ root, frame: FRAME })
+    vi.spyOn(actions, 'comment').mockResolvedValue(root)
+    vi.spyOn(actions, 'openThread').mockResolvedValue({ root, frame: FRAME })
     const replySpy = vi.spyOn(actions, 'replyToComment')
     vi.spyOn(allowance, 'consumeResidentTask').mockResolvedValue(gate({ ok: false, used: 5, limit: 5 }))
     const { client, close } = await connect()
@@ -324,7 +330,7 @@ describe('element-comment write MCP tools', () => {
   })
 
   it('rejects unknown/foreign comments and inaccessible canvases on reply', async () => {
-    const find = vi.spyOn(actions, 'findComment').mockReturnValue(undefined)
+    const find = vi.spyOn(actions, 'comment').mockResolvedValue(undefined)
     const replySpy = vi.spyOn(actions, 'replyToComment')
     const { client, close } = await connect()
     try {
@@ -337,7 +343,7 @@ describe('element-comment write MCP tools', () => {
       expect(unknown.isError).toBe(true)
       expect(unknown.raw).toContain('no comment with id nope')
 
-      find.mockReturnValue(comment({ id: 'm9', canvasId: 'c2' }))
+      find.mockResolvedValue(comment({ id: 'm9', canvasId: 'c2' }))
       const foreign = await call(client, 'reply_to_comment', {
         canvas_id: CANVAS.id,
         comment_id: 'm9',
@@ -364,11 +370,11 @@ describe('element-comment write MCP tools', () => {
 
   it('resolves a thread and reports the already-resolved state', async () => {
     const root = comment({ id: 'm1' })
-    const find = vi.spyOn(actions, 'findComment').mockReturnValue(root)
+    const find = vi.spyOn(actions, 'comment').mockResolvedValue(root)
     const resolvedAt = Date.UTC(2026, 0, 1)
     const resolveSpy = vi
       .spyOn(actions, 'resolveComment')
-      .mockReturnValue({ ...root, resolvedBy: 'Claude', resolvedAt })
+      .mockResolvedValue({ ...root, resolvedBy: 'Claude', resolvedAt })
     const { client, close } = await connect()
     try {
       const { parsed, isError } = await call(client, 'resolve_comment', {
@@ -380,7 +386,7 @@ describe('element-comment write MCP tools', () => {
       expect(parsed).toMatchObject({ ok: true, id: 'm1', alreadyResolved: false, resolvedBy: 'Claude' })
       expect(resolveSpy).toHaveBeenCalledWith('m1', 'Claude')
 
-      find.mockReturnValue({ ...root, resolvedAt, resolvedBy: 'alice' })
+      find.mockResolvedValue({ ...root, resolvedAt, resolvedBy: 'alice' })
       const again = await call(client, 'resolve_comment', {
         canvas_id: CANVAS.id,
         comment_id: 'm1',
@@ -395,8 +401,8 @@ describe('element-comment write MCP tools', () => {
   it('allows link-edit access and rejects unknown comments on resolve', async () => {
     stubCanvas({ ...CANVAS, ownerId: 'someone-else', memberIds: [], linkAccess: 'edit' })
     const root = comment({ id: 'm1' })
-    const find = vi.spyOn(actions, 'findComment').mockReturnValue(root)
-    vi.spyOn(actions, 'resolveComment').mockReturnValue({ ...root, resolvedBy: 'Claude', resolvedAt: 1 })
+    const find = vi.spyOn(actions, 'comment').mockResolvedValue(root)
+    vi.spyOn(actions, 'resolveComment').mockResolvedValue({ ...root, resolvedBy: 'Claude', resolvedAt: 1 })
     const { client, close } = await connect()
     try {
       const allowed = await call(client, 'resolve_comment', {
@@ -406,7 +412,7 @@ describe('element-comment write MCP tools', () => {
       })
       expect(allowed.isError).toBeFalsy()
 
-      find.mockReturnValue(undefined)
+      find.mockResolvedValue(undefined)
       const unknown = await call(client, 'resolve_comment', {
         canvas_id: CANVAS.id,
         comment_id: 'nope',
@@ -421,10 +427,10 @@ describe('element-comment write MCP tools', () => {
 
   it('delivers pending human feedback alongside the reply', async () => {
     const root = comment({ id: 'm1' })
-    vi.spyOn(actions, 'findComment').mockReturnValue(root)
-    vi.spyOn(actions, 'openThread').mockReturnValue({ root, frame: FRAME })
-    vi.spyOn(actions, 'replyToComment').mockReturnValue(comment({ id: 'm2', parentId: 'm1' }))
-    vi.spyOn(actions, 'takeFeedbackFor').mockReturnValue([
+    vi.spyOn(actions, 'comment').mockResolvedValue(root)
+    vi.spyOn(actions, 'openThread').mockResolvedValue({ root, frame: FRAME })
+    vi.spyOn(actions, 'replyToComment').mockResolvedValue(comment({ id: 'm2', parentId: 'm1' }))
+    vi.spyOn(actions, 'takeFeedbackFor').mockResolvedValue([
       {
         id: 'fb1',
         taskId: 't1',
@@ -435,7 +441,7 @@ describe('element-comment write MCP tools', () => {
         at: 1,
       },
     ])
-    vi.spyOn(actions, 'getTasks').mockReturnValue([])
+    vi.spyOn(actions, 'tasks').mockResolvedValue([])
     const { client, close } = await connect()
     try {
       const { raw } = await call(client, 'reply_to_comment', {
@@ -453,7 +459,7 @@ describe('element-comment write MCP tools', () => {
 })
 
 describe('MCP comment write tools over real action state', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     actions.wire(
       () => {},
       () => {},
@@ -461,11 +467,10 @@ describe('MCP comment write tools over real action state', () => {
     actions.hydrateLogs({
       tasks: new Map(),
       feedback: new Map(),
-      comments: new Map([[CANVAS.id, []]]),
-      activity: new Map([[CANVAS.id, []]]),
       decisions: new Map([[CANVAS.id, []]]),
       proposals: new Map(),
     })
+    actions.setComments(CANVAS.id, [])
     vi.spyOn(store, 'getFrame').mockImplementation((id: string) => (id === FRAME.id ? FRAME : undefined))
     /* a comment stamps its element's id into the frame: apply it to the fixture */
     vi.spyOn(store, 'updateFrame').mockImplementation((id, patch) => {
@@ -487,11 +492,11 @@ describe('MCP comment write tools over real action state', () => {
       expect(isError).toBeFalsy()
       expect(parsed).toMatchObject({ from: 'Claude', parentId: root.id, text: 'Done — bumped to 48px' })
 
-      const comments = actions.getComments(CANVAS.id)
+      const comments = await actions.comments(CANVAS.id)
       expect(comments).toHaveLength(2)
       expect(comments[0]).toMatchObject({ from: 'Claude', parentId: root.id })
 
-      const newest = actions.getActivity(CANVAS.id)[0]!
+      const newest = activityOf(CANVAS.id)[0]!
       expect(newest).toMatchObject({ actorName: 'Claude', actorKind: 'agent' })
       expect(newest.message).toContain('replied to a comment')
     } finally {
@@ -520,7 +525,7 @@ describe('MCP comment write tools over real action state', () => {
         from: 'alice',
         agentName: 'Claude',
       })
-      const resolvedAt = actions.findComment(root.id)?.resolvedAt
+      const resolvedAt = (await actions.comment(root.id))?.resolvedAt
       expect(resolvedAt).toBeDefined()
 
       const second = await call(client, 'resolve_comment', {
@@ -530,7 +535,7 @@ describe('MCP comment write tools over real action state', () => {
       })
       expect(second.parsed).toMatchObject({ ok: true, alreadyResolved: true })
       expect(actions.getDecisions(CANVAS.id)).toHaveLength(1)
-      expect(actions.findComment(root.id)?.resolvedAt).toBe(resolvedAt)
+      expect((await actions.comment(root.id))?.resolvedAt).toBe(resolvedAt)
     } finally {
       await close()
     }

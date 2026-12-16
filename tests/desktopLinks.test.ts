@@ -2,7 +2,7 @@
 import { expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({ navigate: vi.fn(), verify: vi.fn() }))
-vi.mock('../src/App', () => ({ navigate: mocks.navigate }))
+vi.mock('../src/lib/navigate', () => ({ navigate: mocks.navigate }))
 vi.mock('../src/lib/auth', () => ({ authClient: { oneTimeToken: { verify: mocks.verify } } }))
 vi.mock('../src/lib/shell', () => ({ isDesktopShell: () => true }))
 import { initDesktopShell } from '../src/lib/desktop'

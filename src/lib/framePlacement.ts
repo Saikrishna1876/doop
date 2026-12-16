@@ -1,6 +1,7 @@
 import type { Frame } from '../../shared/types'
 import { api } from './api'
 import { useStore } from './store'
+import { useCamera } from './camera'
 import { posthog } from './posthog'
 import { recordCreate } from './history'
 
@@ -59,7 +60,7 @@ export function stageViewportSize(): { width: number; height: number } {
  * same way frameClipboard.ts's paste helpers already do.
  */
 export async function createCenteredFrame(canvasId: string, name: string, html: string): Promise<Frame> {
-  const { x, y } = frameCenterPosition(useStore.getState().viewport, stageViewportSize(), DEFAULT_FRAME_SIZE)
+  const { x, y } = frameCenterPosition(useCamera.getState().viewport, stageViewportSize(), DEFAULT_FRAME_SIZE)
   const frame = await api.createFrame(canvasId, {
     name,
     html,

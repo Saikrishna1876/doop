@@ -9,7 +9,7 @@ import {
   type Step,
 } from '../../shared/automations'
 import { api } from '../lib/api'
-import { navigate } from '../App'
+import { navigate } from '../lib/navigate'
 import { posthog } from '../lib/posthog'
 import { AppRail, railLayout } from '../components/AppRail'
 import {

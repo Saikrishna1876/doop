@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cli-agent-stop"
+description = "Enables the cli_agent_stop command without any pre-configured scope."
+commands.allow = ["cli_agent_stop"]
+
+[[permission]]
+identifier = "deny-cli-agent-stop"
+description = "Denies the cli_agent_stop command without any pre-configured scope."
+commands.deny = ["cli_agent_stop"]

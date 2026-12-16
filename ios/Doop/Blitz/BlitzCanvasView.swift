@@ -501,7 +501,7 @@ final class CanvasView: UIView, UIGestureRecognizerDelegate {
     var frameCount: Int { frames.count }
     var frameRects: [CGRect] { frames.values.map(\.rect) }
     var boardBounds: CGRect { frames.values.map(\.rect).reduce(CGRect.null) { $0.union($1) } }
-    var allFramesPainted: Bool { !frames.isEmpty && frames.values.allSatisfy { $0.layer.contents != nil } }
+    var allFramesPainted: Bool { !frames.isEmpty && frames.values.allSatisfy { $0.bitmap.contents != nil } }
     var renderCount: Int { frames.values.reduce(0) { $0 + $1.renders } }
     var liveDocumentCount: Int { frames.values.filter(\.hasDocument).count }
     func frameName(at rect: CGRect) -> String? { frames.values.first { $0.rect == rect }?.name }
@@ -509,7 +509,7 @@ final class CanvasView: UIView, UIGestureRecognizerDelegate {
     func describe(_ rect: CGRect) -> String {
         let m = world.transform
         let frame = frames.values.first { $0.rect == rect }
-        let contents = (frame?.layer.contents as! CGImage?).map { "\($0.width)x\($0.height)" } ?? "none"
+        let contents = (frame?.bitmap.contents as! CGImage?).map { "\($0.width)x\($0.height)" } ?? "none"
         let screen = CGRect(origin: toScreen(rect.origin), size: CGSize(width: rect.width * zoom, height: rect.height * zoom))
         return String(format: "zoom %.3f offset (%.0f, %.0f) world m11 %.3f m41 %.0f m42 %.0f bounds %.0fx%.0f target on screen (%.0f, %.0f, %.0f, %.0f) bitmap %@ layerFrame (%.0f, %.0f, %.0f, %.0f)",
                       zoom, offset.x, offset.y, m.m11, m.m41, m.m42, bounds.width, bounds.height, screen.minX, screen.minY, screen.width, screen.height, contents,
@@ -1090,6 +1090,8 @@ private final class FrameLayer {
     private var lastAnimationStep: Double = -1
     /// Animation clock of the last paint, so a static re-paint keeps the pose.
     private var animationTime: Double = 0
+    private let backdrop = CALayer()
+    let bitmap = CALayer()
     private let tile = CALayer()
     private var tileRegion: CGRect?
     private var tileDensity: CGFloat = 0
@@ -1142,14 +1144,16 @@ private final class FrameLayer {
         self.baseURL = baseURL
         layer.anchorPoint = .zero
         layer.frame = rect
-        layer.backgroundColor = UIColor.white.cgColor
+        backdrop.backgroundColor = UIColor.white.cgColor
+        layer.addSublayer(backdrop)
+        layer.addSublayer(bitmap)
         layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = 0.12
+        updateBackdrop(for: frame)
         layer.shadowRadius = 6
         layer.shadowOffset = CGSize(width: 0, height: 2)
-        layer.contentsGravity = .resize
-        layer.magnificationFilter = .linear
-        layer.minificationFilter = .trilinear
+        bitmap.contentsGravity = .resize
+        bitmap.magnificationFilter = .linear
+        bitmap.minificationFilter = .trilinear
         tile.anchorPoint = .zero
         tile.contentsGravity = .resize
         tile.magnificationFilter = .linear
@@ -1168,7 +1172,7 @@ private final class FrameLayer {
         generation += 1
         let expected = generation
         BlitzDocument.queue.async { [weak self] in
-            let document = BlitzDocument(html: html, baseURL: baseURL, width: size.width, height: size.height, scale: scale)
+            let document = BlitzDocument(html: html, baseURL: baseURL, width: size.width, height: size.height, scale: scale, transparent: true)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.creating = false
@@ -1220,6 +1224,7 @@ private final class FrameLayer {
         }
         if frame.html != html {
             html = frame.html
+            updateBackdrop(for: frame)
             lastChange = CACurrentMediaTime()
             tileDirty = true
             if let region = tileRegion { let density = tileDensity; DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in guard let self else { return }; self.requestTile(region: region, density: density, time: self.animationTime) } }
@@ -1265,7 +1270,38 @@ private final class FrameLayer {
         }
         CATransaction.begin(); CATransaction.setDisableActions(true)
         layer.frame = frame
+        if bitmap.frame != layer.bounds {
+            bitmap.frame = layer.bounds
+            updateTileMask()
+        }
+        let inset = pixelDensity > 0 ? 1 / pixelDensity : 0
+        backdrop.frame = layer.bounds.width > 2 * inset && layer.bounds.height > 2 * inset
+            ? layer.bounds.insetBy(dx: inset, dy: inset) : .zero
         CATransaction.commit()
+    }
+
+    /// Match FrameView on web. Standalone artwork sits directly on the canvas.
+    /// Only regular artboards get the inset white backing and a shadow.
+    private func updateBackdrop(for frame: DesignFrame) {
+        let standalone = frame.isCanvasElement
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        backdrop.isHidden = standalone
+        layer.shadowOpacity = standalone ? 0 : 0.12
+        CATransaction.commit()
+    }
+
+    /// A high resolution tile replaces the same part of the base bitmap.
+    /// Stacking both would double the opacity of translucent artwork.
+    private func updateTileMask() {
+        guard let region = tileRegion else { bitmap.mask = nil; return }
+        let mask = (bitmap.mask as? CAShapeLayer) ?? CAShapeLayer()
+        mask.frame = bitmap.bounds
+        mask.fillRule = .evenOdd
+        let path = CGMutablePath()
+        path.addRect(bitmap.bounds)
+        path.addRect(region)
+        mask.path = path
+        bitmap.mask = mask
     }
 
     /// Choose the bitmap density for the current camera and start a render
@@ -1284,7 +1320,7 @@ private final class FrameLayer {
         #endif
         sleepTimer?.cancel()
         _ = screenWidth
-        if !visible, !selected, layer.contents != nil, abs(targetScale - currentScale) < 0.01, !dirty {
+        if !visible, !selected, bitmap.contents != nil, abs(targetScale - currentScale) < 0.01, !dirty {
             // Tiny or off screen with a good enough bitmap: let the document go after a while.
             let work = DispatchWorkItem { [weak self] in self?.sleepIfIdle() }
             sleepTimer = work
@@ -1384,8 +1420,11 @@ private final class FrameLayer {
                     tile.frame = region
                     tile.contents = image
                     tile.isHidden = false
+                    if self.tileRegion != region {
+                        self.tileRegion = region
+                        self.updateTileMask()
+                    }
                     CATransaction.commit()
-                    self.tileRegion = region
                     self.tileDensity = density
                 }
                 // Only a playback step (painted at the current time) can tell that the
@@ -1411,6 +1450,7 @@ private final class FrameLayer {
         guard tileRegion != nil else { return }
         tileRegion = nil
         CATransaction.begin(); CATransaction.setDisableActions(true)
+        updateTileMask()
         tile.isHidden = true
         tile.contents = nil
         CATransaction.commit()
@@ -1449,7 +1489,7 @@ private final class FrameLayer {
                     }
                     #endif
                     CATransaction.begin(); CATransaction.setDisableActions(true)
-                    self.layer.contents = image
+                    self.bitmap.contents = image
                     CATransaction.commit()
                 }
                 // The tile over this bitmap was painted from an older document state
@@ -1786,7 +1826,7 @@ private final class CommentPin {
     }
 }
 
-/// A person's colour by name, as the web's `colorFor` (shared/types.ts) picks it from `CURSOR_PALETTE`.
+/// A person's color by name, as the web's `colorFor` (shared/types.ts) picks it from `CURSOR_PALETTE`.
 func commentAuthorColor(_ name: String) -> UIColor {
     let palette: [UInt32] = [0x2743EE, 0x0E9F6E, 0x8B5CF6, 0xD0341F, 0xC77800, 0xD62A7E, 0x0E8A8A, 0x8E2E5C]
     var h: UInt32 = 0

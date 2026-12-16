@@ -13,6 +13,14 @@
 //! so the page can keep its keyboard's rules for it (nothing while typing in
 //! a field, for one).
 //!
+//! On the Chromium shell a key reaches the menu only after the page has
+//! answered it, and by then AppKit may be handling another event (the next
+//! key typed, a key-up): asked then, a typed N read as a click, and flew to
+//! the next frame. So the shell hears every key press itself (`hear_keys`), and
+//! a pick that follows one closely is that key. The page reads
+//! `__DOOP_MENU_KEYS__` to give such a shell the key equivalents that type
+//! text (N, ⇧N, [), which an older shell's menu could only fire mid-typing.
+//!
 //! The webview sees a key before the menu does: the menu only gets the key
 //! equivalents the page left unhandled, so a chord the canvas takes runs
 //! once, and a key typed into a field still types.
@@ -25,6 +33,7 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::menu::{CheckMenuItem, MenuItem};
@@ -205,8 +214,43 @@ pub fn relay(app: &AppHandle, id: &str) {
     }
 }
 
-/// Whether the event AppKit is handling is a key press: a key equivalent
-/// picked the item, not the pointer.
+/// How long after a key press a pick is still that key's: the page answers
+/// the key before the menu sees it, which takes a few frames, while no one
+/// opens a menu and clicks an item this soon after typing.
+const KEY_ECHO: Duration = Duration::from_secs(1);
+
+/// When the app last got a key press, as `hear_keys` saw it.
+static LAST_KEY: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Whether a key pressed at `last` can be what fired a pick at `now`.
+fn pressed_within(last: Option<Instant>, now: Instant) -> bool {
+    last.is_some_and(|at| now.saturating_duration_since(at) <= KEY_ECHO)
+}
+
+/// Note every key press the app gets, before anything handles it. Once, at
+/// start-up; the monitor stays for the life of the app.
+#[cfg(target_os = "macos")]
+pub fn hear_keys() {
+    use std::ptr::NonNull;
+
+    use block2::RcBlock;
+    use objc2_app_kit::{NSEvent, NSEventMask};
+
+    let heard = RcBlock::new(|event: NonNull<NSEvent>| -> *mut NSEvent {
+        *LAST_KEY.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        event.as_ptr()
+    });
+    // SAFETY: the handler returns the event it was given, unchanged, so the
+    // key goes on to the page as before.
+    let monitor = unsafe {
+        NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &heard)
+    };
+    // never removed: the handle is kept alive with the app
+    std::mem::forget(monitor);
+}
+
+/// Whether a key equivalent picked the item, not the pointer: AppKit is
+/// handling a key press now, or one came in just before.
 #[cfg(target_os = "macos")]
 fn fired_by_key() -> bool {
     use objc2::MainThreadMarker;
@@ -215,12 +259,40 @@ fn fired_by_key() -> bool {
     let Some(mtm) = MainThreadMarker::new() else {
         return false;
     };
-    NSApplication::sharedApplication(mtm)
+    let key_now = NSApplication::sharedApplication(mtm)
         .currentEvent()
-        .is_some_and(|event| event.r#type() == NSEventType::KeyDown)
+        .is_some_and(|event| event.r#type() == NSEventType::KeyDown);
+    key_now
+        || pressed_within(
+            *LAST_KEY.lock().unwrap_or_else(|e| e.into_inner()),
+            Instant::now(),
+        )
 }
 
 #[cfg(not(target_os = "macos"))]
 fn fired_by_key() -> bool {
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pick_right_after_a_key_press_is_that_key() {
+        let now = Instant::now();
+        let just_before = now.checked_sub(Duration::from_millis(80)).unwrap();
+        assert!(pressed_within(Some(just_before), now));
+        assert!(pressed_within(Some(now), now));
+    }
+
+    #[test]
+    fn a_pick_long_after_a_key_press_or_with_none_is_a_click() {
+        let now = Instant::now();
+        let earlier = now
+            .checked_sub(KEY_ECHO + Duration::from_millis(1))
+            .unwrap();
+        assert!(!pressed_within(Some(earlier), now));
+        assert!(!pressed_within(None, now));
+    }
 }

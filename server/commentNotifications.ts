@@ -1,7 +1,7 @@
 import * as actions from './actions.ts'
 import { store } from './store.ts'
 import { workspaceMemberIds } from './workspaces.ts'
-import { canAccessCanvas } from './access.ts'
+import { canAccessCanvas, durableHolders, readersOf } from './access.ts'
 import { mailerConfigured, sendMail } from './mailer.ts'
 import { mailableForComments, type Mailable } from './notificationPrefs.ts'
 import { commentLink, settingsLink } from './links.ts'
@@ -48,15 +48,21 @@ interface Batch {
 
 const batches = new Map<string, Batch>() // `${userId}\n${canvasId}`
 
-/** User ids a comment is news to. Pure given the in-memory canvas and thread. */
-export function recipientsFor(canvas: Canvas, comment: ElementComment, actorKind: ActorKind): string[] {
-  const ids = new Set<string>()
-  if (canvas.ownerId) ids.add(canvas.ownerId)
-  for (const id of canvas.memberIds ?? []) ids.add(id)
-  if (canvas.workspaceId) for (const id of workspaceMemberIds(canvas.workspaceId)) ids.add(id)
+/** User ids a comment is news to: two access reads, whoever is asked about. */
+export async function recipientsFor(canvas: Canvas, comment: ElementComment, actorKind: ActorKind): Promise<string[]> {
+  /* the people it is shared with for good, as far as that still holds: the
+     share link counts for nobody here, or one link at any level would mail a
+     private folder's comments to the rest of its workspace */
+  const durable = [canvas.ownerId, ...(canvas.memberIds ?? [])].filter((id): id is string => !!id)
+  if (canvas.workspaceId) durable.push(...workspaceMemberIds(canvas.workspaceId))
   /* share-link visitors leave no durable trace — the thread they wrote in is
-     the only record that they care about it */
-  for (const c of actions.commentThread(comment)) if (c.fromUserId) ids.add(c.fromUserId)
+     the only record that they care about it, and the link may still let them in */
+  const writers = actions.commentThread(comment).flatMap((c) => (c.fromUserId ? [c.fromUserId] : []))
+  const [holders, readers] = await Promise.all([
+    durableHolders([...new Set(durable)], canvas, 'view'),
+    readersOf([...new Set(writers)], canvas),
+  ])
+  const ids = new Set([...holders, ...readers])
   if (actorKind === 'user' && comment.fromUserId) ids.delete(comment.fromUserId)
   return [...ids]
 }
@@ -76,8 +82,11 @@ export function onCanvasEvent(canvasId: string, event: CanvasEvent): void {
   const author = event.actorKind === 'user' ? event.comment.fromUserId : undefined
   const mentioned = (event.mentions ?? []).filter((id) => id !== author)
   const told = new Set(mentioned)
-  for (const userId of recipientsFor(canvas, event.comment, event.actorKind))
-    if (!told.has(userId)) queue(userId, canvasId, item)
+  recipientsFor(canvas, event.comment, event.actorKind)
+    .then((recipients) => {
+      for (const userId of recipients) if (!told.has(userId)) queue(userId, canvasId, item)
+    })
+    .catch((err: unknown) => console.error('[comments] could not tell who a comment is for', err))
   if (mentioned.length) void tellMentioned(canvasId, item, mentioned)
 }
 
@@ -90,9 +99,15 @@ async function tellMentioned(canvasId: string, item: PendingComment, ids: string
     /* access is read after the lookup: it may have changed meanwhile */
     const canvas = store.getCanvas(canvasId)
     if (!canvas) return
+    const readers = new Set(
+      await readersOf(
+        people.map((person) => person.id),
+        canvas,
+      ),
+    )
     await Promise.all(
       people
-        .filter((person) => canAccessCanvas(person.id, canvas))
+        .filter((person) => readers.has(person.id))
         .map((person) =>
           sendMail(mentionEmail(person, canvas, item)).catch((err: unknown) => {
             console.error(`[comments] mention email to ${person.id} failed`, err)
@@ -143,7 +158,7 @@ async function flush(key: string) {
        the batch opened, so a comment never reaches someone who could no
        longer open the canvas to read it. */
     const canvas = store.getCanvas(batch.canvasId)
-    if (!canvas || !canAccessCanvas(batch.userId, canvas)) return
+    if (!canvas || !(await canAccessCanvas(batch.userId, canvas))) return
     const [person] = await mailableForComments([batch.userId])
     if (!person) return
     await sendMail(digest(person, canvas, batch.items))

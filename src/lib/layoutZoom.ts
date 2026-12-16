@@ -1,4 +1,7 @@
-/* The canvas world is laid out at CSS zoom k and each frame iframe undoes it
+/* Keep the raster sharp up to this zoom. Mirrored by FOLLOW_MAX_ZOOM. */
+export const MAX_ZOOM = 16
+
+/* On the counter-zoom path the world takes CSS zoom k and each iframe undoes it
    with zoom 1/k (Stage, FrameView). Chromium and WebKit multiply zoom in
    float32, and for about a quarter of all k the plain 1/k leaves the iframe's
    effective zoom at 0.99999994 instead of 1: the frame document then lays out
@@ -42,7 +45,7 @@ const WHOLE_ZOOM_SLACK = 1e-3
  *  frames take the zoom as pixel density it is rounded up to a whole number:
  *  the iframe's box is snapped to whole pixels, so only a whole k keeps every
  *  integer design size (and with it the frame's viewport and vh) exact, and
- *  the world's transform then scales the denser raster down, which stays
+ *  the iframe's inverse transform restores its box while the raster stays
  *  sharp. Elsewhere it is the nearest float32 the iframes can undo exactly. */
 export function layoutZoomFor(zoom: number, max: number, density = FRAME_DOCUMENTS_TAKE_ZOOM_AS_DENSITY): number {
   const clamped = Math.min(max, Math.max(1, zoom))
@@ -59,4 +62,11 @@ export function layoutZoomFor(zoom: number, max: number, density = FRAME_DOCUMEN
 /** The iframe's zoom that undoes a layout zoom from layoutZoomFor exactly. */
 export function counterZoom(k: number): number {
   return exactInverse(Math.fround(k)) ?? 1 / k
+}
+
+/** A length that stays `px` long on screen at any camera zoom, for a mark drawn in the world (a
+ *  handle, a hit area, a stroke): the stage's `--zoom` variable undoes the camera's scale, so a
+ *  zoom restyles the mark without rendering the component that draws it. */
+export function screenPx(px: number): string {
+  return `calc(${px}px / var(--zoom, 1))`
 }

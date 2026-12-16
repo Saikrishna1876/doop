@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from 'vitest'
-vi.mock('../src/lib/api', () => ({ api: { createFrame: vi.fn() } }))
+vi.mock('../src/lib/api', () => ({ api: { createFrame: vi.fn(), uploadAsset: vi.fn() } }))
 vi.mock('../src/lib/store', () => ({ useStore: { getState: vi.fn() } }))
 vi.mock('../src/lib/history', () => ({ recordCreate: vi.fn() }))
 vi.mock('../src/lib/framePlacement', () => ({ frameCenterPosition: vi.fn(), stageViewportSize: vi.fn() }))
@@ -36,12 +36,18 @@ describe('Doop capture clipboard', () => {
     expect(() => parseWebCapture(payload('<p>x</p>', -1))).toThrow()
     expect(() => parseWebCapture(payload('x'.repeat(3_000_001)))).toThrow()
   })
+  it('counts the document wrapper and capture policy toward the final UTF-8 byte limit', async () => {
+    vi.mocked(api.createFrame).mockClear()
+    await expect(pasteWebCapture('canvas-1', payload('<p>' + '界'.repeat(999_997) + '</p>'))).rejects.toThrow('3 MB')
+    expect(api.createFrame).not.toHaveBeenCalled()
+  })
 })
 
 describe('capture import', () => {
   it('creates on the active page, centers, records undo and selects the new frame', async () => {
     const selectMany = vi.fn()
     vi.mocked(useStore.getState).mockReturnValue({
+      canvas: { id: 'canvas-1' },
       activePageId: 'page-2',
       viewport: { x: 0, y: 0, zoom: 1 },
       selectMany,
@@ -57,6 +63,60 @@ describe('capture import', () => {
     )
     expect(recordCreate).toHaveBeenCalledWith(frame)
     expect(selectMany).toHaveBeenCalledWith(['imported-frame'])
+  })
+  it('stores the large stylesheet separately and admits only the uploaded sheet in the frame policy', async () => {
+    const css = 'p{color:red}\n'.repeat(240_000)
+    const capture =
+      'DOOP_CAPTURE_V2\n' +
+      JSON.stringify({ html: '<p>Hello</p>', stylesheet: css, name: 'Large', width: 800, height: 600 })
+    vi.mocked(useStore.getState).mockReturnValue({
+      selectMany: vi.fn(),
+      viewport: { x: 0, y: 0, zoom: 1 },
+    } as unknown as ReturnType<typeof useStore.getState>)
+    vi.mocked(api.uploadAsset).mockResolvedValue({
+      url: 'https://doop.test/a/abc.css',
+      mime: 'text/css',
+      size: css.length,
+    })
+    vi.mocked(api.createFrame).mockResolvedValue({ id: 'large' } as Awaited<ReturnType<typeof api.createFrame>>)
+    await pasteWebCapture('canvas-1', capture)
+    const blob = vi.mocked(api.uploadAsset).mock.lastCall![1]
+    expect(await blob.text()).toBe(css)
+    const frame = vi.mocked(api.createFrame).mock.lastCall![1]
+    expect(frame.html!.length).toBeLessThan(1000)
+    expect(frame.html).toContain('<link rel="stylesheet" href="https://doop.test/a/abc.css">')
+    expect(frame.html).toContain("style-src 'unsafe-inline' https://doop.test/a/abc.css;")
+    expect(frame).not.toHaveProperty('stylesheet')
+  })
+  it('does not create a partially styled frame if the asset upload fails', async () => {
+    vi.mocked(api.createFrame).mockClear()
+    vi.mocked(api.uploadAsset).mockRejectedValueOnce(new Error('Upload failed'))
+    const text =
+      'DOOP_CAPTURE_V2\n' +
+      JSON.stringify({
+        html: '<p>Hello</p>',
+        stylesheet: 'p{color:red}',
+        name: 'Large',
+        width: 800,
+        height: 600,
+      })
+    await expect(pasteWebCapture('canvas-1', text)).rejects.toThrow('Upload failed')
+    expect(api.createFrame).not.toHaveBeenCalled()
+  })
+  it('keeps a pending paste on its original page when the editor switches pages', async () => {
+    const selectMany = vi.fn()
+    const first = {
+      canvas: { id: 'canvas-1' },
+      activePageId: 'original',
+      viewport: { x: 0, y: 0, zoom: 1 },
+      selectMany,
+    }
+    vi.mocked(useStore.getState)
+      .mockReturnValueOnce(first as unknown as ReturnType<typeof useStore.getState>)
+      .mockReturnValueOnce({ ...first, activePageId: 'other' } as unknown as ReturnType<typeof useStore.getState>)
+    await pasteWebCapture('canvas-1', payload('<p>First</p>'))
+    expect(vi.mocked(api.createFrame).mock.lastCall![1].pageId).toBe('original')
+    expect(selectMany).not.toHaveBeenCalled()
   })
   it('rejects malformed content before sending an API request', async () => {
     vi.mocked(api.createFrame).mockClear()

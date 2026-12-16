@@ -45,7 +45,7 @@ An extension (`server/storybook/`, `src/integrations/storybook/`), removable as 
   an element of the root with states, pseudo-elements and `:not()` relaxed, inside its
   `@media`/`@supports`/`@container`/`@layer` wrappers (layers flattened); keyframes it names;
   `@font-face` rules for the families it uses. Document rules (`:root`, `html`, `body`) are not
-  copied; the root's own computed text style is (font, colour, size, line height, smoothing), on
+  copied; the root's own computed text style is (font, color, size, line height, smoothing), on
   `:where(.sb-root)` so the component's own rules win over it as they did in the story.
 - Custom properties the rules read, resolved transitively on the root, in light and (when the
   Storybook has a dark theme: `globals.theme`, `backgrounds`, `prefers-color-scheme`) in dark.
@@ -63,7 +63,7 @@ An extension (`server/storybook/`, `src/integrations/storybook/`), removable as 
 - Rules: `(hover: hover)` unwrapped and `(hover: none)` dropped (canvas = desktop with a mouse);
   `.dark` gets `[data-doop-theme="dark"]` beside it; Tailwind's `--tw-*` defaults trimmed to the
   ones used; duplicates out.
-- Tokens: a custom property whose value is a colour becomes a `color` token, `--radius*` a
+- Tokens: a custom property whose value is a color becomes a `color` token, `--radius*` a
   `radius`, `--font-*` with a family list a `fontFamily`; dark values as the `dark` theme. The rest
   stay on the component's root rule (`.sb-root{--x:…}` plus a dark override).
 - `description`: the story's `parameters.docs.description.component`, else "<title> from Storybook".

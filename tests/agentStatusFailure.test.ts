@@ -2,9 +2,12 @@ import { beforeEach, expect, it, vi } from 'vitest'
 
 /* Tasks mirror into Postgres and broadcast; these tests read the log itself. */
 vi.mock('../server/db/persist.ts', () => ({
+  readTasks: async () => ({ tasks: [], feedback: [] }),
   saveTask: () => {},
   saveFeedback: () => {},
   saveComment: () => {},
+  readComments: async () => [],
+  hasOpenAgentComments: async () => false,
   saveActivity: () => {},
   saveDecision: () => {},
   saveProposal: () => {},
@@ -30,8 +33,6 @@ beforeEach(() => {
   actions.hydrateLogs({
     tasks: new Map(),
     feedback: new Map(),
-    comments: new Map(),
-    activity: new Map(),
     decisions: new Map(),
     proposals: new Map(),
   })
@@ -39,34 +40,34 @@ beforeEach(() => {
 })
 
 const doop = () => actions.resolveActor({ name: 'Doop', kind: 'agent' })
-const rows = (status: string) => actions.getTasks(canvasId).filter((t) => t.status === status)
+const rows = async (status: string) => (await actions.tasks(canvasId)).filter((t) => t.status === status)
 
-it('keeps the reason a run stopped a failure after the run clears its status', () => {
-  actions.setAgentStatus(canvasId, doop(), 'Picking up a card…')
-  actions.setAgentStatus(canvasId, doop(), 'Hit a snag — waiting for a retry', { failed: true })
-  actions.setAgentStatus(canvasId, doop(), '')
+it('keeps the reason a run stopped a failure after the run clears its status', async () => {
+  await actions.setAgentStatus(canvasId, doop(), 'Picking up a card…')
+  await actions.setAgentStatus(canvasId, doop(), 'Hit a snag — waiting for a retry', { failed: true })
+  await actions.setAgentStatus(canvasId, doop(), '')
 
-  const [picking] = rows('Picking up a card…')
+  const [picking] = await rows('Picking up a card…')
   expect(picking?.endedAt).toEqual(expect.any(Number))
   expect(picking?.failedAt).toBeUndefined()
-  expect(rows('Hit a snag — waiting for a retry')).toEqual([
+  expect(await rows('Hit a snag — waiting for a retry')).toEqual([
     expect.objectContaining({ failedAt: expect.any(Number), failureReason: 'Hit a snag — waiting for a retry' }),
   ])
 })
 
 /* the agent may already have said it in its own status */
-it('marks an open status a failure when the run stops with the same words', () => {
-  actions.setAgentStatus(canvasId, doop(), 'Website blocked — needs screenshots')
-  actions.setAgentStatus(canvasId, doop(), 'Website blocked — needs screenshots', { failed: true })
-  actions.setAgentStatus(canvasId, doop(), '')
+it('marks an open status a failure when the run stops with the same words', async () => {
+  await actions.setAgentStatus(canvasId, doop(), 'Website blocked — needs screenshots')
+  await actions.setAgentStatus(canvasId, doop(), 'Website blocked — needs screenshots', { failed: true })
+  await actions.setAgentStatus(canvasId, doop(), '')
 
-  expect(rows('Website blocked — needs screenshots')).toEqual([
+  expect(await rows('Website blocked — needs screenshots')).toEqual([
     expect.objectContaining({ failedAt: expect.any(Number), endedAt: expect.any(Number) }),
   ])
 })
 
-it('does not leave a failure open as work in progress', () => {
-  actions.setAgentStatus(canvasId, doop(), 'Hit its limit — waiting for a retry', { failed: true })
-  const working = actions.getTasks(canvasId).filter((t) => t.agentName && !t.endedAt && !t.failedAt)
+it('does not leave a failure open as work in progress', async () => {
+  await actions.setAgentStatus(canvasId, doop(), 'Hit its limit — waiting for a retry', { failed: true })
+  const working = (await actions.tasks(canvasId)).filter((t) => t.agentName && !t.endedAt && !t.failedAt)
   expect(working).toEqual([])
 })

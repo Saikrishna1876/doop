@@ -117,7 +117,7 @@ describe('TokensSection', () => {
   }
   const pickTheme = (label: string) => act(() => themeRow(label).click())
 
-  it('lists tokens by type, colours first, under the default theme', () => {
+  it('lists tokens by type, colors first, under the default theme', () => {
     expect(text().indexOf('color-ink')).toBeLessThan(text().indexOf('spacing-4'))
     expect(themeRow('default').getAttribute('aria-checked')).toBe('true')
     expect(themeRow('dark').getAttribute('aria-checked')).toBe('false')

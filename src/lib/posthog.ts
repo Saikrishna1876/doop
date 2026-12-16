@@ -20,6 +20,7 @@ import 'posthog-js/dist/conversations'
 import posthog from 'posthog-js/dist/module.no-external'
 import { installFrameReplay } from './frameReplay'
 import { desktopPlatform, isDesktopShell, shellVersion } from './shell'
+import { API_FAILURE_EVENT, onApiFailure } from './apiFailures'
 
 const key = import.meta.env.VITE_POSTHOG_KEY
 /* Default to the same-origin relay (server/index.ts); VITE_POSTHOG_HOST is an
@@ -63,10 +64,18 @@ if (!key) {
          of watching a replay. Credentials stay masked. */
       maskAllInputs: false,
       maskInputOptions: { password: true, email: true },
+      /* frames are recorded as DOM and the editor's one <canvas> is the rulers (off by default), so canvas
+         recording would mostly run its loop on every animation frame and search the page for canvases; the rulers
+         show blank in a replay. Overrides the project's remote setting. */
+      captureCanvas: { recordCanvas: false },
     },
     disable_session_recording: localStorage.getItem(NO_REPLAY_KEY) === '1',
     defaults: '2026-05-30',
   })
+
+  /* An API call the server failed (src/lib/apiFailures.ts): callers catch it and show a notice,
+     so this event is the only trace of it. It carries the session, so it links to the replay. */
+  onApiFailure((failure) => posthog.capture(API_FAILURE_EVENT, { ...failure }))
 
   /* The desktop shell marks every page it loads (src/lib/shell.ts). Register
      the shell version and platform as super properties so every event and

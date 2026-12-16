@@ -13,6 +13,7 @@ export const rail = {
   noPlanYet: 'No plan yet',
   workspaceCanvases: 'All canvases',
   workspacePeople: 'People',
+  workspaceGroups: 'Groups',
   workspaceFonts: 'Fonts',
   workspaceAgents: 'Agents',
   workspaceLibraries: 'Libraries',

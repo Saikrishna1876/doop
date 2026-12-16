@@ -1,0 +1,294 @@
+import { afterCommit, atomic } from '../journal.ts'
+import { type ComponentDef } from '../../shared/components.ts'
+import { store } from '../store.ts'
+import * as thumbs from '../thumbs.ts'
+import type { StackWrite } from '../../shared/frameStack.ts'
+import { repairEscapedHtml } from '../escapedHtml.ts'
+import { frameStatusesOf } from '../workspaces.ts'
+import {
+  DEFAULT_FRAME_STATUSES,
+  findFrameStatus,
+  frameStatusOf,
+  isApproved,
+  isReopened,
+  isSignOff,
+  statusRecord,
+  statusView,
+  type FrameStatus,
+  type FrameStatusView,
+} from '../../shared/frameStatuses.ts'
+import { WriteRefusedError } from '../writeRefusal.ts'
+import type { Actor, Frame } from '../../shared/types.ts'
+import { prepareWrite, takeComponentIssues, componentIssues, releaseMains } from './components.ts'
+import { setKey, broadcast, logActivity, touch, emitEvent, edit, resolveActor, dropKey } from './effects.ts'
+import { bursts, priorState, noteHtmlChange } from './versions.ts'
+import {
+  startReveal,
+  streams,
+  sharedSpan,
+  reveals,
+  revealDuration,
+  finishReveal,
+  frameForViewers,
+  isFrameStreaming,
+} from './playback.ts'
+import { autoTask, trackTaskFrame } from './tasks.ts'
+import { finishStream } from './streams.ts'
+import { propagateFromFrameWrite } from './propagation.ts'
+import { unsavedStamps } from './annotations.ts'
+
+export const createFrame = atomic(function createFrame(
+  canvasId: string,
+  input: {
+    name: string
+    pageId?: string
+    x?: number
+    y?: number
+    width?: number
+    height?: number
+    html?: string
+    demo?: boolean
+    hidden?: boolean
+    locked?: boolean
+    z?: number
+    rotation?: number
+  },
+  actor: Actor,
+): Frame | undefined {
+  if (input.html !== undefined) {
+    /* no id yet: a main marker arriving in a new frame is a copy of that main */
+    const prepared = prepareWrite(canvasId, '', repairEscapedHtml(input.html), '', actor.name, {
+      refuseUnclosed: actor.kind === 'agent',
+    })
+    input = { ...input, html: prepared.html }
+  }
+  const frame = store.createFrame(canvasId, input, actor.name)
+  if (!frame) return undefined
+  const createIssues = takeComponentIssues('')
+  if (createIssues.length) setKey(componentIssues, frame.id, createIssues)
+  setKey(bursts, frame.id, { actor, lastAt: frame.createdAt })
+  if (actor.kind === 'agent' && frame.html.length > 0) {
+    /* agent one-shot creation still plays back as a reveal */
+    broadcast(canvasId, { type: 'frame:created', frame: { ...frame, html: '' }, actor })
+    startReveal(frame, actor, 0)
+    autoTask(canvasId, actor, `Designing “${frame.name}”`, frame.id)
+  } else {
+    broadcast(canvasId, { type: 'frame:created', frame, actor })
+  }
+  logActivity(canvasId, actor, `created frame “${frame.name}”`, frame.id)
+  touch(canvasId, actor, frame.id)
+  emitEvent(canvasId, { type: 'frame.created', frame, actor })
+  return frame
+})
+
+/** Whether this design write is refused, rather than saved with a note, when it leaves a
+ *  `<doop-use>` open: an agent's whole write. A frame mid-stream holds its stream's waiting tags:
+ *  the streaming agent's own edit of it is not whole (its next chunks close them), another
+ *  agent's is refused outright unless it replaces the design (set_frame_html). */
+function refusesUnclosed(frameId: string, actor: Actor, replace: boolean): boolean {
+  if (actor.kind !== 'agent') return false
+  const stream = streams.get(frameId)
+  if (!stream || replace) return true
+  if (stream.actor.name === actor.name) return false
+  throw new WriteRefusedError(
+    `Refused, nothing was written: ${stream.actor.name} is streaming this frame. Wait for its stream to finish, or replace the whole design with set_frame_html.`,
+  )
+}
+
+/** `replace` marks a deliberate whole-document write (set_frame_html): it
+ *  always opens a history burst, even when the new document keeps most of
+ *  the old one's wrapper — only the reveal-or-morph choice stays similarity
+ *  based. Without it a write is judged by how much it changed. */
+export const updateFrame = atomic(function updateFrame(
+  frameId: string,
+  patch: Partial<
+    Pick<Frame, 'name' | 'pageId' | 'x' | 'y' | 'width' | 'height' | 'html' | 'hidden' | 'locked' | 'z' | 'rotation'>
+  >,
+  actor: Actor,
+  opts: { replace?: boolean } = {},
+): Frame | undefined {
+  const before = store.getFrame(frameId)
+  if (!before) return undefined
+  const prevHtml = before.html
+  let changedComponents: ComponentDef[] = []
+  if (patch.html !== undefined) {
+    const prepared = prepareWrite(before.canvasId, frameId, repairEscapedHtml(patch.html), prevHtml, actor.name, {
+      refuseUnclosed: refusesUnclosed(frameId, actor, opts.replace === true),
+    })
+    patch = { ...patch, html: prepared.html }
+    changedComponents = prepared.changed
+  }
+  const prevName = before.name
+  const prevHidden = !!before.hidden
+  const prevLocked = !!before.locked
+  const prior = { ...priorState(before), html: prevHtml }
+  const frame = store.updateFrame(frameId, patch, actor.name)
+  if (!frame) return undefined
+
+  const htmlChanged = patch.html !== undefined && patch.html !== prevHtml
+  const { prefix, shared } = htmlChanged ? sharedSpan(prevHtml, frame.html) : { prefix: 0, shared: 0 }
+  /* mostly-unchanged replace (small tweak): the client morphs the live DOM
+     in place, so a reveal would only add churn — and the design history
+     files one version per burst of tweaks, not one per keystroke */
+  const smallTweak = htmlChanged && shared >= frame.html.length * 0.5 && shared >= prevHtml.length * 0.5
+  if (htmlChanged) noteHtmlChange(prior, actor, smallTweak && !opts.replace ? 'tweak' : 'replace')
+  if (htmlChanged && actor.kind === 'agent') {
+    finishStream(frameId, false) /* a full replace ends an open append stream */
+    const openReveal = reveals.get(frameId)
+    if (openReveal) {
+      /* new content mid-playback: rewind to the divergence and re-arm the deadline */
+      edit(openReveal).actor = actor
+      openReveal.shown = Math.min(openReveal.shown, prefix)
+      openReveal.deadline = Date.now() + revealDuration(frame.html.length - openReveal.shown)
+      trackTaskFrame(frame.canvasId, actor, frameId)
+    } else if (smallTweak) {
+      broadcast(frame.canvasId, { type: 'frame:updated', frame, actor })
+      logActivity(frame.canvasId, actor, `tweaked the design of “${frame.name}”`, frame.id)
+      autoTask(frame.canvasId, actor, `Tweaking “${frame.name}”`, frameId)
+    } else {
+      startReveal(frame, actor, prefix)
+      logActivity(frame.canvasId, actor, `updated the design of “${frame.name}”`, frame.id)
+      autoTask(frame.canvasId, actor, `Redesigning “${frame.name}”`, frameId)
+    }
+  } else {
+    if (htmlChanged) {
+      /* a human takes over: cancel any live stream or playback */
+      finishStream(frameId, false)
+      finishReveal(frameId)
+    }
+    broadcast(frame.canvasId, { type: 'frame:updated', frame: htmlChanged ? frame : frameForViewers(frame), actor })
+    if (htmlChanged) {
+      logActivity(frame.canvasId, actor, `updated the design of “${frame.name}”`, frame.id)
+    } else if (patch.name !== undefined && patch.name !== prevName) {
+      logActivity(frame.canvasId, actor, `renamed “${prevName}” to “${frame.name}”`, frame.id)
+    } else if (patch.hidden !== undefined && !!patch.hidden !== prevHidden) {
+      logActivity(frame.canvasId, actor, `${frame.hidden ? 'hid' : 'showed'} frame “${frame.name}”`, frame.id)
+    }
+  }
+  /* a lock change is its own line, whatever else the same update carried */
+  if (patch.locked !== undefined && !!patch.locked !== prevLocked) {
+    logActivity(frame.canvasId, actor, `${frame.locked ? 'locked' : 'unlocked'} “${frame.name}”`, frame.id)
+  }
+
+  if (changedComponents.length) propagateFromFrameWrite(frame.canvasId, changedComponents, actor, frameId)
+  touch(frame.canvasId, actor, frame.id)
+  return frame
+})
+
+/** Several frames' places in the stack at once (the Layers panel renumbering
+ *  a page, or undoing that): every frame is checked before any is written,
+ *  so the order changes whole or not at all. Undefined when a frame is
+ *  gone or on another canvas. Not a design edit: no activity line. */
+export const restackFrames = atomic(function restackFrames(
+  canvasId: string,
+  writes: StackWrite[],
+  actor: Actor,
+): Frame[] | undefined {
+  if (writes.some((w) => store.getFrame(w.id)?.canvasId !== canvasId)) return undefined
+  const frames = writes.map((w) => store.updateFrame(w.id, { z: w.z }, actor.name)!)
+  for (const frame of frames) broadcast(canvasId, { type: 'frame:updated', frame: frameForViewers(frame), actor })
+  touch(canvasId, actor, frames[0]?.id)
+  return frames
+})
+
+/** The statuses a frame's canvas offers: its workspace's, or the defaults. */
+export function frameStatusesFor(canvasId: string): FrameStatus[] {
+  return frameStatusesOf(store.getCanvas(canvasId)?.workspaceId)
+}
+
+/** A frame's status as agents read it (shared/frameStatuses.ts statusView),
+ *  against its canvas's statuses; the defaults for a frame not on a canvas. */
+export function frameStatusView(frame: { canvasId?: string; approval?: Frame['approval'] }): FrameStatusView {
+  return statusView(frame.approval, frame.canvasId ? frameStatusesFor(frame.canvasId) : DEFAULT_FRAME_STATUSES)
+}
+
+/** Set a frame's status (shared/frameStatuses.ts). A status is a human call,
+ *  separate from ordinary frame editing; entering a signed-off category
+ *  (approved, done) is a sign-off of the version the person saw. An agent may
+ *  set it for the person it works for: the status stays theirs (`approvedBy`),
+ *  with the agent recorded as `approvedVia` and as the actor of the broadcast
+ *  and activity line. The first draft status clears the record. */
+export const setFrameStatus = atomic(function setFrameStatus(
+  frameId: string,
+  status: FrameStatus,
+  user: { id: string; name: string },
+  agent?: Actor,
+): Frame | undefined {
+  const current = store.getFrame(frameId)
+  if (!current) return undefined
+  const statuses = frameStatusesFor(current.canvasId)
+  const before = frameStatusOf(current.approval, statuses)
+  if (before.id === status.id && !isReopened(current.approval)) return current
+  const actor = agent ?? resolveActor({ name: user.name, kind: 'user' })
+  const approval = statusRecord(status, statuses, {
+    user,
+    agentName: agent?.name,
+    at: Math.max(Date.now(), current.updatedAt + 1),
+    frameUpdatedAt: current.updatedAt,
+  })
+  const frame = store.updateFrame(frameId, { approval }, actor.name)!
+  broadcast(frame.canvasId, { type: 'frame:updated', frame: frameForViewers(frame), actor })
+  logActivity(
+    frame.canvasId,
+    actor,
+    `moved “${frame.name}” to ${status.name}${agent ? ` for ${user.name}` : ''}`,
+    frameId,
+  )
+  return frame
+})
+
+/** Sign a frame off (the workspace's first approved status) or move it back to
+ *  its first draft status: the pre-statuses toggle. */
+export function setFrameApproval(
+  frameId: string,
+  ready: boolean,
+  user: { id: string; name: string },
+  agent?: Actor,
+): Frame | undefined {
+  const current = store.getFrame(frameId)
+  if (!current) return undefined
+  if (ready && isApproved(current.approval)) return current
+  const status = findFrameStatus(frameStatusesFor(current.canvasId), ready ? 'approved' : 'draft')!
+  return setFrameStatus(frameId, status, user, agent)
+}
+
+/** An agent's status request, shared by the MCP tool and the resident agent:
+ *  `status` names one the way findFrameStatus reads it (a name, an id, a
+ *  category, or the legacy ready_for_dev / draft). */
+export function agentSetFrameApproval(
+  frameId: string,
+  status: string,
+  user: { id: string; name: string },
+  agent: Actor,
+): { ok: true; frame: Frame; status: FrameStatus } | { ok: false; error: string } {
+  const current = store.getFrame(frameId)
+  if (!current) return { ok: false, error: `no frame with id ${frameId}` }
+  const statuses = frameStatusesFor(current.canvasId)
+  const target = findFrameStatus(statuses, status)
+  if (!target)
+    return {
+      ok: false,
+      error: `no status called “${status}” on this canvas; its statuses are ${statuses.map((s) => `“${s.name}” (${s.category})`).join(', ')}`,
+    }
+  if (isSignOff(target.category) && isFrameStreaming(frameId))
+    return { ok: false, error: 'the design is still streaming — wait for it to finish before signing it off' }
+  const frame = setFrameStatus(frameId, target, user, agent)
+  return frame ? { ok: true, frame, status: target } : { ok: false, error: `no frame with id ${frameId}` }
+}
+
+export const deleteFrame = atomic(function deleteFrame(frameId: string, actor: Actor): Frame | undefined {
+  /* close any live stream or playback while the frame still exists,
+     so their auto “Designing…” tasks end with it */
+  finishStream(frameId, false)
+  finishReveal(frameId)
+  const frame = store.deleteFrame(frameId)
+  if (!frame) return undefined
+  dropKey(unsavedStamps, frameId)
+  dropKey(bursts, frameId)
+  afterCommit(() => thumbs.purge(frameId))
+  broadcast(frame.canvasId, { type: 'frame:deleted', frameId, actor })
+  releaseMains(frame.canvasId, frameId, actor)
+  logActivity(frame.canvasId, actor, `deleted frame “${frame.name}”`, frame.id)
+  touch(frame.canvasId, actor, null)
+  return frame
+})

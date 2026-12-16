@@ -1,9 +1,10 @@
+import { candidate } from './textCandidate'
 import type { ElementInfo } from '../lib/frameBridge'
-import { viewX } from './bleed'
+import { designRect, viewX } from './bleed'
 import { isLocked, styleTarget } from './dom'
 import { px } from './cssValues'
-import { candidate, postEdited } from './edit'
-import { cssPath, designRect, ownRotation, renderedBox, renderScale } from './geometry'
+import { postEdited } from './edit'
+import { cssPath, ownRotation, renderedBox, renderScale } from './geometry'
 import { endStyleEdit, flushStyleSave, styleEdit } from './styles'
 import type { Rect, Size } from './types'
 
@@ -32,65 +33,6 @@ export interface ImageCropTarget {
 }
 
 export type ImageCropQuery = { selector: string } | { selector?: undefined; x: number; y: number }
-
-let cropEditingTarget: { selector: string; kind: 'img' | 'background' } | null = null
-/** Original inline `background-image` saved while hiding a background in crop mode
- *  (needed because an inline `!important` declaration outranks stylesheet rules). */
-let hiddenCropBg: { el: HTMLElement; value: string; priority: string } | null = null
-
-function restoreBackgroundImage(el: HTMLElement, value: string, priority: string): void {
-  if (value) el.style.setProperty('background-image', value, priority)
-  else el.style.removeProperty('background-image')
-  if (!el.getAttribute('style')) el.removeAttribute('style')
-}
-
-function restoreLiveCropBg(): void {
-  if (!hiddenCropBg) return
-  const { el, value, priority } = hiddenCropBg
-  hiddenCropBg = null
-  restoreBackgroundImage(el, value, priority)
-}
-
-/** Restore any temporarily hidden inline `background-image` on a serialized clone. */
-export function restoreCropBgInClone(root: HTMLElement): void {
-  /* the hidden background may be the root's own (a background on `html`) */
-  const marked = root.matches('[data-v-crop-bg-hidden]')
-    ? root
-    : root.querySelector<HTMLElement>('[data-v-crop-bg-hidden]')
-  if (marked && hiddenCropBg) {
-    restoreBackgroundImage(marked, hiddenCropBg.value, hiddenCropBg.priority)
-  }
-}
-
-export function syncCropVisibility(afterMorph = false): void {
-  if (afterMorph) hiddenCropBg = null
-  else restoreLiveCropBg()
-  document.querySelectorAll('[data-v-crop-hidden]').forEach((el) => {
-    el.removeAttribute('data-v-crop-hidden')
-  })
-  document.querySelectorAll('[data-v-crop-bg-hidden]').forEach((el) => {
-    el.removeAttribute('data-v-crop-bg-hidden')
-  })
-  if (!cropEditingTarget) return
-  const el = styleTarget(cropEditingTarget.selector)
-  if (!el) return
-  if (cropEditingTarget.kind === 'img') {
-    el.setAttribute('data-v-crop-hidden', '')
-  } else {
-    hiddenCropBg = {
-      el,
-      value: el.style.getPropertyValue('background-image'),
-      priority: el.style.getPropertyPriority('background-image'),
-    }
-    el.setAttribute('data-v-crop-bg-hidden', '')
-    el.style.setProperty('background-image', 'none', 'important')
-  }
-}
-
-export function setCropEditing(selector: string | null, kind: 'img' | 'background' = 'img'): void {
-  cropEditingTarget = selector ? { selector, kind } : null
-  syncCropVisibility()
-}
 
 export function imageFill(el: Element, cs: CSSStyleDeclaration): ImageFill | null {
   if (el.tagName === 'IMG') {

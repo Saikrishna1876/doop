@@ -830,7 +830,7 @@ describe.skipIf(!findBrowserPath())('drawing on the canvas', { timeout: 30_000 }
 
   it('⌥-drags copies of picked layers that each keep the rules styling their own original', async () => {
     /* the ids rules hang on are renamed in the copies, so each copy carries
-       its rules; the dark section's colour is #rect's alone */
+       its rules; the dark section's color is #rect's alone */
     const source = layerFrame(
       '<style>span { color: rgb(0, 0, 0) } .dark span { color: rgb(255, 255, 255) }' +
         ' #rect { position:absolute; left:40px; top:40px; width:100px; height:80px; background:coral }' +
@@ -850,10 +850,10 @@ describe.skipIf(!findBrowserPath())('drawing on the canvas', { timeout: 30_000 }
     await page.keyboard.up('Alt')
     await expect.poll(() => patchRequests).toBe(1)
     const iframe = (await (await page.$('iframe[title="Layers"]'))!.contentFrame())!
-    const colour = (selector: string) => iframe.$eval(selector, (el) => getComputedStyle(el).color)
+    const color = (selector: string) => iframe.$eval(selector, (el) => getComputedStyle(el).color)
     const background = (selector: string) => iframe.$eval(selector, (el) => getComputedStyle(el).backgroundColor)
-    expect(await colour('#rect-copy span')).toBe('rgb(255, 255, 255)')
-    expect(await colour('#box-copy span')).toBe('rgb(0, 0, 0)')
+    expect(await color('#rect-copy span')).toBe('rgb(255, 255, 255)')
+    expect(await color('#box-copy span')).toBe('rgb(0, 0, 0)')
     expect(await background('#rect-copy')).toBe('rgb(255, 127, 80)')
     expect(await background('#box-copy')).toBe('rgb(0, 128, 128)')
     /* one scope per copy */

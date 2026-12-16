@@ -30,7 +30,15 @@ const BY_CONTEXT = [
   'get_feedback', // feedback, cards and comments arrive in the kickoff
   'get_comments',
   'list_canvases', // a resident run is scoped to its canvas
+  'list_folders',
   'create_canvas',
+  /* organising a workspace (folders, filing and deleting canvases) is the person's own agent's
+     work, asked for in their words; a resident lives on one canvas and is started by comments */
+  'create_folder',
+  'update_folder',
+  'delete_folder',
+  'move_canvas',
+  'delete_canvas',
   'get_profile',
   /* repo import cards queued for a person's own MCP agent; the resident runs
      its repo cards itself (runRepoCards), reading the repo the same way */
@@ -39,7 +47,7 @@ const BY_CONTEXT = [
   'finish_repo_card',
   /* outbound webhooks are set up only when the person asks their own agent;
      the resident is started by comments, the very text a hook must not be
-     talked into by (server/mcpWebhooks.ts) */
+     talked into by (server/mcp/tools/webhooks.ts) */
   'create_webhook',
   'list_webhooks',
   'test_webhook',

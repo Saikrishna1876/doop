@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { cva, type VariantProps } from 'class-variance-authority'
-import { navigate } from '../App'
+import { navigate } from '../lib/navigate'
 import { Logo } from './Logo'
 import { Button } from './ui/button'
 import { Input } from './ui/input'

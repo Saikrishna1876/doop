@@ -98,7 +98,7 @@ function LibraryCard({
   )
 }
 
-/** What waits on someone, said first and in the accent colour: changes this
+/** What waits on someone, said first and in the accent color: changes this
  *  library has not published (nobody else has them yet), and published updates
  *  this canvas has not taken. The tab wears a dot for the same two things.
  *  A library with everything published also says which canvases are still on an

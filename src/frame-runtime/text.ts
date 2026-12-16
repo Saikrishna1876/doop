@@ -1,14 +1,25 @@
+import { hasOwnText } from './textCandidate'
 import {
   LAYER_TEXT_PROPERTIES,
   TEXT_FORMAT_COMMANDS,
   TEXT_STYLE_PROPERTIES,
   type TextFormatCommand,
 } from '../lib/richText'
-import { postToEditor } from './channel'
+import { pressedKey } from '../lib/keys'
+import { normalizeTextParagraph, paragraphStyleDiff, prepareText } from './paragraphs'
+import {
+  activeEl,
+  editing,
+  postTextState,
+  rememberTextRange,
+  selectedTextRange,
+  textRange,
+  validTextRange,
+} from './textSelection'
 import { isLocked, LOCKED, styleTarget } from './dom'
 import { cssPath } from './geometry'
-import { activeEl, dropPendingTextSave, editing, hasOwnText, postEdited } from './edit'
-import { patchStyle } from './styles'
+import { dropPendingTextSave, postEdited } from './edit'
+import { patchStyle } from './inlineStyle'
 import type { StylePatch } from './types'
 import { DOOP_ATTR } from '../../shared/doopAttrs'
 
@@ -53,61 +64,8 @@ type TextStyleKey = 'fontFamily' | 'fontSize' | 'fontWeight' | 'color'
 
 const textProps: readonly string[] = TEXT_STYLE_PROPERTIES
 const layerTextProps: readonly string[] = LAYER_TEXT_PROPERTIES
-let textRange: Range | null = null
-let lastTextSelection = ''
-
 function isTextCommand(command: unknown): command is TextFormatCommand {
   return (TEXT_FORMAT_COMMANDS as readonly unknown[]).indexOf(command) !== -1
-}
-
-function validTextRange(range: Range | null): range is Range {
-  return !!(
-    activeEl &&
-    !isLocked(activeEl) &&
-    range &&
-    activeEl.contains(range.startContainer) &&
-    activeEl.contains(range.endContainer) &&
-    !Array.prototype.some.call(activeEl.querySelectorAll(LOCKED), (el: Element) => range.intersectsNode(el))
-  )
-}
-
-/** the edit ended: no run is selected any more */
-export function forgetTextRange(): void {
-  textRange = null
-}
-
-export function postTextState(): void {
-  if (!editing || !activeEl) return
-  const selection = getSelection()
-  const range = selection && selection.rangeCount ? selection.getRangeAt(0) : null
-  if (!validTextRange(range)) return
-  textRange = range.cloneRange()
-  const state: Partial<Record<TextFormatCommand, boolean>> = {}
-  TEXT_FORMAT_COMMANDS.forEach((command) => {
-    state[command] = document.queryCommandState(command)
-  })
-  postToEditor({ type: 'doop:text-state', state })
-  // The Design panel shows the selected run's styles: tell it when the run changes.
-  const key = range.collapsed
-    ? ''
-    : cssPath(range.startContainer.parentElement || activeEl) +
-      ':' +
-      range.startOffset +
-      '-' +
-      cssPath(range.endContainer.parentElement || activeEl) +
-      ':' +
-      range.endOffset
-  if (key !== lastTextSelection) {
-    lastTextSelection = key
-    postToEditor({ type: 'doop:text-selection' })
-  }
-}
-
-/* The run the Design panel edits: the selected text while editing, else none. */
-export function selectedTextRange(el: Element): Range | null {
-  if (!editing || activeEl !== el || !textRange || textRange.collapsed || !validTextRange(textRange)) return null
-  // Everything selected (a double-click's select-all) is the layer itself.
-  return textRange.toString().trim() === el.textContent!.trim() ? null : textRange
 }
 
 function textNodesIn(el: Node, range: Range | null): Text[] {
@@ -289,7 +247,7 @@ export function styleTextRange(el: HTMLElement, styles: StylePatch): void {
     selected.setEndAfter(runs[runs.length - 1]!)
     selection.removeAllRanges()
     selection.addRange(selected)
-    textRange = selected.cloneRange()
+    rememberTextRange(selected)
   }
   el.setAttribute(DOOP_ATTR.text, '')
 }
@@ -356,7 +314,7 @@ export function previewTextRange(el: Element, styles: StylePatch): TextRunChange
     const selection = getSelection()!
     selection.removeAllRanges()
     selection.addRange(selected)
-    textRange = selected.cloneRange()
+    rememberTextRange(selected)
   }
   return { before, created, nodes }
 }
@@ -454,7 +412,7 @@ export function restoreTextRuns(edit: TextRunEdit): void {
     const selection = getSelection()!
     selection.removeAllRanges()
     selection.addRange(range)
-    textRange = range.cloneRange()
+    rememberTextRange(range)
   }
   edit.renamed.forEach((change) => {
     while (change.span.firstChild) change.el.appendChild(change.span.firstChild)
@@ -586,75 +544,6 @@ function lineBefore(node: Text, offset: number): Range | null {
   return range
 }
 
-export function prepareText(el: Element): void {
-  // Pre-wrapped newlines are separate visual lines, but native list commands
-  // only understand DOM line breaks. Convert before editing/undo begins.
-  if (!getComputedStyle(el).whiteSpace.startsWith('pre')) return
-  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
-  const nodes: Node[] = []
-  while (walker.nextNode()) nodes.push(walker.currentNode)
-  nodes.forEach((node) => {
-    if (node.nodeValue!.indexOf('\n') === -1 || !getComputedStyle(node.parentElement!).whiteSpace.startsWith('pre'))
-      return
-    const fragment = document.createDocumentFragment()
-    node.nodeValue!.split('\n').forEach((line, index) => {
-      if (index) fragment.appendChild(document.createElement('br'))
-      fragment.appendChild(document.createTextNode(line))
-    })
-    node.parentNode!.replaceChild(fragment, node)
-  })
-}
-
-/* What a <div> in the paragraph's place would render differently: the
-   paragraph's computed longhands that a probe div with the same attributes,
-   put beside it for the measurement, does not share (its default margins,
-   whatever p rules gave it). Box sizes follow from content and are skipped. */
-export function paragraphStyleDiff(paragraph: Element): Record<string, string> {
-  const probe = document.createElement('div')
-  Array.prototype.forEach.call(paragraph.attributes, (attr: Attr) => {
-    probe.setAttribute(attr.name, attr.value)
-  })
-  paragraph.parentNode!.insertBefore(probe, paragraph.nextSibling)
-  const was = getComputedStyle(paragraph)
-  const would = getComputedStyle(probe)
-  const diff: Record<string, string> = {}
-  for (let i = 0; i < was.length; i++) {
-    const name = was[i]!
-    if (/^(--|-webkit-|width$|height$|inline-size$|block-size$|.*-origin$)/.test(name)) continue
-    const value = was.getPropertyValue(name)
-    if (value && would.getPropertyValue(name) !== value) diff[name] = value
-  }
-  probe.remove()
-  return diff
-}
-
-/* Browsers allow block children in an editable <p>, but HTML parsing ejects
-   them on reload: a paragraph holding a list becomes a <div> that renders
-   the same, carrying the styles the paragraph owed to its tag inline. */
-export function normalizeTextParagraph<T extends Element>(
-  paragraph: T,
-  diff: Record<string, string>,
-): T | HTMLDivElement {
-  if (paragraph.tagName !== 'P' || !paragraph.querySelector('ul,ol,div,p')) return paragraph
-  const block = document.createElement('div')
-  Array.prototype.forEach.call(paragraph.attributes, (attr: Attr) => {
-    block.setAttribute(attr.name, attr.value)
-  })
-  for (const name in diff) if (!block.style.getPropertyValue(name)) block.style.setProperty(name, diff[name]!)
-  while (paragraph.firstChild) block.appendChild(paragraph.firstChild)
-  paragraph.replaceWith(block)
-  return block
-}
-
-export function serializeText(root: Element): void {
-  // Normalize the saved clone while native undo is active; deactivate
-  // reconciles the live host when the editing session ends.
-  const live = document.querySelectorAll(`p[${DOOP_ATTR.text}]`)
-  root.querySelectorAll(`p[${DOOP_ATTR.text}]`).forEach((paragraph, index) => {
-    if (paragraph.querySelector('ul,ol,div,p')) normalizeTextParagraph(paragraph, paragraphStyleDiff(live[index]!))
-  })
-}
-
 export function installText(): void {
   document.addEventListener('input', (ev) => {
     if ((ev as InputEvent).inputType === 'historyRedo' && activeEl && textSnapshots.has(activeEl))
@@ -678,14 +567,14 @@ export function installText(): void {
     selection.removeAllRanges()
     selection.addRange(marker)
     document.execCommand('delete', false, undefined)
-    textRange = selection.getRangeAt(0).cloneRange()
+    rememberTextRange(selection.getRangeAt(0))
     formatText(LIST_MARKERS[match[1]!])
   })
 
   document.addEventListener('selectionchange', postTextState)
   document.addEventListener('keydown', (ev) => {
     if (!editing || !activeEl || !(ev.metaKey || ev.ctrlKey) || ev.altKey) return
-    const key = (ev.key || '').toLowerCase()
+    const key = pressedKey(ev)
     const shortcuts: Record<string, TextFormatCommand> = { b: 'bold', i: 'italic', u: 'underline' }
     const command = !ev.shiftKey
       ? shortcuts[key]

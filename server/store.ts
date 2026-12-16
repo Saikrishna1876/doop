@@ -1,10 +1,18 @@
 import { nanoid } from 'nanoid'
-import { canvasPages, copyPageName, framePageId, pageFrames, samePages } from '../shared/pages.ts'
+import { canvasPages, copyPageName, framePageId, pageFrames } from '../shared/pages.ts'
+import { isApproved, reopenedRecord } from '../shared/frameStatuses.ts'
 import * as persist from './db/persist.ts'
-import type { LinkAccess } from '../shared/canvasRole.ts'
+import type { CanvasRole, LinkAccess } from '../shared/canvasRole.ts'
+import { isCanvasElementHtml, pickPreviewFrame, preferredPreview } from '../shared/canvasPreview.ts'
 import { MAX_GUIDES } from '../shared/guides.ts'
 import { remapFrameTargets } from '../shared/prototype.ts'
-import { renderRevOf, rendersSame, type ComponentDef } from '../shared/components.ts'
+import {
+  MAX_COMPONENT_HISTORY,
+  renderRevOf,
+  rendersSame,
+  type ComponentDef,
+  type ComponentSnapshot,
+} from '../shared/components.ts'
 import { composeFrameHtml } from '../shared/frameCompose.ts'
 import {
   THEMES_DEPENDENCY,
@@ -16,7 +24,8 @@ import {
 import { byStack, frontOf, stackOf } from '../shared/frameStack.ts'
 import { htmlLoaded, setHtml, setHtmlMissHandler, unloadHtml, withHtml } from './frameHtml.ts'
 import { afterCommit, inTransaction, recordUndo, requireBoundary } from './journal.ts'
-import { needsWaking, placeheldHtml, wakingHtml, type WakeReport } from './frameRest.ts'
+import { accessWrite } from './accessReads.ts'
+import { needsWaking, placeheldHtml, readsKeptRevisions, wakingHtml, type WakeReport } from './frameRest.ts'
 import { forgetCounts } from './componentUsage.ts'
 import { runOperation } from './workBudget.ts'
 import type { DesignToken } from '../shared/designTokens.ts'
@@ -79,6 +88,26 @@ function restoreFrame(frame: Frame, state: ReturnType<typeof frameState>) {
   else unloadHtml(frame)
 }
 
+const DONE = Promise.resolve()
+
+/** A definition's history with the revisions read for it: the newest `MAX_COMPONENT_HISTORY`,
+ *  oldest first. A row at or after the definition's own revision is from one made earlier
+ *  under its id, never a past of this one. */
+function joinedHistory(stored: readonly ComponentSnapshot[], def: ComponentDef): ComponentSnapshot[] {
+  const byRev = new Map<number, ComponentSnapshot>()
+  for (const entry of stored) if (entry.rev < def.rev) byRev.set(entry.rev, entry)
+  for (const entry of def.history) byRev.set(entry.rev, entry)
+  return [...byRev.values()].sort((a, b) => a.rev - b.rev).slice(-MAX_COMPONENT_HISTORY)
+}
+
+/** Something another module keeps in memory for each open canvas (`store.keepPerCanvas`). */
+interface KeptPerCanvas {
+  /** Undefined when the canvas's share is in memory (which counts as using it), else its read. */
+  load(canvasId: string): Promise<void> | undefined
+  /** Drop the share of each canvas `idle` passes: last used at `usedAt`, and not open now. */
+  evict(idle: (canvasId: string, usedAt: number) => boolean): void
+}
+
 /**
  * In-memory canvas/frame state — the hot path for reads, reveals and
  * broadcasts. Every committed mutation is mirrored to the database via
@@ -99,6 +128,8 @@ function restoreFrame(frame: Frame, state: ReturnType<typeof frameState>) {
  * `load` for the whole canvas; everything past them reads the store
  * synchronously as before. `evictIdle` drops the HTML of a page nobody has
  * used for a while, never one that is held, in use or waiting on a write.
+ * Components' earlier revisions are left out at boot too, and read per canvas
+ * when something needs them (`loadRevisions`).
  */
 /** Set a definition's `renderRev` as it is saved: where it stood when this state renders
  *  what the one it replaces did, else this revision. Decided here, the one place every
@@ -123,6 +154,12 @@ class Store {
   private loads = new Map<string, number>()
   /** what agent runs, jobs and requests are working on, per canvas */
   private holds = new Map<string, HoldScope[]>()
+  /** canvases whose components' earlier revisions are in memory (`loadRevisions`) -> when
+   *  something last asked for them; and the reads in flight */
+  private revisionsUsed = new Map<string, number>()
+  private revisionsReading = new Map<string, Promise<void>>()
+  /** what other modules keep per open canvas (`keepPerCanvas`) */
+  private keptPerCanvas: KeptPerCanvas[] = []
   /** rooms, agents and streams the store cannot see (wired by index.ts): true
    *  when the whole canvas is in use, else the pages people are looking at */
   private inUse: (canvasId: string) => boolean | ReadonlySet<string> = () => false
@@ -149,8 +186,42 @@ class Store {
   /** The canvas row is written once per transaction, with what the canvas holds by then. */
   private saveCanvasLater(c: Canvas) {
     afterCommit(() => {
-      if (this.canvases.get(c.id) === c) persist.saveCanvas(c)
+      if (this.canvases.get(c.id) !== c) return
+      this.refreshPreview(c)
+      persist.saveCanvas(c)
     }, `canvas:${c.id}`)
+  }
+
+  /** canvases whose preview is worked out even if that reads frames (the thumbnail changed) */
+  private previewWanted = new Set<string>()
+
+  /** Store a change of who may open the canvas before memory changes (`accessWrite`: it throws
+   *  AccessNotSaved when Postgres did not take it, and nothing changes). Memory then follows the
+   *  row, so it is not undone with the operation. Undefined when the canvas went meanwhile; a move
+   *  into a workspace that has stopped sharing closes its link and its gallery listing too (`linkClosed`,
+   *  `unlisted`). */
+  private async storeAccess(
+    c: Canvas,
+    change: persist.CanvasAccessChange,
+  ): Promise<{ linkClosed: boolean; unlisted: boolean } | undefined> {
+    const written = await accessWrite(persist.writeCanvasAccess(c.id, change))
+    return this.canvases.get(c.id) === c ? written : undefined
+  }
+
+  /** Memory took a stored access change: its room decides its connections again at once (the row
+   *  is written whatever the rest of the operation does), and a new owner or workspace is a new
+   *  team. */
+  private accessChanged(c: Canvas, teamChanged: boolean) {
+    this.accessListener(c.id, teamChanged)
+  }
+
+  /* Who hears that who may open a canvas changed, once the change commits: the server's room
+     (server/index.ts), which decides its connections again, since each keeps the role it joined
+     with. */
+  private accessListener: (canvasId: string, teamChanged: boolean) => void = () => {}
+
+  onAccessChanged(listener: (canvasId: string, teamChanged: boolean) => void) {
+    this.accessListener = listener
   }
 
   /** A design edit landed: the canvas is as recent as it. */
@@ -178,6 +249,9 @@ class Store {
     })
   }
 
+  // Revisit legacy automatic banners once, only when their dashboard is viewed.
+  private previewsToReview = new WeakSet<Canvas>()
+
   init(canvases: Canvas[]) {
     for (const c of canvases) {
       c.pages = canvasPages(c)
@@ -192,6 +266,15 @@ class Store {
           else persist.saveFramePage(f.id, f.pageId)
         }
         this.frameIndex.set(f.id, c.id)
+      }
+      if (!c.thumbnailFrameId && c.previewFrameId) {
+        const current = c.frames.find((f) => f.id === c.previewFrameId)
+        if (
+          current &&
+          !preferredPreview(current) &&
+          c.frames.some((f) => f.pageId === current.pageId && !f.hidden && !f.demo && preferredPreview(f))
+        )
+          this.previewsToReview.add(c)
       }
       if (c.frames.length && c.frames.every(htmlLoaded))
         this.touchPages(
@@ -221,6 +304,9 @@ class Store {
     if (!this.canvases.has(canvasId)) return undefined
     this.loads.set(canvasId, (this.loads.get(canvasId) ?? 0) + 1)
     try {
+      let read = false
+      /* what is kept with an open canvas comes with it */
+      await this.loadContent(canvasId)
       /* a frame moved onto these pages while their HTML was read is read in turn */
       for (let pass = 0; pass < MAX_LOAD_PASSES; pass++) {
         const canvas = this.canvases.get(canvasId)
@@ -231,16 +317,116 @@ class Store {
           canvasId,
           missing.map((frame) => frame.id),
         )
+        read = true
       }
       const canvas = this.canvases.get(canvasId)
       if (!canvas) return undefined
       this.touchPages(canvasId, this.pagesOf(canvas, pageIds, frameIds))
+      /* more of the canvas is in memory now: its preview may be worked out, and
+         is saved if it moved (a canvas last changed before previews were stored) */
+      if ((read || this.previewWanted.has(canvasId)) && this.refreshPreview(canvas)) persist.saveCanvas(canvas)
       return canvas
     } finally {
       const left = (this.loads.get(canvasId) ?? 1) - 1
       if (left > 0) this.loads.set(canvasId, left)
       else this.loads.delete(canvasId)
     }
+  }
+
+  /** What other modules keep in memory for the canvas while it is open (`keepPerCanvas`), read
+   *  the first time and shared by concurrent calls. Every entry point that can reach a canvas
+   *  awaits this (or a frame load, which does) before reading the store synchronously. */
+  loadContent(canvasId: string): Promise<void> {
+    let reads: Promise<void>[] | undefined
+    for (const kept of this.keptPerCanvas) {
+      const read = kept.load(canvasId)
+      if (read) (reads ??= []).push(read)
+    }
+    return reads ? Promise.all(reads).then(() => undefined) : DONE
+  }
+
+  /** What another module keeps in memory for each open canvas (its agent tasks:
+   *  server/actions.ts) is read with the canvas (`loadContent`) and let go once the
+   *  canvas is idle (`evictIdle`): no page in memory, nothing loading, holding or using it. */
+  keepPerCanvas(kept: KeptPerCanvas) {
+    this.keptPerCanvas.push(kept)
+  }
+
+  /**
+   * The canvas's components' earlier revisions in memory (`ComponentDef.history`): read from
+   * the database the first time something needs them, shared by concurrent calls, and dropped
+   * again by `evictIdle` once the canvas has been left alone. Boot reads none. What needs them:
+   * every write to the canvas (a write may merge a stale save against the revision an instance
+   * was made from, or add a revision: `runCanvasWrite`), reading a stored frame that holds
+   * instances behind their component (`readsKeptRevisions`), the history routes and tools, and
+   * a copy of the canvas. Until then a definition's history holds only what was added since
+   * (nothing, after a boot), and the database keeps the rest (persist.saveComponent's
+   * `historyWhole`).
+   */
+  loadRevisions(canvasId: string): Promise<void> {
+    if (this.revisionsReady(canvasId)) return DONE
+    let reading = this.revisionsReading.get(canvasId)
+    if (!reading) {
+      reading = persist
+        .readComponentRevisions(canvasId)
+        .then((read) => {
+          const canvas = this.canvases.get(canvasId)
+          if (canvas && !this.revisionsUsed.has(canvasId)) this.takeRevisions(canvas, read)
+        })
+        .finally(() => this.revisionsReading.delete(canvasId))
+      this.revisionsReading.set(canvasId, reading)
+    }
+    return reading
+  }
+
+  /** Undefined when the canvas's revisions are in memory, else their load (`loadRevisions`):
+   *  for a caller that runs at once when it can (`runCanvasWrite`). */
+  revisionsGate(canvasId: string): Promise<void> | undefined {
+    return this.revisionsReady(canvasId) ? undefined : this.loadRevisions(canvasId)
+  }
+
+  /** Are the revisions in memory, or is there nothing to read? Counts as asking for them. */
+  private revisionsReady(canvasId: string): boolean {
+    const canvas = this.canvases.get(canvasId)
+    if (!canvas) return true
+    if (!this.revisionsUsed.has(canvasId)) {
+      if (canvas.components?.length) return false
+      /* no components: nothing to read */
+      this.takeRevisions(canvas, new Map())
+    }
+    this.revisionsUsed.set(canvasId, Date.now())
+    return true
+  }
+
+  /** The revisions read for a canvas, joined to what its definitions gained since (a revision
+   *  added before they were read is in memory alone until its row lands). A definition's
+   *  history is filled in place: it is the same definition, now with its past. */
+  private takeRevisions(canvas: Canvas, read: ReadonlyMap<string, readonly ComponentSnapshot[]>) {
+    for (const def of canvas.components ?? []) {
+      const stored = read.get(def.id)
+      if (stored?.length) def.history = joinedHistory(stored, def)
+    }
+    this.revisionsUsed.set(canvas.id, Date.now())
+  }
+
+  /** Drop the revisions of canvases nobody has asked for them for `idleMs`, unless the canvas
+   *  has pages in memory, is being read, held or in use, or a component save of it has not
+   *  landed (memory holds revisions the table does not have yet). */
+  private evictRevisions(idleMs: number, now: number) {
+    for (const [canvasId, usedAt] of this.revisionsUsed) {
+      if (now - usedAt < idleMs || this.isBusy(canvasId) || persist.componentWritePending(canvasId)) continue
+      /* the next read sets persist's note of what is filed for it afresh */
+      for (const def of this.canvases.get(canvasId)?.components ?? []) def.history = []
+      this.revisionsUsed.delete(canvasId)
+    }
+  }
+
+  /** Is the canvas still in use: a page of it in memory, or something reading, holding or using
+   *  it (a room, an agent, a stream)? What is kept with an open canvas waits until it is not. */
+  isBusy(canvasId: string): boolean {
+    if (this.pagesUsed.has(canvasId) || this.loads.has(canvasId) || this.holds.has(canvasId)) return true
+    const inUse = this.inUse(canvasId)
+    return inUse === true || (!!inUse && inUse.size > 0)
   }
 
   /** What a write to these frames may read: their pages, and every component
@@ -334,6 +520,7 @@ class Store {
 
   private async fetchHtml(canvasId: string, frameIds: readonly string[]) {
     const stored = await persist.loadFrameHtml(frameIds)
+    await this.revisionsToRead(canvasId, stored.values())
     for (const id of frameIds) {
       const frame = this.getFrame(id)
       /* gone, or written while the read was in flight: that html is newer */
@@ -353,6 +540,15 @@ class Store {
       /* a page of frames to render is not one turn of the event loop */
       if (awake !== html) await new Promise<void>((resolve) => setImmediate(resolve))
     }
+  }
+
+  /** Load the canvas's revisions when reading any of these stored frames looks at them. */
+  private async revisionsToRead(canvasId: string, stored: Iterable<string>) {
+    const canvas = this.canvases.get(canvasId)
+    if (!canvas || this.revisionsUsed.has(canvasId)) return
+    const defs = canvas.components ?? []
+    if (!defs.length) return
+    for (const html of stored) if (readsKeptRevisions(html, defs)) return this.loadRevisions(canvasId)
   }
 
   /** Stored HTML as memory holds it: its component references written out, and instances
@@ -480,7 +676,18 @@ class Store {
     let evicted = 0
     for (const canvasId of [...this.pagesUsed.keys()])
       evicted += this.evictPages(canvasId, (usedAt) => now - usedAt >= idleMs, now)
+    this.evictRevisions(idleMs, now)
+    for (const kept of this.keptPerCanvas)
+      kept.evict((canvasId, usedAt) => now - usedAt >= idleMs && this.idleCanvas(canvasId))
     return evicted
+  }
+
+  /** Nothing has the canvas open: no page of it in memory, and nothing loading, holding or
+   *  using it. */
+  private idleCanvas(canvasId: string): boolean {
+    if (this.pagesUsed.has(canvasId) || this.loads.has(canvasId) || this.holds.has(canvasId)) return false
+    const inUse = this.inUse(canvasId)
+    return !(inUse === true || (inUse && inUse.size))
   }
 
   /** Drop the pages of a canvas `idle` picks, unless held, in use or waiting
@@ -537,6 +744,7 @@ class Store {
     if (!frame) return undefined
     if (htmlLoaded(frame)) return withHtml(frame, frame.html)
     const html = await persist.loadOneFrameHtml(frameId)
+    await this.revisionsToRead(frame.canvasId, [html ?? ''])
     const current = this.getFrame(frameId)
     if (!current) return undefined
     if (htmlLoaded(current)) return withHtml(current, current.html)
@@ -562,84 +770,76 @@ class Store {
       pages,
       loading: this.loads.size,
       held: this.holds.size,
+      /* canvases with their components' earlier revisions in memory */
+      revisions: this.revisionsUsed.size,
     }
   }
 
-  /** The dashboard row for one canvas. `viewerId` decides only whether the
-   *  canvas is marked as shared-with-me; pass undefined for views that have
-   *  no viewer-relative meaning (the admin index). */
-  private toMeta(c: Canvas, viewerId?: string) {
-    return {
-      id: c.id,
-      name: c.name,
-      ownerId: c.ownerId,
-      shared: viewerId !== undefined ? c.ownerId !== viewerId || undefined : undefined,
-      ...(c.workspaceId ? { workspaceId: c.workspaceId } : {}),
-      createdAt: c.createdAt,
-      updatedAt: c.updatedAt,
-      frameCount: c.frames.length,
-      /* most recently touched frame — the home dashboard renders it as the
-         canvas preview via the public /i/ image pipeline */
-      previewFrameId: c.frames.length ? c.frames.reduce((a, b) => (b.updatedAt > a.updatedAt ? b : a)).id : undefined,
+  /** The frame to preview a canvas by: the one worked out last time it was
+   *  loaded and changed (none when '': nothing on it to show); before that (a
+   *  canvas not loaded since previews were stored), the most recently edited frame. */
+  previewFrameOf(c: Canvas): string | undefined {
+    if (this.previewsToReview.delete(c) && !c.thumbnailFrameId) {
+      this.previewWanted.add(c.id)
+      if (this.refreshPreview(c)) persist.saveCanvas(c)
     }
+    if (c.previewFrameId !== undefined)
+      return c.previewFrameId && this.frameIndex.get(c.previewFrameId) === c.id ? c.previewFrameId : undefined
+    return c.frames.length ? c.frames.reduce((a, b) => (b.updatedAt > a.updatedAt ? b : a)).id : undefined
   }
 
-  /** Canvases visible to a user: their own, ones they were invited to, and
-   *  every canvas in the workspaces they belong to (the caller resolves
-   *  membership — see workspaces.canvasesFor). Unowned (legacy/seeded)
-   *  canvases are NOT listed — listing them to everyone leaked one user's
-   *  work onto every other user's dashboard. They remain reachable by their
-   *  unguessable id and claimable there. */
-  listCanvases(userId: string, workspaceIds: readonly string[] = []) {
-    return [...this.canvases.values()]
-      .filter(
-        (c) =>
-          c.ownerId === userId ||
-          c.memberIds?.includes(userId) ||
-          (c.workspaceId !== undefined && workspaceIds.includes(c.workspaceId)),
-      )
-      .sort((a, b) => b.updatedAt - a.updatedAt)
-      .map((c) => this.toMeta(c, userId))
-  }
-
-  /** The canvas signup made for this user (server/auth.ts): the oldest one
-   *  they own. Undefined once they have deleted it, or for an account that
-   *  predates the signup hook. */
-  firstCanvasOf(userId: string): Canvas | undefined {
-    let first: Canvas | undefined
-    for (const c of this.canvases.values()) {
-      if (c.ownerId === userId && (!first || c.createdAt < first.createdAt)) first = c
+  /** Work the preview frame out again (shared/canvasPreview.ts). Telling a
+   *  standalone shape from a frame takes its HTML: when a frame it needs is not
+   *  in memory the preview stays as it is, unless the thumbnail just changed
+   *  (`previewWanted`) or the stored one no longer stands (its frame hidden or gone),
+   *  when those frames are read and it is worked out then.
+   *  Derived state, so it is set outside the undo record; true if it moved. */
+  private refreshPreview(c: Canvas): boolean {
+    const pick = pickPreviewFrame(c, (frame) => (htmlLoaded(frame) ? isCanvasElementHtml(frame.html) : undefined))
+    if ('unknown' in pick) {
+      const stored = c.previewFrameId ? c.frames.find((frame) => frame.id === c.previewFrameId) : undefined
+      const stale = !!c.previewFrameId && (!stored || !!stored.hidden)
+      if (stale || this.previewWanted.has(c.id)) this.readForPreview(c.id, pick.unknown)
+      return false
     }
-    return first
+    this.previewWanted.delete(c.id)
+    /* '': worked out, nothing to show (every frame hidden or a standalone shape) */
+    const next = pick.frameId ?? ''
+    if (next === c.previewFrameId) return false
+    c.previewFrameId = next
+    return true
   }
 
-  /** Every canvas on the instance, for the admin index only. Access is the
-   *  caller's problem — the only caller is server/admin.ts, behind isAdmin.
-   *  A deliberately separate method rather than a flag on listCanvases: a
-   *  boolean parameter is the kind of thing that eventually gets passed
-   *  `true` from a route that shouldn't. */
-  /** Every canvas, unfiltered and unsummarised, for server-side loops that
-   *  apply their own access check per user (Live Activity push-to-start). */
-  allCanvases(): Canvas[] {
-    return [...this.canvases.values()]
+  /** Read the frames a preview needs; the read works the preview out again and saves it. */
+  private readForPreview(canvasId: string, frames: readonly Frame[]) {
+    this.loadPages(
+      canvasId,
+      [],
+      frames.map((frame) => frame.id),
+    ).catch((error: unknown) => console.error('[store] could not read frames for a preview', canvasId, error))
   }
 
-  listAllCanvases(limit = 200) {
-    const all = [...this.canvases.values()].sort((a, b) => b.updatedAt - a.updatedAt)
-    return {
-      total: all.length,
-      canvases: all.slice(0, limit).map((c) => ({
-        ...this.toMeta(c),
-        linkAccess: c.linkAccess ?? 'none',
-        memberCount: c.memberIds?.length ?? 0,
-      })),
-    }
+  /** "Set as thumbnail": the frame the canvas is previewed by from now on, or
+   *  null for the automatic preview. The canvas must hold the frame. */
+  setThumbnail(canvasId: string, frameId: string | null): Canvas | undefined {
+    const c = this.canvases.get(canvasId)
+    if (!c) return undefined
+    if (frameId !== null && this.frameIndex.get(frameId) !== canvasId) return undefined
+    requireBoundary('store.setThumbnail')
+    this.remember(c, ['thumbnailFrameId'])
+    if (frameId) c.thumbnailFrameId = frameId
+    else delete c.thumbnailFrameId
+    /* the dashboards show the new pick (or the default) at once, read if need be */
+    this.previewWanted.add(canvasId)
+    this.saveCanvasLater(c)
+    return c
   }
 
-  createCanvas(name: string, ownerId?: string, workspaceId?: string): Canvas {
+  createCanvas(name: string, ownerId?: string, workspaceId?: string, folderId?: string): Canvas {
     const now = Date.now()
     const canvas: Canvas = { id: nanoid(10), name, ownerId, createdAt: now, updatedAt: now, frames: [] }
     if (workspaceId) canvas.workspaceId = workspaceId
+    if (workspaceId && folderId) canvas.folderId = folderId
     requireBoundary('store.createCanvas')
     this.canvases.set(canvas.id, canvas)
     canvas.pages = canvasPages(canvas)
@@ -648,6 +848,8 @@ class Store {
       canvas.pages.map((page) => page.id),
       now,
     )
+    /* new: every revision it will have is made in memory */
+    this.revisionsUsed.set(canvas.id, now)
     recordUndo(() => {
       if (this.canvases.get(canvas.id) !== canvas) return
       for (const frame of canvas.frames) this.frameIndex.delete(frame.id)
@@ -658,20 +860,41 @@ class Store {
     return canvas
   }
 
+  /** A new canvas whose row is written before it is handed out (`persist.insertCanvas`), so
+   *  every canvas a request can see has a row its access is read from. What requests and agents
+   *  create through; `createCanvas` alone leaves the row to the queued save. When the row is not
+   *  written the canvas is taken back out and the error goes to the caller. */
+  async createStoredCanvas(name: string, ownerId?: string, workspaceId?: string, folderId?: string): Promise<Canvas> {
+    const canvas = this.createCanvas(name, ownerId, workspaceId, folderId)
+    try {
+      await accessWrite(persist.insertCanvas(canvas))
+    } catch (error) {
+      if (this.canvases.get(canvas.id) === canvas) {
+        this.canvases.delete(canvas.id)
+        this.pagesUsed.delete(canvas.id)
+      }
+      throw error
+    }
+    return canvas
+  }
+
   /** Copy reusable design content into a new private canvas. Collaboration,
    * activity, tasks, external connections and the gallery listing belong to
    * the source only. `name` defaults to "<source> copy"; `dropDemo` leaves
    * product-made onboarding frames behind (a gallery copy is the design,
    * not the welcome tour that happened to sit next to it); `workspaceId`
-   * files the copy in a workspace (the caller checks membership). */
+   * files the copy in a workspace and `folderId` in one of its folders (the
+   * caller checks the copier may file there). */
   async duplicateCanvas(
     id: string,
     ownerId: string,
     by: string,
-    options: { name?: string; dropDemo?: boolean; workspaceId?: string } = {},
+    options: { name?: string; dropDemo?: boolean; workspaceId?: string; folderId?: string } = {},
   ): Promise<Canvas | undefined> {
     const source = await this.load(id)
     if (!source) return undefined
+    /* the copy keeps the components' earlier revisions */
+    await this.loadRevisions(id)
     const now = Date.now()
     const canvasId = nanoid(10)
     const sourceFrames = options.dropDemo ? source.frames.filter((frame) => !frame.demo) : source.frames
@@ -710,6 +933,8 @@ class Store {
       }),
       ...(source.guides?.length ? { guides: source.guides.map((guide) => ({ ...guide })) } : {}),
       ...(options.workspaceId ? { workspaceId: options.workspaceId } : {}),
+      ...(options.workspaceId && options.folderId ? { folderId: options.folderId } : {}),
+      ...copiedPreview(source, frameIds),
       ...(guidelines?.length ? { guidelines } : {}),
       /* same ids: the markers in the copied frames keep pointing at them */
       ...(source.components?.length
@@ -732,6 +957,8 @@ class Store {
       canvas.id,
       canvasPages(canvas).map((page) => page.id),
     )
+    /* written whole, revisions and all (persist.saveCanvasCopy) */
+    this.revisionsUsed.set(canvas.id, now)
     for (const frame of frames) this.frameIndex.set(frame.id, canvas.id)
     return canvas
   }
@@ -810,12 +1037,13 @@ class Store {
     for (const frame of frames) this.frameIndex.set(frame.id, canvasId)
     /* guides placed while the copy was being written stay alongside; the
        copy keeps only as many of its own as the limit still has room for */
-    const copied = guides.length > 0
     const room = Math.max(0, MAX_GUIDES - (canvas.guides?.length ?? 0))
     if (guides.length > room) guides.splice(room)
     if (guides.length) canvas.guides = [...(canvas.guides ?? []), ...guides]
     canvas.updatedAt = Math.max(canvas.updatedAt, now)
-    if (!samePages(canvas.pages, next) || copied) persist.saveCanvas(canvas)
+    /* always: a canvas save made during the copy was queued with the page list before it, and
+       lands after the copy's own write (persist's row order) */
+    persist.saveCanvas(canvas)
     return { source, page, pages: canvas.pages, frames, guides }
   }
 
@@ -841,7 +1069,7 @@ class Store {
       }
     }
     /* a page-list save renames, reorders, adds or deletes pages — it never
-       moves a flow start or recolours a page, which only setFlowStart and
+       moves a flow start or recolors a page, which only setFlowStart and
        setPageBackground change */
     const current = canvasPages(canvas)
     const merged = pages.map(({ startFrameId: _start, background: _background, ...page }) => {
@@ -880,7 +1108,7 @@ class Store {
     return canvas.pages
   }
 
-  /** Set (a `#rrggbb`) or clear (null) a page's own canvas colour. */
+  /** Set (a `#rrggbb`) or clear (null) a page's own canvas color. */
   setPageBackground(canvasId: string, pageId: string, background: string | null) {
     const canvas = this.canvases.get(canvasId)
     if (!canvas) return undefined
@@ -945,137 +1173,152 @@ class Store {
       if (used) this.pagesUsed.set(id, used)
     })
     afterCommit(() => {
-      if (!this.canvases.has(id)) persist.deleteCanvas(id)
+      if (this.canvases.has(id)) return
+      this.revisionsUsed.delete(id)
+      persist.deleteCanvas(id)
     })
     return c
   }
 
+  /* Who may open a canvas (its owner, share link, workspace, folder and invites) is stored before
+     memory changes, and the change answers only once it is: see `storeAccess`. */
+
   /** Take ownership of a pre-auth (unowned) canvas. No-op if already owned. */
-  claimCanvas(id: string, userId: string): Canvas | undefined {
+  async claimCanvas(id: string, userId: string): Promise<Canvas | undefined> {
     const c = this.canvases.get(id)
     if (!c || c.ownerId) return undefined
     requireBoundary('store.claimCanvas')
-    this.remember(c, ['ownerId'])
+    /* one claim wins: the row is given its owner only while it has none */
+    if (!(await accessWrite(persist.claimCanvasRow(id, userId))) || this.canvases.get(id) !== c) return undefined
     c.ownerId = userId
-    this.saveCanvasLater(c)
+    this.accessChanged(c, true)
     return c
   }
 
   /** Owner-set link policy ('none' is the default and stored as unset).
    *  Deliberately does not bump updatedAt — a privacy toggle is not a
    *  design edit. */
-  setLinkAccess(id: string, mode: LinkAccess): Canvas | undefined {
+  async setLinkAccess(id: string, mode: LinkAccess): Promise<Canvas | undefined> {
     const c = this.canvases.get(id)
     if (!c) return undefined
     requireBoundary('store.setLinkAccess')
-    this.remember(c, ['linkAccess'])
+    if (!(await this.storeAccess(c, { linkAccess: mode }))) return undefined
     if (mode === 'none') delete c.linkAccess
     else c.linkAccess = mode
-    this.saveCanvasLater(c)
+    this.accessChanged(c, false)
     return c
   }
 
   /* ---- workspaces ---- */
 
   /** File a canvas in a workspace, or take it back to its owner's personal
-   *  space (undefined). Access checks are the caller's; like the privacy
-   *  toggles this is not a design edit, so updatedAt stays put. */
-  setWorkspace(id: string, workspaceId: string | undefined): Canvas | undefined {
+   *  space (undefined); `closeSharing` also takes its share link and gallery
+   *  listing away, in the same write. Access checks are the caller's; like the
+   *  privacy toggles this is not a design edit, so updatedAt stays put. */
+  async setWorkspace(id: string, workspaceId: string | undefined, closeSharing = false): Promise<Canvas | undefined> {
     const c = this.canvases.get(id)
     if (!c) return undefined
     requireBoundary('store.setWorkspace')
-    this.remember(c, ['workspaceId'])
+    /* folders are a workspace's own: a move lands on the top level */
+    const change: persist.CanvasAccessChange = { workspaceId: workspaceId ?? null, folderId: null }
+    if (closeSharing) {
+      change.linkAccess = 'none'
+      change.unlist = true
+    }
+    const written = await this.storeAccess(c, change)
+    if (!written) return undefined
     if (workspaceId) c.workspaceId = workspaceId
     else delete c.workspaceId
-    this.saveCanvasLater(c)
+    delete c.folderId
+    if (closeSharing || written.linkClosed || written.unlisted) this.closeSharing(c)
+    this.accessChanged(c, true)
     return c
   }
 
-  /** A workspace stopped sharing beyond the team: every canvas in it goes
-   *  private (share link back to no access) and leaves the Community gallery.
-   *  Returns the ids of the canvases it changed. */
-  closePublicSharing(workspaceId: string): string[] {
+  /** A workspace stopped sharing beyond the team, and its canvases (these) are private in the
+   *  database already, share link and gallery listing (server/workspaces.ts): the copies this server
+   *  holds still shared or listed follow the rows, so it is not undone with the operation. Returns
+   *  the ones it changed. */
+  closePublicSharing(canvasIds: readonly string[]): string[] {
     const closed: string[] = []
-    for (const c of this.canvases.values()) {
-      if (c.workspaceId !== workspaceId) continue
-      if (this.closeCanvasSharing(c)) closed.push(c.id)
+    for (const id of canvasIds) {
+      const c = this.canvases.get(id)
+      if (!c || (!c.linkAccess && c.publishedAt === undefined)) continue
+      requireBoundary('store.closePublicSharing')
+      closed.push(id)
+      this.closeSharing(c)
     }
     return closed
   }
 
-  /** Make one canvas private and take it out of the gallery; false when it
-   *  was neither shared by link nor listed. */
-  closeCanvasSharing(c: Canvas): boolean {
-    if (!c.linkAccess && c.publishedAt === undefined) return false
-    requireBoundary('store.closeCanvasSharing')
-    this.remember(c, ['linkAccess', 'publishedAt', 'category', 'description'])
+  /** A canvas whose share link and gallery listing are closed in the database: memory follows. */
+  private closeSharing(c: Canvas) {
     delete c.linkAccess
-    delete c.publishedAt
-    delete c.description
-    delete c.category
-    this.saveCanvasLater(c)
-    return true
+    this.unlist(c)
   }
 
-  countWorkspaceCanvases(workspaceId: string): number {
-    let n = 0
-    for (const c of this.canvases.values()) if (c.workspaceId === workspaceId) n++
-    return n
+  /** File a canvas in a folder of its workspace, or (undefined) on its top
+   *  level. Access checks are the caller's; not a design edit. */
+  async setFolder(id: string, folderId: string | undefined): Promise<Canvas | undefined> {
+    const c = this.canvases.get(id)
+    if (!c?.workspaceId) return undefined
+    requireBoundary('store.setFolder')
+    if (!(await this.storeAccess(c, { folderId: folderId ?? null }))) return undefined
+    if (folderId) c.folderId = folderId
+    else delete c.folderId
+    this.accessChanged(c, false)
+    return c
   }
 
-  /** A workspace is going away: every canvas in it becomes personal again.
-   *  Returns the ids of the canvases it moved. */
-  detachWorkspace(workspaceId: string): string[] {
-    const moved: string[] = []
-    for (const c of this.canvases.values()) {
-      if (c.workspaceId === workspaceId) {
-        requireBoundary('store.detachWorkspace')
-        this.remember(c, ['workspaceId'])
-        delete c.workspaceId
-        this.saveCanvasLater(c)
-        moved.push(c.id)
-      }
+  /** A workspace is gone, and these canvases of it are personal again in the database already
+   *  (server/workspaces.ts): the copies this server holds follow the rows. */
+  detachWorkspace(canvasIds: readonly string[]) {
+    for (const id of canvasIds) {
+      const c = this.canvases.get(id)
+      if (!c) continue
+      requireBoundary('store.detachWorkspace')
+      delete c.workspaceId
+      delete c.folderId
+      this.accessChanged(c, true)
     }
-    return moved
   }
 
   /* ---- community gallery ---- */
 
-  /** List (or re-describe) a canvas in the gallery. Keeps the original
-   *  publish date on edits so "newest" stays honest. Not a design edit, so
-   *  updatedAt is left alone. */
-  publishCanvas(id: string, listing: { description: string; category: CommunityCategory }): Canvas | undefined {
+  /** List (or re-describe) a canvas in the gallery, or take it out (null). The gallery lists from
+   *  the rows, so the listing is stored before memory changes, as an access change is
+   *  (`persist.writeCanvasListing` through `accessWrite`: AccessNotSaved when Postgres did not take
+   *  it, and nothing changes); memory then follows the row. Keeps the original publish date on
+   *  edits so "newest" stays honest. Not a design edit, so updatedAt is left alone. */
+  async listCanvas(
+    id: string,
+    listing: { description: string; category: CommunityCategory } | null,
+  ): Promise<Canvas | undefined> {
     const c = this.canvases.get(id)
     if (!c) return undefined
-    requireBoundary('store.publishCanvas')
-    this.remember(c, ['publishedAt', 'category', 'description'])
-    c.publishedAt ??= Date.now()
+    requireBoundary('store.listCanvas')
+    const publishedAt = await accessWrite(
+      persist.writeCanvasListing(
+        id,
+        listing && { description: listing.description || null, category: listing.category },
+      ),
+    )
+    if (this.canvases.get(id) !== c) return undefined
+    if (publishedAt === null || !listing) {
+      this.unlist(c)
+      return c
+    }
+    c.publishedAt = publishedAt
     c.category = listing.category
     if (listing.description) c.description = listing.description
     else delete c.description
-    this.saveCanvasLater(c)
     return c
   }
 
-  unpublishCanvas(id: string): Canvas | undefined {
-    const c = this.canvases.get(id)
-    if (!c) return undefined
-    requireBoundary('store.unpublishCanvas')
-    this.remember(c, ['publishedAt', 'category', 'description'])
+  private unlist(c: Canvas) {
     delete c.publishedAt
     delete c.description
     delete c.category
-    this.saveCanvasLater(c)
-    return c
-  }
-
-  /** Every published canvas, newest listing first. Access is deliberately
-   *  not a question here: publishing is the owner's opt-in, and the gallery
-   *  exposes previews and copies, never the canvas itself. */
-  listPublished(): Canvas[] {
-    return [...this.canvases.values()]
-      .filter((c) => c.publishedAt !== undefined)
-      .sort((a, b) => b.publishedAt! - a.publishedAt!)
   }
 
   /** A gallery copy went out — the trending signal. */
@@ -1088,28 +1331,63 @@ class Store {
     this.saveCanvasLater(c)
   }
 
-  /** Invite a user to collaborate. Idempotent; the owner is never listed. */
-  addMember(canvasId: string, userId: string, addedBy: string): Canvas | undefined {
+  /** Invite a user to collaborate, at `role`. Idempotent; the owner is never
+   *  listed. An invite already there keeps its role: setMemberRole changes it. */
+  async addMember(
+    canvasId: string,
+    userId: string,
+    addedBy: string,
+    role: CanvasRole = 'edit',
+  ): Promise<Canvas | undefined> {
     const c = this.canvases.get(canvasId)
-    if (!c || c.ownerId === userId) return c
+    if (!c || c.ownerId === userId || c.memberIds?.includes(userId)) return c
+    requireBoundary('store.addMember')
+    await accessWrite(persist.saveMember(canvasId, userId, addedBy, Date.now(), role))
+    if (this.canvases.get(canvasId) !== c) return undefined
     if (!c.memberIds?.includes(userId)) {
-      requireBoundary('store.addMember')
-      this.remember(c, ['memberIds'])
       ;(c.memberIds ??= []).push(userId)
-      const at = Date.now()
-      afterCommit(() => persist.saveMember(canvasId, userId, addedBy, at))
+      if (role !== 'edit') c.memberRoles = { ...c.memberRoles, [userId]: role }
     }
+    this.accessListener(canvasId, false)
     return c
   }
 
-  removeMember(canvasId: string, userId: string): boolean {
+  /** Change what an invited member may do; false when they are not invited. */
+  async setMemberRole(canvasId: string, userId: string, role: CanvasRole): Promise<boolean> {
     const c = this.canvases.get(canvasId)
-    const idx = c?.memberIds?.indexOf(userId) ?? -1
-    if (!c || idx === -1) return false
+    if (!c?.memberIds?.includes(userId)) return false
+    requireBoundary('store.setMemberRole')
+    await accessWrite(persist.saveMemberRole(canvasId, userId, role))
+    if (this.canvases.get(canvasId) !== c) return false
+    const { [userId]: _was, ...others } = c.memberRoles ?? {}
+    const next = role === 'edit' ? others : { ...others, [userId]: role }
+    if (Object.keys(next).length) c.memberRoles = next
+    else delete c.memberRoles
+    this.accessListener(canvasId, false)
+    return true
+  }
+
+  async removeMember(canvasId: string, userId: string): Promise<boolean> {
+    const c = this.canvases.get(canvasId)
+    if (!c?.memberIds?.includes(userId)) return false
     requireBoundary('store.removeMember')
-    this.remember(c, ['memberIds'])
-    c.memberIds!.splice(idx, 1)
-    afterCommit(() => persist.deleteMember(canvasId, userId))
+    await accessWrite(persist.deleteMember(canvasId, userId))
+    return this.canvases.get(canvasId) === c && this.memberRemoved(canvasId, userId)
+  }
+
+  /** An invite deleted in the database already: the copy this server holds follows the row.
+   *  False when it holds no such invite. */
+  memberRemoved(canvasId: string, userId: string): boolean {
+    const c = this.canvases.get(canvasId)
+    if (!c?.memberIds?.includes(userId)) return false
+    requireBoundary('store.memberRemoved')
+    c.memberIds.splice(c.memberIds.indexOf(userId), 1)
+    if (c.memberRoles?.[userId]) {
+      const { [userId]: _gone, ...others } = c.memberRoles
+      if (Object.keys(others).length) c.memberRoles = others
+      else delete c.memberRoles
+    }
+    this.accessListener(canvasId, false)
     return true
   }
 
@@ -1153,7 +1431,8 @@ class Store {
     })
     /* a definition replaced again before the commit was never the stored one */
     afterCommit(() => {
-      if (this.canvases.get(canvasId) === c && c.components?.includes(def)) persist.saveComponent(canvasId, def)
+      if (this.canvases.get(canvasId) !== c || !c.components?.includes(def)) return
+      persist.saveComponent(canvasId, def, this.revisionsUsed.has(canvasId))
     })
   }
 
@@ -1556,9 +1835,7 @@ class Store {
     Object.assign(frame, patch)
     if (patch.z !== undefined) c.frames.sort(byStack)
     // All writers (including streams, sync and restores) invalidate sign-off.
-    if (designChanged && frame.approval?.status === 'ready_for_dev') {
-      frame.approval = { ...frame.approval, status: 'needs_review' }
-    }
+    if (designChanged && frame.approval && isApproved(frame.approval)) frame.approval = reopenedRecord(frame.approval)
     // Also serves as the optimistic-save version, including writes in the same millisecond.
     // An annotation moves the version a step and leaves the author: nobody edited the design.
     frame.updatedAt = opts.annotation ? frame.updatedAt + 1 : Math.max(Date.now(), frame.updatedAt + 1)
@@ -1638,3 +1915,13 @@ class Store {
 }
 
 export const store = new Store()
+
+/** A copy is previewed by the copy of the frame its source was. */
+function copiedPreview(source: Canvas, frameIds: ReadonlyMap<string, string>): Partial<Canvas> {
+  const thumbnail = source.thumbnailFrameId && frameIds.get(source.thumbnailFrameId)
+  const preview = source.previewFrameId ? frameIds.get(source.previewFrameId) : source.previewFrameId
+  return {
+    ...(thumbnail ? { thumbnailFrameId: thumbnail } : {}),
+    ...(preview !== undefined ? { previewFrameId: preview } : {}),
+  }
+}

@@ -14,9 +14,11 @@ import { useT } from '@/lib/i18n'
  * page of its own, the link to hand to someone who should click through the
  * flow. It joins the canvas room like the editor (the server's canvas access
  * gate decides who gets in, and frames stay live) but draws no editor chrome.
- * Without a frame it opens on the page's flow start.
+ * Without a frame it opens on the page's flow start. `guest`: a signed-out
+ * visitor, let in only while the canvas is shared by link; refused, App swaps
+ * in the sign-in form.
  */
-export function PrototypePage({ canvasId }: { canvasId: string }) {
+export function PrototypePage({ canvasId, guest = false }: { canvasId: string; guest?: boolean }) {
   const canvas = useStore((s) => s.canvas)
   const notFound = useStore((s) => s.canvasNotFound)
   /* read once: later navigations rewrite ?frame= as the flow moves on */
@@ -24,13 +26,13 @@ export function PrototypePage({ canvasId }: { canvasId: string }) {
   const t = useT()
 
   useEffect(() => {
-    connect(canvasId)
+    connect(canvasId, guest)
     return () => {
       disconnect()
       useStore.getState().setCanvas(null)
       useStore.getState().setCanvasNotFound(false)
     }
-  }, [canvasId])
+  }, [canvasId, guest])
 
   if (notFound)
     return (
