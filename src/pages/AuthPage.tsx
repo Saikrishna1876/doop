@@ -139,12 +139,8 @@ const SSO_ERROR_MESSAGES: Record<string, PlainMessageKey> = {
    the message is what is shown. */
 
 /** Keep literal server errors and translate message keys when the form renders. */
-type AuthError = string | { key: PlainMessageKey }
+type AuthError = string | { key: PlainMessageKey; cause?: AuthClientError }
 type AuthNotice = PlainMessageKey | { email: string }
-
-function authFailure(error: AuthClientError, fallback: PlainMessageKey): AuthError {
-  return authErrorMessage(error, { key: fallback }, { key: 'auth.unreachable' })
-}
 
 function ssoErrorFromUrl(): AuthError | null {
   const params = new URLSearchParams(location.search)
@@ -333,7 +329,7 @@ export function AuthPage({
         ...ssoRedirects(provider),
         errorCallbackURL: SIGN_IN_PATH + withoutSignInError(location.search),
       })
-      if (res.error) setError(authFailure(res.error, 'auth.startFailed'))
+      if (res.error) setError({ key: 'auth.startFailed', cause: res.error })
     } catch {
       setError({ key: NETWORK_ERROR })
     } finally {
@@ -381,7 +377,7 @@ export function AuthPage({
         const res = await authClient.resetPassword({ newPassword: password, token: resetToken ?? '' })
         if (res.error) {
           /* a platform error must not be reported as an expired link */
-          setError(authFailure(res.error, 'auth.resetLinkInvalid'))
+          setError({ key: 'auth.resetLinkInvalid', cause: res.error })
         } else {
           history.replaceState(null, '', SIGN_IN_PATH)
           switchMode('signin')
@@ -417,7 +413,7 @@ export function AuthPage({
           setError({ key: 'auth.signupDisabled' })
           setSuggestMode('signin')
         } else {
-          setError(authFailure(res.error, 'auth.somethingWentWrong'))
+          setError({ key: 'auth.somethingWentWrong', cause: res.error })
         }
       } else if (res.data?.user) {
         /* signup with verification required: the account exists but there is
@@ -618,7 +614,9 @@ export function AuthPage({
         {notice && <Callout>{typeof notice === 'string' ? t(notice) : t('auth.verifyEmailSent', notice)}</Callout>}
         {error && (
           <Callout tone="error">
-            {typeof error === 'string' ? error : t(error.key)}
+            {typeof error === 'string'
+              ? error
+              : authErrorMessage(error.cause ?? {}, t(error.key), t('auth.unreachable'))}
             {suggestMode && (
               <Button
                 variant="link"
