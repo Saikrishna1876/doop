@@ -58,10 +58,8 @@ import { DOOP_ATTR } from '../../shared/doopAttrs'
 let overlay = false
 
 function notifyFrameUpdated(): void {
-  postToEditor({
-    type: 'doop:frame-updated',
-    transparentOverlayScheme: overlay ? transparentOverlayScheme() : undefined,
-  })
+  const scheme = overlay ? transparentOverlayScheme() : undefined
+  postToEditor({ type: 'doop:frame-updated', transparentOverlayScheme: scheme })
 }
 
 /* transitionstart fires before this frame's animation callbacks. Read the next frame,
