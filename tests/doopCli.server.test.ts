@@ -768,8 +768,9 @@ describe('the doop CLI', () => {
   it.skipIf(!findBrowserPath())(
     'writes a screenshot and an export to disk',
     async () => {
-      const shot = await doop(['screenshot', 'designs/hero.html'])
+      const shot = await doop(['screenshot', 'designs/hero.html', '--delay-ms', '0'])
       expect(shot.code).toBe(0)
+      expect(shot.stdout).toContain('0 ms delay')
       expect(shot.stdout).toContain(join('.doop', 'shots', 'hero.png'))
       expect(readFileSync(join(work, '.doop/shots/hero.png')).subarray(1, 4).toString()).toBe('PNG')
 

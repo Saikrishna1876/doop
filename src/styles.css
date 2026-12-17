@@ -451,7 +451,7 @@
      shadcn tokens above resolve through these, so only the primitives and
      the shadows are redefined. */
   --paper: #141414;
-  --canvas: var(--paper);
+  --canvas: #2e2e2e;
   --paper-deep: #2a2a2a;
   --surface: #1c1c1c;
   --sub: #242424;

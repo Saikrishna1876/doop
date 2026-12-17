@@ -121,8 +121,12 @@ in a browser does not show its components. To see the real page:
 
 ```bash
 doop screenshot designs/hero.html   # a PNG of the frame as it renders
+doop screenshot designs/hero.html --delay-ms 1500   # let an entrance animation finish
 doop expand designs/hero.html       # the frame with components and tokens written out, in .doop/expanded/
 ```
+
+Frame screenshots wait 120 ms after the frame and fonts load. Set `--delay-ms` to a whole number from
+0 to 10000 to replace that wait. Each screenshot starts a fresh render, so the delay is approximate.
 
 The expanded file is for reading and for implementing a design as code. It is generated: `doop push` refuses
 it. `doop pull --ready --expand` fetches the frames a person marked ready for dev together with their expanded

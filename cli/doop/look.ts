@@ -48,7 +48,11 @@ function outputPath(context: Context, frame: FrameRef, ext: string, dir: string,
 }
 
 export async function screenshot(context: Context): Promise<Outcome> {
-  const ref = need(context.args[0], 'a frame', 'usage: doop screenshot <frame or file> [-o file.png] [--scale 2]')
+  const ref = need(
+    context.args[0],
+    'a frame',
+    'usage: doop screenshot <frame or file> [-o file.png] [--scale 2] [--delay-ms 1500]',
+  )
   const element = context.flags.element?.trim()
   const selector = context.flags.selector?.[0]?.trim()
   if (element === '' || selector === '') throw usage('--element and --selector need a value')
@@ -60,6 +64,8 @@ export async function screenshot(context: Context): Promise<Outcome> {
     : undefined
   const component = trackedComponent(context.project, base)
   if (component && crop) throw usage('only frames support --element and --selector')
+  const delayMs = numberFlag(context.flags['delay-ms'], 'delay-ms')
+  if (component && delayMs !== undefined) throw usage('--delay-ms applies only to frame screenshots')
   /* a component's file shows its preview: the default instance on a sheet */
   const frame: FrameRef = component ? { id: component.id, name: component.meta.name } : await context.resolveFrame(ref)
   const scale = numberFlag(context.flags.scale, 'scale')
@@ -73,6 +79,7 @@ export async function screenshot(context: Context): Promise<Outcome> {
         ...(scale ? { scale } : {}),
         element_id: element,
         selector,
+        ...(delayMs !== undefined ? { delay_ms: delayMs } : {}),
       })
   context.heard(result)
   const [image] = result.files

@@ -2,7 +2,7 @@ import { env } from '../env.ts'
 import express from 'express'
 import { fromNodeHeaders } from 'better-auth/node'
 import { store } from '../store.ts'
-import { getImage } from '../previews.ts'
+import { cachedCapture, getImage } from '../previews.ts'
 import { LayerNotFoundError, layerRefFromQuery, layerSelector } from '../layerExport.ts'
 import { addCanvasFont, uploadedFontResult } from '../canvasFontUpload.ts'
 import { MAX_FONT_BYTES } from '../../shared/fonts.ts'
@@ -25,6 +25,11 @@ export function mountAssetsRoutes(app: express.Express) {
      one frame's html when it starts (store.renderableFrame) */
     const frame = store.getFrame(id)
     if (!frame) return res.status(404).end()
+    if (ext === 'png' && typeof req.query.capture === 'string') {
+      const png = await cachedCapture(frame, req.query.capture)
+      if (!png) return res.status(404).end()
+      return res.type('png').set('Cache-Control', 'public, max-age=60').send(png)
+    }
 
     /* ?element=<data-doop-id> or ?selector=<css>: one layer, cut from the render */
     const layer = layerRefFromQuery(req.query)

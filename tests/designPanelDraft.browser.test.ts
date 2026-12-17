@@ -58,21 +58,26 @@ describe.skipIf(!findBrowserPath())('Design panel drafts', () => {
     expect(colors).toEqual(['rgb(255, 255, 0)', 'blue'])
   })
 
-  it('saves a frame width to the original frame when picking another frame title', async () => {
+  it('keeps the inspector open and saves the width to the original frame when switching frames', async () => {
     const one = canvasFrame({ id: 'one', name: 'One', x: 0, y: 40, width: 200, height: 120 })
     const two = canvasFrame({ id: 'two', name: 'Two', x: 280, y: 40, width: 240, height: 120 })
     await openCanvasPage(page, [one, two])
     const title = (name: string) => `div:has(iframe[title="${name}"]) > [data-frame-title]`
     await page.click(title('One'))
     const width = 'input[aria-label="Width"]'
-    await page.waitForSelector(width)
+    const inspector = await page.waitForSelector(`[data-slot="panel"]:has(${width})`)
     const updates = captureFrameUpdates(page)
     await page.click(width, { count: 3 })
     await page.keyboard.sendCharacter('220')
 
     await page.click(title('Two'))
     await page.waitForFunction((field) => document.querySelector<HTMLInputElement>(field)?.value === '240', {}, width)
+    expect(await inspector!.evaluate((panel) => panel.isConnected)).toBe(true)
     await expect.poll(() => updates).toMatchObject([{ path: '/api/frames/one', patch: { width: 220 } }])
+
+    await page.click('[data-row-key="one"]')
+    await page.waitForFunction((field) => document.querySelector<HTMLInputElement>(field)?.value === '220', {}, width)
+    expect(await inspector!.evaluate((panel) => panel.isConnected)).toBe(true)
   })
 
   it.each(['title', 'surface'])(

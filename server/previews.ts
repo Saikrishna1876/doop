@@ -1,3 +1,4 @@
+import { nanoid } from 'nanoid'
 import { env } from './env.ts'
 import type { Frame } from '../shared/types.ts'
 import * as thumbs from './thumbs.ts'
@@ -59,8 +60,7 @@ export type ImageResult = { status: 'ok'; buf: Buffer } | { status: 'rate-limite
 export async function getImage(frame: Frame, req: ImageRequest): Promise<ImageResult> {
   const preview = req.preview && req.ext === 'jpg'
   const key = imageKey(frame.id, req.ext, req.scale, req.ext === 'jpg' ? req.quality : '', preview, req.layer)
-  const cached = imgCache.get(key)
-  let pending = cached && stampCurrent(frame, cached.stamp) && Date.now() - cached.at < IMG_CACHE_MS ? cached.buf : null
+  let pending = cachedImage(frame, key)
 
   /* previews first try the persisted thumbnail: survives redeploys, serves
      instantly even when stale (thumbs revalidates in the background), and
@@ -115,6 +115,23 @@ function imageKey(
  *  cached serve instead of a second render against the per-IP budget. */
 export function primeImage(frame: Frame, scale: number, png: Buffer, stamp: RenderStamp): void {
   remember(imageKey(frame.id, 'png', scale, '', false), Promise.resolve(png), stamp)
+}
+
+/** A timed capture belongs to just one chat card. A public request can only
+ *  retrieve the existing PNG, never start a delayed render. */
+export function cacheCapture(frame: Frame, png: Buffer, stamp: RenderStamp): string {
+  const id = nanoid()
+  remember(`capture:${frame.id}:${id}`, Promise.resolve(png), stamp)
+  return `${env.BETTER_AUTH_URL}/i/${frame.id}.png?capture=${id}`
+}
+
+export function cachedCapture(frame: Frame, id: string): Promise<Buffer> | undefined {
+  return cachedImage(frame, `capture:${frame.id}:${id}`)
+}
+
+function cachedImage(frame: Frame, key: string): Promise<Buffer> | undefined {
+  const cached = imgCache.get(key)
+  if (cached && stampCurrent(frame, cached.stamp) && Date.now() - cached.at < IMG_CACHE_MS) return cached.buf
 }
 
 function remember(key: string, pending: Promise<Buffer>, stamp: RenderStamp) {

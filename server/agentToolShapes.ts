@@ -10,6 +10,7 @@ import { MAX_GUIDELINE_CHARS, MAX_GUIDELINE_TITLE_CHARS } from './actions.ts'
 import { BACKGROUND_SLOTS, BACKGROUND_STYLES, BACKGROUND_TONES } from './backgrounds.ts'
 import { FIT_AXES, FIT_ON } from './frameFit.ts'
 import { IMAGE_ASPECTS, IMAGE_QUALITIES } from './imageGen.ts'
+import { DEFAULT_CAPTURE_DELAY_MS, MAX_CAPTURE_DELAY_MS } from './renderLimits.ts'
 
 /**
  * The parameters of every tool that MCP agents (server/mcp.ts) and the Doop Agent (server/resident.ts) both call,
@@ -23,6 +24,26 @@ import { IMAGE_ASPECTS, IMAGE_QUALITIES } from './imageGen.ts'
 /** A tool's parameters by name: what MCP registers and the Doop Agent turns into an object schema. */
 export type ToolShape = Record<string, z.ZodType>
 
+const LAYER_PARAMS = {
+  frame_id: z.string(),
+  element_id: z.string().trim().optional().describe("The element's data-doop-id, stable across edits"),
+  selector: z.string().max(MAX_LAYER_SELECTOR_CHARS).trim().optional().describe('CSS selector, first match'),
+}
+
+/** MCP calls this get_frame_screenshot and also accepts scale. */
+export const FRAME_SCREENSHOT_SHAPE = {
+  ...LAYER_PARAMS,
+  delay_ms: z
+    .number()
+    .int()
+    .min(0)
+    .max(MAX_CAPTURE_DELAY_MS)
+    .optional()
+    .describe(
+      `Milliseconds to wait after the frame and fonts load (default ${DEFAULT_CAPTURE_DELAY_MS}, 0 skips the wait). Try 1500 if a screenshot catches an animation mid-transition. Each capture starts the frame from scratch.`,
+    ),
+}
+
 const pageId = (description: string) => z.string().optional().describe(description)
 
 const exportScale = (description: string) =>
@@ -31,12 +52,6 @@ const exportScale = (description: string) =>
 const messageToTheTeam = (description: string) => z.string().min(1).max(MAX_AGENT_FEEDBACK_CHARS).describe(description)
 
 const toolInvolved = z.string().max(80).optional().describe('The Doop tool involved, if any (e.g. "edit_frame_html").')
-
-export const LAYER_PARAMS = {
-  frame_id: z.string(),
-  element_id: z.string().trim().optional().describe("The element's data-doop-id, stable across edits"),
-  selector: z.string().max(MAX_LAYER_SELECTOR_CHARS).trim().optional().describe('CSS selector, first match'),
-}
 
 export const TOOL_SHAPES = {
   search_inspiration: {

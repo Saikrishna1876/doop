@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { en } from '../src/lib/i18n/en'
 import { ptBR } from '../src/lib/i18n/pt-BR'
+import { ru } from '../src/lib/i18n/ru'
 import { zhCN } from '../src/lib/i18n/zh-CN'
 import type { Catalog, MessageKey } from '../src/lib/i18n'
 
@@ -47,7 +48,7 @@ function entries(catalog: Catalog): [string, Message][] {
 }
 
 function placeholders(message: Message): string[] {
-  const text = typeof message === 'string' ? message : `${message.one} ${message.other}`
+  const text = typeof message === 'string' ? message : Object.values(message).join(' ')
   return [...new Set([...text.matchAll(/\{(\w+)\}/g)].map((match) => match[1] ?? ''))].sort()
 }
 
@@ -56,6 +57,7 @@ describe('catalogs', () => {
   it.each([
     ['pt-BR', ptBR],
     ['zh-CN', zhCN],
+    ['ru', ru],
   ] as const)(
     'gives %s the same keys, the same plural shape and the same placeholders as English',
     (_locale, catalog) => {
@@ -80,6 +82,20 @@ describe('translateIn', () => {
     )
     expect(i18n.translateIn('zh-CN', 'settings.meterLeft', { left: 2, count: 5 })).toBe('剩余 2 / 5 次免费任务。')
     expect(i18n.translateIn('zh-CN', 'settings.meterLeft', { left: 1, count: 1 })).toBe('剩余 1 / 1 次免费任务。')
+  })
+
+  it.each([
+    [0, 'фреймов'],
+    [1, 'фрейм'],
+    [2, 'фрейма'],
+    [5, 'фреймов'],
+    [11, 'фреймов'],
+    [14, 'фреймов'],
+    [21, 'фрейм'],
+    [22, 'фрейма'],
+    [25, 'фреймов'],
+  ])('uses the Russian form for %i frames', (count, noun) => {
+    expect(i18n.translateIn('ru', 'home.frames', { count })).toBe(`${count} ${noun}`)
   })
 
   it('falls back to English, then to the key, instead of rendering a blank', () => {
@@ -109,6 +125,15 @@ describe('locale', () => {
     await i18n.initLocale()
     expect(fetch).not.toHaveBeenCalled()
     expect(i18n.getLocale()).toBe('pt-BR')
+  })
+
+  it('applies Russian as the server default and lets the browser override it', async () => {
+    serverSays({ defaultLocale: 'ru' })
+    await i18n.initLocale()
+    expect(document.documentElement.lang).toBe('ru')
+    expect(i18n.t('shell.logOut')).toBe('Выйти')
+    i18n.setLocale('en')
+    expect(i18n.t('shell.logOut')).toBe('Log out')
   })
 
   it('applies zh-CN when the server sets it as default', async () => {

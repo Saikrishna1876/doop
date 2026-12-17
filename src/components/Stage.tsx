@@ -301,15 +301,21 @@ export function Stage({
 
   const frameZoom = useMemo(() => visibleFrameZoom(), [])
   const settleTimer = useRef(0)
-  const scheduleZoom = useCallback(() => {
-    window.clearTimeout(settleTimer.current)
-    frameZoom.cancel()
-    settleTimer.current = window.setTimeout(() => {
-      const next = layoutZoomFor(useCamera.getState().viewport.zoom, MAX_ZOOM)
-      if (!FRAME_DOCUMENTS_TAKE_ZOOM_AS_DENSITY) setLayoutZoom(next)
-      else if (ref.current && worldRef.current) void frameZoom.settle(ref.current, worldRef.current, next)
-    }, 250)
-  }, [frameZoom])
+  const scheduleZoom = useCallback(
+    (atLimit = false) => {
+      window.clearTimeout(settleTimer.current)
+      frameZoom.cancel()
+      settleTimer.current = window.setTimeout(
+        () => {
+          const next = layoutZoomFor(useCamera.getState().viewport.zoom, MAX_ZOOM)
+          if (!FRAME_DOCUMENTS_TAKE_ZOOM_AS_DENSITY) setLayoutZoom(next)
+          else if (ref.current && worldRef.current) void frameZoom.settle(ref.current, worldRef.current, next)
+        },
+        atLimit ? 0 : 250,
+      )
+    },
+    [frameZoom],
+  )
 
   /* Viewport → DOM without React: no component subscribes to the viewport, so
      pan/zoom never renders anything. A camera subscription writes the world
@@ -373,10 +379,14 @@ export function Stage({
       if (s.connected && !prev.connected && ref.current) sendViewport(vp, ref.current)
       if (s.viewOptions.pixelGrid !== prev.viewOptions.pixelGrid) apply(vp)
     })
-    const unsubCamera = useCamera.subscribe(({ viewport }) => {
+    const unsubCamera = useCamera.subscribe(({ viewport }, { viewport: prev }) => {
+      // Wheel momentum can keep arriving at the zoom limit. An unchanged
+      // view must not cancel the sharper paint that's already on its way.
+      if (viewport.zoom === prev.zoom && viewport.x === prev.x && viewport.y === prev.y) return
       apply(viewport)
       if (ref.current) sendViewport(viewport, ref.current)
-      scheduleZoom()
+      // At maximum magnification there's no next zoom-in step to wait for.
+      scheduleZoom(viewport.zoom === MAX_ZOOM && prev.zoom !== MAX_ZOOM)
     })
     return () => {
       unsub()

@@ -10,8 +10,10 @@ HTML/CSS engine (Stylo + Taffy + Parley), compiled into the app as a static libr
 - **SwiftUI**: email/password sign-in and registration, Google / Microsoft / SSO and native
   Sign in with Apple (whichever the server advertises on `/api/oidc-config`), canvas library, search,
   workspace filtering, canvas creation/rename/duplicate/delete, navigation,
-  account/server settings, frame list and properties, HTML editing, frame and
-  element comments, agent tasks, sharing, and PNG/HTML export.
+  account/server settings, frame list and properties, frame and element comments,
+  agent tasks, sharing, and PNG/HTML export. Frame properties shows read-only HTML
+  that you can scroll, select and copy. Save sends only changes to the name,
+  width and height.
 - **Swift networking**: `DoopClient` talks to the existing REST API using session
   cookies. `CanvasModel` owns the canvas state and its authenticated WebSocket room,
   including reconnection, frame updates, agent tasks, comments and presence.
@@ -436,7 +438,7 @@ The library and canvas use floating capsule controls with native Liquid Glass on
 iOS 26+, material on older systems, and an opaque accessible fallback when Reduce
 Transparency is enabled. The canvas renders underneath the controls; Fit reserves
 space for the top-right vertical tool rail and bottom prompt. Undo at the top of
-that rail reverses this session's saved frame additions, property/HTML edits,
+that rail reverses this session's saved frame additions, property and element edits,
 moves and deletions through the normal API. Failed edits do not enter history,
 and a failed undo remains available to retry. Inspection is always active.
 Canvas layers are clipped at the native view boundary, below the header, even

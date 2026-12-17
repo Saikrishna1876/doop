@@ -24,6 +24,7 @@ export const OPTIONS = {
   create: { type: 'string' },
   format: { type: 'string' },
   scale: { type: 'string' },
+  'delay-ms': { type: 'string' },
   quality: { type: 'string' },
   selector: { type: 'string', multiple: true },
   element: { type: 'string' },
@@ -63,6 +64,7 @@ export interface Flags {
   create?: string
   format?: string
   scale?: string
+  'delay-ms'?: string
   quality?: string
   selector?: string[]
   element?: string

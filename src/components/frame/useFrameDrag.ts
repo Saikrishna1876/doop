@@ -139,13 +139,15 @@ export function useFrameDrag({
     if (togglesElement) {
       /* the frame stays selected: a drag moves it, a click picks */
     } else if (mode === 'move' && e.shiftKey && !e.altKey) {
-      useStore.getState().toggleSelect(frame.id)
+      s.toggleSelect(frame.id, { keepInspector: panelOnClick })
       if (!useStore.getState().selectedIds.includes(frame.id)) return
     } else if (!useStore.getState().selectedIds.includes(frame.id)) {
       /* clicking a frame already in a group keeps the group — the drag
          moves all of them */
       const panelShowing = useStore.getState().elementPanelOpen && !!useStore.getState().selectedElement
-      s.select(frame.id)
+      /* Selection changes on press. Keep the Inspector mounted through
+         release, when a title click would otherwise open it again. */
+      s.select(frame.id, { keepInspector: panelOnClick })
       /* a standalone shape is the whole of its shell: with the element panel
          up, the press picks it at once, so the panel swaps to it in place
          instead of closing until the click's probe answers a beat later */

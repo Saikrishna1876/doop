@@ -50,7 +50,7 @@ import {
   PROTOTYPES,
   SYSTEM_FIRST,
 } from './guide.ts'
-import { LAYER_PARAMS, TOOL_SHAPES, type SharedToolName, type ToolShape } from './agentToolShapes.ts'
+import { FRAME_SCREENSHOT_SHAPE, TOOL_SHAPES, type SharedToolName, type ToolShape } from './agentToolShapes.ts'
 import { z } from 'zod'
 import { plainWording } from './zodWording.ts'
 import {
@@ -1494,10 +1494,9 @@ const SHARED_PARAMETERS = {
   export_layer: residentParameters(TOOL_SHAPES.export_layer),
 } satisfies Record<SharedToolName, z.ZodObject>
 
+const SCREENSHOT_FRAME_PARAMETERS = residentParameters(FRAME_SCREENSHOT_SHAPE)
 /* screenshot_component is the Doop Agent's preview of get_component_preview, which has no shared shape */
 const SCREENSHOT_COMPONENT_PARAMETERS = residentParameters({ component: z.string(), props: previewProps })
-
-const SCREENSHOT_FRAME_PARAMETERS = residentParameters(LAYER_PARAMS)
 
 const TOOLS: Anthropic.Tool[] = [
   {
@@ -1789,9 +1788,9 @@ TOOLS.push({
 const TOOL_PARAMETERS = new Map<string, z.ZodObject>(
   [
     ...Object.entries(SHARED_PARAMETERS),
+    ['screenshot_frame', SCREENSHOT_FRAME_PARAMETERS] as const,
     ...COMPONENT_TOOLS.map((tool) => [tool.name, residentParameters(tool.shape)] as const),
     ['screenshot_component', SCREENSHOT_COMPONENT_PARAMETERS] as const,
-    ['screenshot_frame', SCREENSHOT_FRAME_PARAMETERS] as const,
   ].map(([name, parameters]) => [name, parameters.loose()]),
 )
 
@@ -1956,9 +1955,9 @@ function imageBlocks(image: Buffer, big: boolean, note: string): ImageBlocks {
   ]
 }
 
-async function frameImageBlocks(f: Frame, layer?: string): Promise<ImageBlocks> {
+async function frameImageBlocks(f: Frame, delayMs?: number, layer?: string): Promise<ImageBlocks> {
   const shot = shotOf(f)
-  const image = await renderFrame(f, shot.scale, { ...shot.opts, layer })
+  const image = await renderFrame(f, shot.scale, { ...shot.opts, delayMs, layer })
   const note = layer
     ? `Cropped to ${layer}. Take a whole-frame screenshot to clear the check.`
     : f.height > MAX_SHOT_HEIGHT
@@ -2732,6 +2731,7 @@ async function runResidentTool(
         return ok(JSON.stringify(urls))
       }
       case 'screenshot_frame': {
+        const { delay_ms } = block.input as { delay_ms?: number }
         const f = readableFrame(input.frame_id)
         if (!f) return fail(FRAME_NOT_READABLE)
         const layer = screenshotLayer(f, input.element_id, input.selector)
@@ -2739,7 +2739,7 @@ async function runResidentTool(
            screenshot entirely and point it at the textual surfaces, while
            keeping the verified-frames bookkeeping coherent */
         const blocks = runState.vision
-          ? await frameImageBlocks(f, layer)
+          ? await frameImageBlocks(f, delay_ms, layer)
           : `Screenshot skipped: the selected model cannot view images. Frame "${f.name}" is ${f.width}×${f.height}px. Verify your work with get_frame_html and inspect_frame instead.`
         if (!layer) noteFrameScreenshot(runState, f.id, (componentId) => frameShows(canvasId, f.id, componentId))
         return ok(blocks)

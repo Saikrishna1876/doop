@@ -120,6 +120,24 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+it('checks the capture delay before rendering a frame for the agent', async () => {
+  const state = runState()
+  const invalid = await resident.execTool(
+    call('screenshot_frame', { frame_id: notesId, delay_ms: -1 }),
+    canvasId,
+    actor(),
+    state,
+  )
+  expect(invalid.is_error).toBe(true)
+  expect(screenshot.renderFrame).not.toHaveBeenCalled()
+  await exec(state, 'screenshot_frame', { frame_id: notesId, delay_ms: 1500 })
+  expect(screenshot.renderFrame).toHaveBeenCalledWith(
+    expect.objectContaining({ id: notesId }),
+    1,
+    expect.objectContaining({ delayMs: 1500 }),
+  )
+})
+
 describe('what a run still has to check', () => {
   it('checks a component change with one look at any frame showing it', async () => {
     const state = runState()
