@@ -145,18 +145,8 @@ function stillPending(img: HTMLImageElement): boolean {
    snapshot taken then carried a srcset image with no src at all, and an
    object URL as the bare `blob:` address, which the parent cannot fetch. An
    image that failed has settled too: the parent finds that out for itself. */
-async function imagesSettled(): Promise<void> {
-  const deadline = AbortSignal.timeout(SNAPSHOT_TIMEOUT_MS)
-  for (;;) {
-    deadline.throwIfAborted()
-    const pending = Array.from(document.images).filter(stillPending)
-    if (!pending.length) return
-    await waitForImages(pending, deadline)
-    // A design's own load handler may have added another image.
-  }
-}
-
-async function waitForImages(images: HTMLImageElement[], deadline: AbortSignal): Promise<void> {
+async function imagesSettled(deadline = AbortSignal.timeout(SNAPSHOT_TIMEOUT_MS)): Promise<void> {
+  deadline.throwIfAborted()
   const waiting = new Map<HTMLImageElement, () => void>()
   // Removing an image or its source can cancel a request without firing an event.
   const observer = new MutationObserver(() => {
@@ -170,7 +160,8 @@ async function waitForImages(images: HTMLImageElement[], deadline: AbortSignal):
   }
   deadline.addEventListener('abort', stop)
   const waits: Promise<void>[] = []
-  for (const img of images) {
+  for (const img of document.querySelectorAll('img')) {
+    if (!stillPending(img)) continue
     waits.push(
       new Promise((resolve) => {
         let grace: number | null = null
@@ -201,6 +192,8 @@ async function waitForImages(images: HTMLImageElement[], deadline: AbortSignal):
     deadline.removeEventListener('abort', stop)
     stop()
   }
+  /* a design's own load handler may have added another image: look again */
+  if (waits.length) await imagesSettled(deadline)
 }
 
 function snapshotNow(): Promise<string | null> {

@@ -63,23 +63,20 @@ export function limitPreviewAnimation(isEditing: () => boolean): void {
       // Sleep through skipped refreshes. Wake for the next eligible paint,
       // or as soon as someone selects or edits this frame.
       const timer = nativeSetTimeout(resume, Math.max(0, nextPreviewFrame - performance.now() - refreshLookahead))
-      function resume(): void {
+      function stopWaiting(): void {
         nativeClearTimeout(timer)
         waiting.delete(id)
-        schedule()
+      }
+      function resume(): void {
+        stopWaiting()
+        const next = nativeRequestFrame(run)
+        pending.set(id, () => nativeCancelFrame(next))
       }
       waiting.set(id, resume)
-      pending.set(id, () => {
-        nativeClearTimeout(timer)
-        waiting.delete(id)
-      })
+      pending.set(id, stopWaiting)
     }
-    function schedule(): void {
-      const nativeId = nativeRequestFrame(run)
-      pending.set(id, () => nativeCancelFrame(nativeId))
-    }
+    // Until deferred, the browser can cancel the original handle directly.
     const id = nativeRequestFrame(run)
-    pending.set(id, () => nativeCancelFrame(id))
     return id
   }
 
