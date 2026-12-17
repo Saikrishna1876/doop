@@ -346,14 +346,14 @@ export function LayersPanel({
     ? rowKey(selectedElement.frameId, selectedElement.selector)
     : (rows.find((r) => isRoot(r) && r.frame.id === selectedId)?.key ?? selectedId)
 
-  /* a layer row opens the element properties panel; a frame row closes it
-     and leaves the frame's own inspector to the frame-name click */
+  /* A layer row opens element properties. A frame row updates the frame
+     Inspector if it's already open. */
   function pick(row: VisibleRow, toggle = false) {
     const s = useStore.getState()
     /* ⌘/Ctrl-click on a frame or a canvas shape adds it to the selection,
        or drops it, as ⇧-click does on the canvas */
     if (toggle && isRoot(row)) {
-      s.toggleSelect(row.frame.id)
+      s.toggleSelect(row.frame.id, { keepInspector: row.kind === 'frame' })
       return
     }
     /* ⌘/Ctrl-click adds a layer to the frame's picked set, or drops it */
@@ -361,7 +361,7 @@ export function LayersPanel({
       s.toggleElement({ frameId: row.frame.id, selector: row.node.selector })
       return
     }
-    s.select(row.frame.id)
+    s.select(row.frame.id, { keepInspector: row.kind === 'frame' })
     /* a plain click narrows a multi-element pick to this row, as on the canvas */
     s.pickElement(row.kind === 'node' ? { frameId: row.frame.id, selector: row.node.selector } : null, true)
   }
@@ -385,7 +385,7 @@ export function LayersPanel({
     if (isRoot(anchor) && isRoot(row)) {
       /* the layers of an expanded frame between two root rows are not part of it */
       const ids = between.filter(isRoot).map((r) => r.frame.id)
-      s.selectMany([...ids.filter((id) => id !== row.frame.id), row.frame.id])
+      s.selectMany([...ids.filter((id) => id !== row.frame.id), row.frame.id], { keepInspector: row.kind === 'frame' })
       /* an element pick clears, as a plain root click clears it */
       s.pickElement(null, true)
       return true

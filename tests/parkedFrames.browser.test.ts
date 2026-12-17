@@ -2,6 +2,7 @@ import { afterAll, beforeEach, describe, expect, it } from 'vitest'
 import type { Page } from 'puppeteer-core'
 import { findBrowserPath } from '../server/screenshot'
 import { fixtureUrl, pagePerTest } from './browser'
+import { MAX_ZOOM } from '../src/lib/layoutZoom'
 import type { ElementComment, Frame } from '../shared/types'
 
 /* A frame far off screen is parked (useParkedFrames): its iframe waits outside the world the camera moves, laid out
@@ -116,6 +117,29 @@ describe.skipIf(!findBrowserPath())('frames far off screen', { timeout: 30_000 }
     await page.evaluate(() => window.rulersHarness.viewport({ x: -3900, y: 40, zoom: 1 }))
     await expect.poll(() => density('far')).toBe(1)
     expect(await density('near')).toBe(2)
+  })
+
+  it('sharpens at the zoom limit even while wheel events keep arriving', async () => {
+    const near = await doc('near')
+    await near.waitForSelector('[data-doop-id="aaaaaa"]')
+    // Keep the text at (100, 50) on screen as we hit the limit.
+    await page.evaluate(
+      (zoom) => window.rulersHarness.viewport({ x: 100 - 100 * zoom, y: 80 - 50 * zoom, zoom }),
+      MAX_ZOOM,
+    )
+    await page.waitForFunction(
+      (zoom) => {
+        document
+          .querySelector('.stage')!
+          .dispatchEvent(new WheelEvent('wheel', { ctrlKey: true, deltaY: -40, clientX: 100, clientY: 120 }))
+        return Number(document.querySelector<HTMLIFrameElement>('iframe[title="near"]')!.style.zoom) === zoom
+      },
+      { timeout: 3000 },
+      MAX_ZOOM,
+    )
+    await near.waitForFunction((zoom) => devicePixelRatio === zoom, {}, MAX_ZOOM)
+    expect(await near.evaluate(() => [innerWidth, innerHeight])).toEqual([600, 400])
+    expect(await parked('far')).toBe(true)
   })
 
   it('parks a far frame laid out at its size, and brings it back with the same document', async () => {

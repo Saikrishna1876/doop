@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.17.1](https://github.com/doop-design/doop/compare/desktop-v0.17.0...desktop-v0.17.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **desktop:** give the macOS app its own keychain item ([#891](https://github.com/doop-design/doop/issues/891)) ([c1a545b](https://github.com/doop-design/doop/commit/c1a545b000ec303027700faebe9bd14f3b7b642f))
+* **desktop:** use Chromium for Linux pinch zoom and enable Windows touchpad zoom ([#897](https://github.com/doop-design/doop/issues/897)) ([81a5ce0](https://github.com/doop-design/doop/commit/81a5ce04322e26233f95e9ded10a3c3d5627ae72))
+
 ## [0.17.0](https://github.com/doop-design/doop/compare/desktop-v0.16.0...desktop-v0.17.0) (2026-12-13)
 
 

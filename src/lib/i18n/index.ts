@@ -1,6 +1,7 @@
 import { en } from './en'
 import { ptBR } from './pt-BR'
 import { zhCN } from './zh-CN'
+import { ru } from './ru'
 import { getLocale, useLocale, type Locale } from './locale'
 
 export {
@@ -21,8 +22,13 @@ export {
 type En = typeof en
 type Namespace = keyof En
 
-/** A message with a {count} that reads differently for one and for many. */
-export type PluralMessage = { readonly one: string; readonly other: string }
+/** Plural categories follow Intl.PluralRules. Unspecified forms use other. */
+export type PluralMessage = {
+  readonly one: string
+  readonly few?: string
+  readonly many?: string
+  readonly other: string
+}
 type Message = string | PluralMessage
 
 type Widen<M> = M extends string ? string : PluralMessage
@@ -62,7 +68,7 @@ export type PlainMessageKey = { [K in MessageKey]: [ParamsOf<MessageOf<K>>] exte
 
 export type Translate = <K extends MessageKey>(key: K, ...vars: VarsArg<K>) => string
 
-const catalogs: Record<Locale, Catalog> = { en, 'pt-BR': ptBR, 'zh-CN': zhCN }
+const catalogs: Record<Locale, Catalog> = { en, 'pt-BR': ptBR, 'zh-CN': zhCN, ru }
 
 type Vars = Record<string, string | number>
 
@@ -75,7 +81,9 @@ function lookup(catalog: Catalog, key: string): Message | undefined {
 function pick(message: Message, locale: Locale, vars: Vars | undefined): string {
   if (typeof message === 'string') return message
   const count = Number(vars?.count ?? 0)
-  return new Intl.PluralRules(locale).select(count) === 'one' ? message.one : message.other
+  const form = new Intl.PluralRules(locale).select(count)
+  if (form === 'one' || form === 'few' || form === 'many') return message[form] ?? message.other
+  return message.other
 }
 
 function fill(text: string, vars: Vars | undefined): string {

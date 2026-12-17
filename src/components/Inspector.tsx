@@ -88,6 +88,7 @@ export function Inspector({
   if (copyFrame !== frame.id) {
     setCopyFrame(frame.id)
     setHtmlCopy('idle')
+    setCopiedUrl(false)
   }
   /* the frame as it was when a scrub began: the drag previews in the store
      and this is what one undo step and one save are measured against */
@@ -124,8 +125,7 @@ export function Inspector({
     const mutation = beginMutation()
     const finish = beginFrameSave(frame.id)
     try {
-      const save = api.updateFrame(frame.id, { heightMode: mode })
-      const saved = await mutation.track(save)
+      const saved = await mutation.track(api.updateFrame(frame.id, { heightMode: mode }))
       if (!mutation.current()) return
       const store = useStore.getState()
       const current = store.canvas?.frames.find((item) => item.id === frame.id)
@@ -225,10 +225,10 @@ export function Inspector({
         <InspectorGroup title={t('inspector.groupDevelopment')}>
           <FrameApprovalControl key={frame.id} frame={frame} hasUnsavedChanges={saveState === 'dirty'} />
         </InspectorGroup>
-        <PropertyScrubContext.Provider value={boxScrub}>
-          {/* keyed by frame: a value typed for one frame is never committed to the next */}
+        {/* Reset the box drafts together so a typed value never carries over to another frame. */}
+        <PropertyScrubContext.Provider key={frame.id} value={boxScrub}>
           <InspectorGroup title={t('inspector.sectionPosition')}>
-            <div key={frame.id} className="grid grid-cols-2 gap-1.5">
+            <div className="grid grid-cols-2 gap-1.5">
               <NumberField
                 label={t('inspector.xPosition')}
                 prefix="X"
@@ -250,7 +250,7 @@ export function Inspector({
             </div>
           </InspectorGroup>
           <InspectorGroup title={t('inspector.sectionLayout')}>
-            <div key={frame.id} className="grid grid-cols-2 gap-1.5">
+            <div className="grid grid-cols-2 gap-1.5">
               <NumberField
                 label={t('inspector.width')}
                 prefix="W"

@@ -18,6 +18,7 @@
     "desktop/src-tauri/tauri.conf.json",
     "desktop/src-tauri-chromium/tauri.conf.json",
     "desktop/CHANGELOG.md",
+    "ios/CHANGELOG.md",
     "ios/BlitzKit/rust/tests/*.html",
     "ios/DerivedData*/",
     "ios/.build/",

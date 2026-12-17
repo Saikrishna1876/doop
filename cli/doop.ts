@@ -94,7 +94,10 @@ const COMMANDS: Record<string, Command> = {
   screenshot: {
     run: screenshot,
     summary: 'render a frame to a PNG and print its path',
-    usage: ['doop screenshot <frame, frame file or component file> [-o file.png] [--scale 2]'],
+    usage: [
+      'doop screenshot <frame or frame file> [-o file.png] [--scale 2] [--delay-ms 1500]',
+      'doop screenshot <component file> [-o file.png]',
+    ],
   },
   expand: {
     run: expand,

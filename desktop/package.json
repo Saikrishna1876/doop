@@ -1,13 +1,13 @@
 {
   "name": "doop-desktop",
   "private": true,
-  "version": "0.17.0",
+  "version": "0.17.1",
   "scripts": {
     "tauri": "tauri",
     "dev": "tauri dev",
     "build": "tauri build",
-    "dev:chromium": "cd src-tauri-chromium && bunx @tauri-apps/cli@3.0.0-alpha.6 dev",
-    "build:chromium": "cd src-tauri-chromium && bunx @tauri-apps/cli@3.0.0-alpha.6 build"
+    "dev:chromium": "cd src-tauri-chromium && bunx @tauri-apps/cli@3.0.0-alpha.7 dev",
+    "build:chromium": "cd src-tauri-chromium && bunx @tauri-apps/cli@3.0.0-alpha.7 build"
   },
   "devDependencies": {
     "@electron/universal": "3.0.6",

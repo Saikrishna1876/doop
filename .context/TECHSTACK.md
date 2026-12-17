@@ -13,7 +13,7 @@
 - Bun 1.4.5 - pinned via `packageManager` in `package.json`; used as the package manager and
   script runner, not as the server runtime.
 - Rust (stable) - `desktop/src-tauri`, the Tauri desktop shell, and `desktop/src-tauri-chromium`,
-  the same sources built on Chromium (CEF) for the macOS app.
+  the same sources built on Chromium (CEF) for the macOS and Linux apps.
 
 ## 2. Core Frameworks and Libraries
 
@@ -1238,7 +1238,7 @@
   since the iframe box snaps to whole pixels and only a whole k keeps every design size exact.
   Elsewhere (`FRAME_DOCUMENTS_TAKE_ZOOM_AS_DENSITY` false) each `FrameView` iframe undoes k (`zoom: 1/k`, `scale(k)`); `src/lib/layoutZoom.ts` snaps k to a
   float32 whose inverse multiplies back to exactly 1, since engines multiply zoom in float32.
-  WebKit (Safari, the Linux desktop app) rasterizes a composited layer at its CSS size, so a transform-only
+  WebKit (Safari) rasterizes a composited layer at its CSS size, so a transform-only
   scale went soft past 100%. Both engines tile what is on screen, so backing memory follows the
   viewport, not k. From 300% a 1px pixel grid fades in over the frames (full at 500%): the
   Stage draws it over the bare paper, under the world, and each frame draws its own over its
@@ -2120,7 +2120,7 @@
 - GitHub Actions:
   - Runners: Blacksmith (`doop-design` org, app at app.blacksmith.sh). CI on
     `blacksmith-4vcpu-ubuntu-2404` (the trivial gates on 2 vCPU), the macOS desktop, iOS and Android
-    builds on `blacksmith-12vcpu-macos-*`, the Linux desktop build on `blacksmith-4vcpu-ubuntu-2204`.
+    builds on `blacksmith-12vcpu-macos-*`, the Linux desktop build on `blacksmith-4vcpu-ubuntu-2404`.
     Windows builds, `cla.yml`, `release-please.yml` and the desktop `release` job stay on GitHub's
     runners (Blacksmith Windows is in beta; the rest are seconds long). `actions/cache` and the
     setup actions' caches go to Blacksmith's cache transparently; no `useblacksmith/*` actions.
@@ -2286,14 +2286,14 @@
   readable. Tests:
   `frameRuntimeBuild.test.ts`, `frameRuntimeCss.test.ts` and the `*Browser.test.ts` files that drive
   frames.
-- Chromium shell (the macOS app): `desktop/src-tauri-chromium` builds the same sources (its
-  `[[bin]]` and build script point into `desktop/src-tauri`) on Tauri 3.0.0-alpha.6 with
-  `tauri-runtime-cef` 3.0.0-alpha.7 (CEF 154, Chromium 154), so frame iframes render out of the
+- Chromium shell (the macOS and Linux apps): `desktop/src-tauri-chromium` builds the same sources (its
+  `[[bin]]` and build script point into `desktop/src-tauri`) on Tauri 3.0.0-alpha.7 with
+  `tauri-runtime-cef` 3.0.0-alpha.8 (CEF 156, Chromium 156), so frame iframes render out of the
   editor's process. Same name, bundle id and executable as the WebKit app it replaces, so the
   WebKit app updates into it. Linking the CEF runtime makes `build.rs` set `cfg(chromium)`, which
-  selects the runtime in `main()`, keeps the profile in `Application Support/design.doop.desktop/cef`
-  (`cef-dev` for debug builds) and, on the first launch, moves the WebKit app's cookies and
-  localStorage over (`src/webkit_migration.rs`, read in-process through WebKit's own API); menu
+  selects the runtime in `main()`. The profile lives in `design.doop.desktop/cef` under
+  Application Support on macOS or the XDG data directory on Linux (`cef-dev` for debug
+  builds). Only macOS migrates WebKit cookies and localStorage (`src/webkit_migration.rs`). Menu
   types go through `ShellRuntime`. Run it with `bun run dev:chromium` or `build:chromium` in
   `desktop/` (Tauri 3 CLI, needs cmake + ninja); see `desktop/README.md`.
 - Interface language (`src/lib/i18n/`, no library): English (`en/`, the source catalog, one

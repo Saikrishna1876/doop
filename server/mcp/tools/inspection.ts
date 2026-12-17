@@ -1,16 +1,16 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
 import { stampRender } from '../../frameCompose.ts'
-import { TOOL_SHAPES } from '../../agentToolShapes.ts'
+import { FRAME_SCREENSHOT_SHAPE, TOOL_SHAPES } from '../../agentToolShapes.ts'
 import * as actions from '../../actions.ts'
 import { inspectFrame, renderFrame } from '../../screenshot.ts'
-import { primeImage } from '../../previews.ts'
+import { cacheCapture, primeImage } from '../../previews.ts'
 import { renderStamp } from '../../styleVersion.ts'
 import { type ToolContext, agentName } from '../context.ts'
-import { text, err, croppedNote } from '../responses.ts'
+import { attachPreview, text, err, croppedNote } from '../responses.ts'
 export function registerInspectionTools(
   server: McpServer,
-  { actorFrom, frameFor, noFrame, withFeedbackNotice, arrive, previewMeta, withPreview }: ToolContext,
+  { actorFrom, frameFor, noFrame, withFeedbackNotice, arrive, previewMeta, embedsCard }: ToolContext,
 ) {
   server.registerTool(
     'inspect_frame',
@@ -50,7 +50,7 @@ export function registerInspectionTools(
         'Render a frame and return a PNG screenshot of it — this is how you SEE your design. Always review your work with this after creating or updating a frame, then fix what looks wrong (spacing, overflow, contrast, alignment) and check again. Iterate until it actually looks good, not just until the HTML seems right.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
-        frame_id: z.string(),
+        ...FRAME_SCREENSHOT_SHAPE,
         scale: z
           .literal([1, 2])
           .optional()
@@ -58,7 +58,7 @@ export function registerInspectionTools(
         agent_name: agentName.optional(),
       },
     },
-    async ({ frame_id, scale, agent_name }) => {
+    async ({ frame_id, scale = 1, delay_ms, agent_name }) => {
       const live = await frameFor(frame_id, 'view')
       if (!live) return noFrame(frame_id)
       arrive(live.canvasId, agent_name)
@@ -68,26 +68,29 @@ export function registerInspectionTools(
       const f = { ...live }
       const stamp = stampRender(renderStamp(f), f)
       try {
-        const png = await renderFrame(f, scale ?? 1)
-        /* the ChatGPT card loads this exact image next — serve it from cache */
-        primeImage(f, scale ?? 1, png, stamp)
-        return withPreview(
-          await withFeedbackNotice(
-            {
-              content: [
-                { type: 'image' as const, data: png.toString('base64'), mimeType: 'image/png' },
-                {
-                  type: 'text' as const,
-                  text: `Screenshot of “${f.name}” (${f.width}×${f.height}@${scale ?? 1}x, html ${f.html.length} bytes)${croppedNote(f, scale ?? 1)}`,
-                },
-              ],
-            },
-            f.canvasId,
-            agent_name ? actorFrom(agent_name) : undefined,
-          ),
+        const png = await renderFrame(f, scale, { delayMs: delay_ms })
+        if (delay_ms === undefined) primeImage(f, scale, png, stamp)
+        const data = png.toString('base64')
+        const timing = delay_ms === undefined ? '' : `, ${delay_ms} ms delay`
+        const result = await withFeedbackNotice(
+          {
+            content: [
+              { type: 'image' as const, data, mimeType: 'image/png' },
+              {
+                type: 'text' as const,
+                text: `Screenshot of “${f.name}” (${f.width}×${f.height}@${scale}x, html ${f.html.length} bytes${timing})${croppedNote(f, scale)}`,
+              },
+            ],
+          },
           f.canvasId,
-          [f],
+          agent_name ? actorFrom(agent_name) : undefined,
         )
+        if (!embedsCard) return result
+        const response = attachPreview(result, f.canvasId, [f])
+        if (delay_ms !== undefined) {
+          response.structuredContent.frames[0]!.image_url = cacheCapture(f, png, stamp)
+        }
+        return response
       } catch (e) {
         return err(`screenshot failed: ${e instanceof Error ? e.message : String(e)}`)
       }

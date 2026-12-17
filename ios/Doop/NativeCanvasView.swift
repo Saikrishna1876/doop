@@ -1332,6 +1332,27 @@ private struct ComposerHeightKey: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
 
+/// Keep range selection and scrolling for long sources without accepting text input.
+private struct FrameHTMLView: UIViewRepresentable {
+    let html: String
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.isEditable = false
+        view.isSelectable = true
+        view.backgroundColor = .clear
+        view.textColor = .label
+        view.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(for: .monospacedSystemFont(ofSize: 12, weight: .regular))
+        view.adjustsFontForContentSizeCategory = true
+        view.accessibilityLabel = "Frame HTML"
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        if view.text != html { view.text = html }
+    }
+}
+
 private struct FrameInspector: View {
     @ObservedObject var model: CanvasModel
     let original: DesignFrame
@@ -1340,7 +1361,6 @@ private struct FrameInspector: View {
     @State private var name = ""
     @State private var width = 390.0
     @State private var height = 844.0
-    @State private var html = ""
     @State private var error: String?
     @State private var saving = false
     @State private var deleting = false
@@ -1353,14 +1373,13 @@ private struct FrameInspector: View {
                     HStack { Text("Width"); Spacer(); TextField("Width", value: $width, format: .number).keyboardType(.decimalPad).multilineTextAlignment(.trailing) }
                     HStack { Text("Height"); Spacer(); TextField("Height", value: $height, format: .number).keyboardType(.decimalPad).multilineTextAlignment(.trailing) }
                 }
-                Section("HTML") {
-                    TextEditor(text: $html).font(.system(.caption, design: .monospaced)).frame(minHeight: 280)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityLabel("Frame HTML")
+                Section("HTML (read-only)") {
+                    FrameHTMLView(html: original.html).frame(height: 280)
                 }
                 if let error { Section { Text(error).foregroundStyle(.red) } }
                 Section { Button("Delete frame", role: .destructive) { deleting = true }.disabled(model.editingDisabled) }
             }
-            .onAppear { name = original.name; width = original.width; height = original.height; html = original.html }
+            .onAppear { name = original.name; width = original.width; height = original.height }
             .confirmationDialog("Delete this frame?", isPresented: $deleting, titleVisibility: .visible) {
                 Button("Delete", role: .destructive) { Task { do { try await model.deleteFrame(original.id); close() } catch { self.error = error.localizedDescription } } }
             }
@@ -1370,15 +1389,11 @@ private struct FrameInspector: View {
         guard width.isFinite, height.isFinite, (1...10000).contains(width), (1...10000).contains(height), !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             error = "Enter a name and dimensions between 1 and 10,000."; return
         }
-        guard let current = model.canvas?.frames.first(where: { $0.id == original.id }) else { error = "This frame was deleted."; return }
+        guard model.canvas?.frames.contains(where: { $0.id == original.id }) == true else { error = "This frame was deleted."; return }
         var patch: [String: Any] = [:]
         if name != original.name { patch["name"] = name }
         if width != original.width { patch["width"] = width }
         if height != original.height { patch["height"] = height }
-        if html != original.html {
-            guard current.html == original.html else { error = "This frame was edited by a collaborator. Close and reopen properties before changing its HTML."; return }
-            patch["html"] = html
-        }
         saving = true
         Task { do { if !patch.isEmpty { try await model.patchFrame(original.id, patch: patch) }; close() } catch { self.error = error.localizedDescription }; saving = false }
     }

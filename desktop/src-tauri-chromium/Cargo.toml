@@ -4,14 +4,14 @@
 # tauri-runtime-cef is what switches the code over: build.rs sees the runtime
 # and sets `cfg(chromium)` (see the cfg(chromium) blocks in main.rs).
 #
-# On macOS this is the app that ships: the release workflow builds it as
-# `doop` (design.doop.desktop), the same bundle the WebKit build was, so the
-# WebKit app updates into it in place. Windows and Linux stay on the WebKit
+# On macOS and Linux this is the app that ships: the release workflow builds
+# it as `doop` (design.doop.desktop), the same bundle the WebKit build was, so
+# the WebKit app updates into it in place. Windows stays on the system-webview
 # build. Tauri 3 and its CEF runtime are alphas, pinned exactly. Keep the
 # shared dependencies below in step with ../src-tauri.
 [package]
 name = "doop-desktop-chromium"
-version = "0.17.0"
+version = "0.17.1"
 description = "Desktop shell for doop on Chromium (CEF) — the same thin shell over the hosted app"
 edition = "2021"
 build = "../src-tauri/build.rs"
@@ -24,11 +24,13 @@ name = "doop-desktop"
 path = "../src-tauri/src/main.rs"
 
 [build-dependencies]
-tauri-build = { version = "=3.0.0-alpha.4", features = [] }
+tauri-build = { version = "=3.0.0-alpha.5", features = [] }
 
 [dependencies]
-tauri = { version = "=3.0.0-alpha.6", features = [] }
-tauri-runtime-cef = "=3.0.0-alpha.7"
+tauri = { version = "=3.0.0-alpha.7", features = ["dynamic-acl"] }
+tauri-runtime-cef = "=3.0.0-alpha.8"
+# Resolve the CEF profile before Tauri's app path resolver is available.
+dirs = "6"
 tauri-plugin-opener = "=3.0.0-alpha.3"
 tauri-plugin-deep-link = "=3.0.0-alpha.3"
 tauri-plugin-single-instance = { version = "=3.0.0-alpha.3", features = ["deep-link"] }
@@ -71,7 +73,7 @@ objc2-foundation = { version = "0.3", features = [
 ] }
 # the migrated cookies go straight to Chromium's cookie manager, with their
 # expiry; pinned to the version tauri-runtime-cef uses
-cef = "=154.5.0"
+cef = "=156.6.1"
 objc2-web-kit = { version = "0.3", features = [
   "WKHTTPCookieStore",
   "WKNavigation",

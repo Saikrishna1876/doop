@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { findBrowserPath } from '../server/screenshot'
+import { MAX_ZOOM } from '../src/lib/layoutZoom'
 import {
   commentMoves,
   drag,
@@ -142,6 +143,22 @@ describe.skipIf(!findBrowserPath())('drawing on the canvas', { timeout: 30_000 }
     const zoomed = await visibleDrawing('Frame')
     expect(zoomed.width).toBeCloseTo(initial.width * 1.5, 1)
     expect(zoomed.height).toBeCloseTo(initial.height * 1.5, 1)
+  })
+
+  it('sharpens at maximum zoom without waiting seconds for a stalled frame', async (ctx) => {
+    if (!(await page.evaluate(() => 'startViewTransition' in document.body))) ctx.skip()
+    await page.click('[aria-label="Frame"]')
+    await drag([200, 200], [600, 600])
+    const [frame] = await waitForFrames(1)
+    const iframe = (await (await page.waitForSelector('iframe[title="Frame"]'))!.contentFrame())!
+    await iframe.waitForFunction(() => devicePixelRatio === 2)
+    await holdReplies('doop:zoom-ready-result')
+    await page.evaluate(
+      ({ x, y, zoom }) => window.drawingHarness.viewport({ x: 40 - x * zoom, y: 20 - y * zoom, zoom }),
+      { x: frame!.x, y: frame!.y, zoom: MAX_ZOOM },
+    )
+    await iframe.waitForFunction((zoom) => devicePixelRatio === zoom, { timeout: 3000 }, MAX_ZOOM)
+    expect(await iframe.evaluate(() => innerWidth)).toBe(frame!.width)
   })
 
   it('discards a late readiness reply after zooming back out', async (ctx) => {

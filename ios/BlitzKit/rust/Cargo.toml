@@ -32,7 +32,7 @@ parley = { git = "https://github.com/linebender/parley", rev = "718dcb721941fd8e
   "system",
 ] }
 anyrender = "0.14"
-anyrender_vello_cpu = { version = "0.19", features = ["multithreading"], optional = true }
+anyrender_vello_cpu = { version = "0.20", features = ["multithreading"], optional = true }
 # Skia paints filter, backdrop-filter and drop-shadow, which the Vello CPU backend skips.
 anyrender_skia = { version = "0.12", optional = true }
 skia-safe = { version = "0.153", optional = true }

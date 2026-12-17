@@ -1,7 +1,7 @@
-# Toolchain for building the Tauri desktop shell: the WebKitGTK build deps on
+# Toolchain for building the Tauri desktop shell: the GTK build deps on
 # Linux, bun (for @tauri-apps/cli), a stable Rust with the requested targets,
 # a Rust build cache shared across workflows and jobs on the same OS, and the
-# desktop/ node_modules. The macOS jobs build the Chromium crate
+# desktop/ node_modules. The macOS and Linux jobs build the Chromium crate
 # (desktop/src-tauri-chromium), which also needs ninja for CEF's C++ wrapper
 # and the CEF binary distribution, cached between runs.
 name: Set up desktop toolchain
@@ -13,22 +13,23 @@ inputs:
     required: false
     default: ''
   workspace:
-    description: The crate to build, desktop/src-tauri (WebKit) or desktop/src-tauri-chromium (macOS)
+    description: The crate to build, desktop/src-tauri (Windows) or desktop/src-tauri-chromium (macOS, Linux)
     required: false
     default: desktop/src-tauri
 
 runs:
   using: composite
   steps:
-    # WebKitGTK and friends for the Linux webview, plus what the AppImage
-    # bundler shells out to (patchelf, file)
+    # GTK 4 for the Chromium shell's window (the runtime needs 4.14), ninja
+    # for CEF's C++ wrapper, plus what the bundlers shell out to (patchelf,
+    # file, rpm)
     - if: runner.os == 'Linux'
       shell: bash
       run: |
         sudo apt-get update
         sudo apt-get install -y --no-install-recommends \
-          libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
-          libssl-dev libxdo-dev patchelf file
+          libgtk-4-dev ninja-build libssl-dev libxdo-dev patchelf file rpm \
+          libnss3 libasound2t64 libcups2t64 libgbm1 xvfb xauth
     - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
     # pinned by commit like every other action; the toolchain to install
     # is then passed explicitly (the @stable ref only selected it by name)
@@ -43,7 +44,7 @@ runs:
         # build restores what the PR build compiled (and vice versa)
         shared-key: ${{ inputs.workspace == 'desktop/src-tauri' && 'desktop' || 'desktop-chromium' }}
     # cef-dll-sys builds CEF's C++ wrapper with cmake (preinstalled) and ninja
-    - if: inputs.workspace == 'desktop/src-tauri-chromium'
+    - if: inputs.workspace == 'desktop/src-tauri-chromium' && runner.os == 'macOS'
       shell: bash
       run: brew install ninja
     # the CEF binary distribution (about 300 MB per architecture), keyed on the
@@ -51,7 +52,7 @@ runs:
     - if: inputs.workspace == 'desktop/src-tauri-chromium'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ~/Library/Caches/tauri-cef
+        path: ${{ runner.os == 'macOS' && '~/Library/Caches/tauri-cef' || '~/.cache/tauri-cef' }}
         key: tauri-cef-${{ runner.os }}-${{ hashFiles('desktop/src-tauri-chromium/Cargo.lock') }}
         restore-keys: tauri-cef-${{ runner.os }}-
     - run: bun install --frozen-lockfile

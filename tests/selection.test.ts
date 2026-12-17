@@ -68,13 +68,28 @@ describe('multi-selection in the store', () => {
     expect(useStore.getState().selectedId).toBeNull()
   })
 
-  it('changing the primary frame closes the inspector, re-selecting keeps it', () => {
+  it('changing the primary frame closes the inspector by default, re-selecting keeps it', () => {
     useStore.getState().select('a')
     useStore.getState().setInspectorOpen(true)
     useStore.getState().selectMany(['b', 'a'])
     expect(useStore.getState().inspectorOpen).toBe(true)
     useStore.getState().toggleSelect('c')
     expect(useStore.getState().inspectorOpen).toBe(false)
+  })
+
+  it('keeps an open inspector across frame picks until the selection clears', () => {
+    const s = useStore.getState()
+    const opts = { keepInspector: true }
+    s.select('a', opts)
+    expect(useStore.getState().inspectorOpen).toBe(false)
+    s.openInspector()
+    s.toggleSelect('b', opts)
+    expect(useStore.getState()).toMatchObject({ selectedId: 'b', inspectorOpen: true })
+    s.selectMany(['b', 'c'], opts)
+    expect(useStore.getState()).toMatchObject({ selectedId: 'c', inspectorOpen: true })
+    s.select('a', opts)
+    s.toggleSelect('a', opts)
+    expect(useStore.getState()).toMatchObject({ selectedId: null, inspectorOpen: false })
   })
 })
 

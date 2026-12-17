@@ -1,6 +1,8 @@
 import { askFrameWindow } from './frameBridge'
 
-const READY_TIMEOUT_MS = 9000
+// Readiness only gates the transition. If a frame is busy, redraw without
+// the snapshot before the whole viewport spends seconds at the old density.
+const READY_TIMEOUT_MS = 500
 
 /* Scoped transitions are available in newer Chromium. A document transition
    would capture unrelated panels and take the whole editor out of hit testing. */

@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { rotateVector, turnedDropRect } from '../../../shared/frameRotation'
-import type { Frame } from '../../../shared/types'
+import type { Frame, FramePatch } from '../../../shared/types'
 import { MOBILE_QUERY } from '../../hooks/use-mobile'
 import { useCamera } from '../../lib/camera'
 import { isCanvasElement } from '../../lib/drawing'
@@ -36,6 +36,7 @@ import { designOffset } from './coordinates'
 import { createDragCopies } from './frameDuplicate'
 import { useDupModifier } from './frameModifiers'
 import { startFrameRotation } from './frameRotation'
+import type { FrameUpdate } from '../../lib/history'
 import { commitFrameGesture } from '../../lib/frameMutations'
 
 type DragRect = { id: string; x: number; y: number; width: number; height: number; rotation?: number }
@@ -139,13 +140,15 @@ export function useFrameDrag({
     if (togglesElement) {
       /* the frame stays selected: a drag moves it, a click picks */
     } else if (mode === 'move' && e.shiftKey && !e.altKey) {
-      useStore.getState().toggleSelect(frame.id)
+      s.toggleSelect(frame.id, { keepInspector: panelOnClick })
       if (!useStore.getState().selectedIds.includes(frame.id)) return
     } else if (!useStore.getState().selectedIds.includes(frame.id)) {
       /* clicking a frame already in a group keeps the group — the drag
          moves all of them */
       const panelShowing = useStore.getState().elementPanelOpen && !!useStore.getState().selectedElement
-      s.select(frame.id)
+      /* Selection changes on press. Keep the Inspector mounted through
+         release, when a title click would otherwise open it again. */
+      s.select(frame.id, { keepInspector: panelOnClick })
       /* a standalone shape is the whole of its shell: with the element panel
          up, the press picks it at once, so the panel swaps to it in place
          instead of closing until the click's probe answers a beat later */
@@ -423,11 +426,7 @@ export function useFrameDrag({
           setImageDrag({ src: imageSrc, box: imageNow, style: imageStyle, until: html })
         } else setImageDrag(null)
       }
-      const updates: {
-        frameId: string
-        before: Partial<Frame>
-        after: Partial<Frame>
-      }[] = []
+      const updates: FrameUpdate[] = []
       /* a click leaves every frame where it was: nothing to save, and no
          update for the room to announce. A drag under the click threshold
          still changed the frame on every move, so what counts is the rect */
@@ -446,21 +445,14 @@ export function useFrameDrag({
           rect.height === g.orig.height
         )
           continue
-        const { height, ...positionAndWidth } = rect
-        const heightChanged = height !== g.orig.height && mode !== 'move'
-        const fixesHeight = heightChanged && f.heightMode === 'hug'
-        const after: Partial<Frame> = {
-          ...positionAndWidth,
-          ...(heightChanged ? { height } : {}),
-          ...(fixesHeight ? { heightMode: 'fixed' } : {}),
-          ...(reshaped ? { html } : {}),
+        const after: FramePatch = reshaped ? { ...rect, html } : { ...rect }
+        const before: FramePatch = reshaped ? { ...g.orig, html: origHtml } : { ...g.orig }
+        if (mode === 'move' || rect.height === g.orig.height) delete after.height
+        else if (f.heightMode === 'hug') {
+          before.heightMode = 'hug'
+          after.heightMode = 'fixed'
+          useStore.getState().patchFrameLocal(f.id, { heightMode: 'fixed' })
         }
-        const before: Partial<Frame> = {
-          ...g.orig,
-          ...(fixesHeight ? { heightMode: 'hug' } : {}),
-          ...(reshaped ? { html: origHtml } : {}),
-        }
-        if (fixesHeight) useStore.getState().patchFrameLocal(f.id, { heightMode: 'fixed' })
         updates.push({ frameId: f.id, before, after })
       }
       commitFrameGesture(updates)
