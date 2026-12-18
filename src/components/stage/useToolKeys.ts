@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useLayoutEffect, useRef } from 'react'
 import { isMenuTarget, isTypingTarget, pressedKey } from '../../lib/keys'
 import { useStore } from '../../lib/store'
 import { toolForKey, type Tool } from '../../lib/tools'
@@ -7,8 +7,13 @@ import { toolForKey, type Tool } from '../../lib/tools'
 export function useToolKeys(pageLoading: boolean) {
   /* Z held down: the tool to go back to on release */
   const zoomHeld = useRef<{ previous: Tool } | null>(null)
-  useEffect(() => {
-    function release() {
+  const pendingFrame = useRef(false)
+  useLayoutEffect(() => {
+    // The editor can appear before the room sends the page and our role.
+    if (!pageLoading && pendingFrame.current) useStore.getState().setTool('frame')
+    pendingFrame.current = false
+    function release(event?: FocusEvent) {
+      if (event?.type === 'blur') pendingFrame.current = false
       const held = zoomHeld.current
       if (!held) return
       zoomHeld.current = null
@@ -23,6 +28,7 @@ export function useToolKeys(pageLoading: boolean) {
       /* an open menu's typeahead keeps its letters, and its Esc only closes it */
       if (isMenuTarget(e.target)) return
       if (e.key === 'Escape' && !e.shiftKey) {
+        pendingFrame.current = false
         if (isTypingTarget(e.target) && !e.target.closest('[data-comment-ui], [data-drawing-input]')) return
         if (e.defaultPrevented || (e.target instanceof Element && e.target.closest('[data-slot=modal]'))) return
         const state = useStore.getState()
@@ -30,9 +36,10 @@ export function useToolKeys(pageLoading: boolean) {
         if (state.tool !== 'select') state.setTool('select')
         return
       }
-      if (pageLoading || isTypingTarget(e.target)) return
+      if (isTypingTarget(e.target)) return
       const next = toolForKey(pressedKey(e), e.shiftKey)
-      if (!next) return
+      if (pageLoading && next) pendingFrame.current = next === 'frame'
+      if (pageLoading || !next) return
       e.preventDefault()
       const previous = useStore.getState().tool
       if (next === 'zoom') zoomHeld.current ??= { previous }
