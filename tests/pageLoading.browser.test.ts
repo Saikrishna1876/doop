@@ -114,21 +114,27 @@ describe.skipIf(!findBrowserPath())('pages loaded from the room', { timeout: 30_
     )
   }
 
-  it('distinguishes a slow join from a ready, empty canvas', async () => {
+  it.each(['before', 'after'])('draws on the first drag when F is pressed %s the canvas opens', async (when) => {
     await joinRoom('')
     await page.waitForSelector('[data-page-loading]', { visible: true })
     expect(await page.$eval('[data-page-loading]', (el) => el.textContent)).toBe('Loading canvas…')
     /* The stage is inert. Send the click anyway to verify the tool stays off. */
     await page.click('button[aria-label="Frame"]', { checkCoverage: false })
-    await page.keyboard.press('f')
+    if (when === 'before') await page.keyboard.press('f')
     expect(await page.$('[data-drawing-hint]')).toBeNull()
     expect(await page.$eval('.stage', (el) => el.hasAttribute('inert'))).toBe(true)
 
     await deliverCanvas([], [])
     await page.waitForSelector('[data-page-loading]', { hidden: true })
     expect(await page.$eval('.stage', (el) => el.hasAttribute('inert'))).toBe(false)
-    await page.keyboard.press('f')
+    if (when === 'after') await page.keyboard.press('f')
     await page.waitForSelector('[data-drawing-hint]')
+    const save = page.waitForRequest((req) => req.method() === 'POST' && req.url().endsWith('/api/canvases/c/frames'))
+    await page.mouse.move(300, 200)
+    await page.mouse.down()
+    await page.mouse.move(740, 480)
+    await page.mouse.up()
+    expect(JSON.parse((await save).postData()!)).toMatchObject({ pageId: 'first', width: 440, height: 280 })
   })
 
   it('only offers to add the first frame once the Layers panel knows the page is empty', async () => {
