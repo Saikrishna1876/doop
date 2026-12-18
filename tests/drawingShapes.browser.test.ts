@@ -18,6 +18,20 @@ import type { Frame } from '../shared/types'
 describe.skipIf(!findBrowserPath())('drawing on the canvas', { timeout: 30_000 }, () => {
   drawingPage()
 
+  it('finishes the first frame if the stage loses capture during the drag', async () => {
+    await page.evaluate(() => window.drawingHarness.viewport({ x: 0, y: 0, zoom: 1 }))
+    await page.keyboard.press('f')
+    await page.mouse.move(200, 200)
+    await page.mouse.down()
+    await page.mouse.move(400, 350)
+    await page.$eval('.stage', (stage) => stage.releasePointerCapture(1))
+    await page.mouse.move(700, 600)
+    expect(await page.$eval('.stage', (stage) => stage.hasPointerCapture(1))).toBe(true)
+    await page.mouse.up()
+    expect(await page.evaluate(() => window.drawingHarness.state().tool)).toBe('select')
+    expect((await waitForFrames(1))[0]).toMatchObject({ name: 'Frame', x: 200, y: 160, width: 500, height: 400 })
+  })
+
   it('draws a frame with reverse drag at a panned/zoomed viewport, then adds editable shapes inside it', async () => {
     await page.click('[aria-label="Frame"]')
     await drag([700, 500], [200, 200])

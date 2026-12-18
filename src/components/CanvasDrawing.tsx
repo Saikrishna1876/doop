@@ -302,7 +302,13 @@ export function useCanvasDrawing(stage: RefObject<HTMLDivElement | null>) {
       if (tool !== 'text') finish()
     }
     function cancelled(ev: PointerEvent) {
-      if (ev.pointerId === pointerId) cancel()
+      if (ev.pointerId !== pointerId) return
+      // Keep the release on the stage if capture drops mid-drag, even over the templates panel.
+      if (ev.type === 'lostpointercapture' && drawTool === 'frame' && ev.pointerType === 'mouse' && ev.buttons & 1) {
+        el.setPointerCapture(pointerId)
+        return
+      }
+      cancel()
     }
     cleanup.current = () => {
       window.removeEventListener('pointermove', move)
