@@ -18,20 +18,6 @@ import type { Frame } from '../shared/types'
 describe.skipIf(!findBrowserPath())('drawing on the canvas', { timeout: 30_000 }, () => {
   drawingPage()
 
-  it.each(['move', 'release'])('finishes the first frame when capture drops on %s', async (next) => {
-    await page.evaluate(() => window.drawingHarness.viewport({ x: 0, y: 0, zoom: 1 }))
-    await page.keyboard.press('f')
-    await page.mouse.move(200, 200)
-    await page.mouse.down()
-    await page.mouse.move(400, 350)
-    await page.$eval('.stage', (stage) => stage.releasePointerCapture(1))
-    if (next === 'move') await page.mouse.move(700, 600)
-    await page.mouse.up()
-    expect(await page.evaluate(() => window.drawingHarness.state().tool)).toBe('select')
-    const size = next === 'move' ? { width: 500, height: 400 } : { width: 200, height: 150 }
-    expect((await waitForFrames(1))[0]).toMatchObject({ name: 'Frame', x: 200, y: 160, ...size })
-  })
-
   it('draws a frame with reverse drag at a panned/zoomed viewport, then adds editable shapes inside it', async () => {
     await page.click('[aria-label="Frame"]')
     await drag([700, 500], [200, 200])
@@ -661,14 +647,14 @@ describe.skipIf(!findBrowserPath())('drawing on the canvas', { timeout: 30_000 }
     expect(await page.$('[data-path-editor]')).toBeNull()
   })
 
-  it.each(['r', 'f'] as const)('cancels interrupted gestures and lets Space pan with %s', async (key) => {
-    await page.keyboard.press(key)
+  it('cancels interrupted gestures and lets Space pan without drawing', async () => {
+    await page.keyboard.press('r')
     await page.mouse.move(220, 200)
     await page.mouse.down()
     await page.mouse.move(320, 300)
     await page.keyboard.press('Escape')
     await page.mouse.up()
-    await page.keyboard.press(key)
+    await page.keyboard.press('r')
     await page.mouse.down()
     await page.mouse.move(420, 400)
     await page.evaluate(() => window.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 1 })))

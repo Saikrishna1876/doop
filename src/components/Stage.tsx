@@ -308,6 +308,7 @@ export function Stage({
   const setTool = useStore((s) => s.setTool)
   /* Z held down: the tool to go back to on release */
   const zoomHeld = useRef<{ previous: Tool } | null>(null)
+  const pendingFrame = useRef(false)
   const [altHeld, setAltHeld] = useState(false)
   const { panning, marquee, composeAt, dismissCompose, onPointerDown, toWorld } = useStageGestures(
     ref,
@@ -933,8 +934,14 @@ export function Stage({
      tool only while it is held: letting go returns to the tool
      before it. The key-up is read by `code` too, since ⌥ held for a zoom-out
      changes the typed character on macOS. */
-  useEffect(() => {
+  useLayoutEffect(() => {
+    // F can arrive while the canvas shell is visible but the room hasn't sent our role yet.
+    if (!pageLoading && pendingFrame.current) {
+      pendingFrame.current = false
+      useStore.getState().setTool('frame')
+    }
     function release() {
+      pendingFrame.current = false
       const held = zoomHeld.current
       if (!held) return
       zoomHeld.current = null
@@ -949,6 +956,7 @@ export function Stage({
       /* an open menu's typeahead keeps its letters, and its Esc only closes it */
       if (isMenuTarget(e.target)) return
       if (e.key === 'Escape') {
+        pendingFrame.current = false
         if (isTypingTarget(e.target) && !e.target.closest('[data-comment-ui], [data-drawing-input]')) return
         if (e.defaultPrevented || (e.target instanceof Element && e.target.closest('[data-slot=modal]'))) return
         const state = useStore.getState()
@@ -956,9 +964,10 @@ export function Stage({
         if (state.tool !== 'select') state.setTool('select')
         return
       }
-      if (pageLoading || isTypingTarget(e.target)) return
+      if (isTypingTarget(e.target)) return
       const next = toolForKey(pressedKey(e))
-      if (!next) return
+      if (!canvasId && next) pendingFrame.current = next === 'frame'
+      if (pageLoading || !next) return
       e.preventDefault()
       const previous = useStore.getState().tool
       if (next === 'zoom') zoomHeld.current ??= { previous }
@@ -973,7 +982,7 @@ export function Stage({
       window.removeEventListener('keyup', onKeyUp)
       window.removeEventListener('blur', release)
     }
-  }, [pageLoading])
+  }, [canvasId, pageLoading])
 
   /* ⌥ turns the Zoom tool's cursor into zoom-out, the way a click would go */
   useEffect(() => {
