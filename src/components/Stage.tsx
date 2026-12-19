@@ -935,13 +935,13 @@ export function Stage({
      before it. The key-up is read by `code` too, since ⌥ held for a zoom-out
      changes the typed character on macOS. */
   useLayoutEffect(() => {
-    // F can arrive while the canvas shell is visible but the room hasn't sent our role yet.
+    // The editor can show up before the room sends the page and our role.
     if (!pageLoading && pendingFrame.current) {
       pendingFrame.current = false
       useStore.getState().setTool('frame')
     }
-    function release() {
-      pendingFrame.current = false
+    function release(event?: FocusEvent) {
+      if (event?.type === 'blur') pendingFrame.current = false
       const held = zoomHeld.current
       if (!held) return
       zoomHeld.current = null
@@ -966,7 +966,7 @@ export function Stage({
       }
       if (isTypingTarget(e.target)) return
       const next = toolForKey(pressedKey(e))
-      if (!canvasId && next) pendingFrame.current = next === 'frame'
+      if (pageLoading && next) pendingFrame.current = next === 'frame'
       if (pageLoading || !next) return
       e.preventDefault()
       const previous = useStore.getState().tool
@@ -982,7 +982,7 @@ export function Stage({
       window.removeEventListener('keyup', onKeyUp)
       window.removeEventListener('blur', release)
     }
-  }, [canvasId, pageLoading])
+  }, [pageLoading])
 
   /* ⌥ turns the Zoom tool's cursor into zoom-out, the way a click would go */
   useEffect(() => {
