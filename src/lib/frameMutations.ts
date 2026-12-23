@@ -1,3 +1,4 @@
+import { fixesHugHeight } from '../../shared/frameFields'
 import { beginMutation } from './editorMutation'
 import { editorSession } from './editorSession'
 import type { Frame } from '../../shared/types'
@@ -28,6 +29,7 @@ export function commitFrameEdit(
   after: FrameUpdate['after'],
   discrete = false,
 ) {
+  if (fixesHugHeight(before, after)) after = { ...after, heightMode: 'fixed' }
   recordUpdate(frameId, before, after, discrete)
   useStore.getState().patchFrameLocal(frameId, after)
   persist([{ frameId, before, after }])

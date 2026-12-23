@@ -232,6 +232,7 @@ page: [INDEX.md](INDEX.md).
   would lose its gutters. `"both"` hugs, then fits the height at that width, and hugs again at that height until the two agree (three passes, then refused). Only the measured
   sides are written; a height fit is made at the call's new `width` and a width fit at its new `height`, and the page loads at that size.
   Fitting height enables Hug in the Inspector. Pass `heightMode: "fixed"` for a one-time fit.
+  Actor-backed canvases store only the measured size and offer a one-time Fit height action.
   Hug refits after HTML, width, component and token changes without advancing the edit version.
   Static documents share a sandboxed Chromium page. Other documents use the full fitter.
   Each measure waits two animation frames (the frame's own resize,

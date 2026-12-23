@@ -48,6 +48,16 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+it('restores Hug on undo and Fixed on redo after a size preset', async () => {
+  useStore.getState().patchFrameLocal(a.id, { heightMode: 'hug' })
+  commitFrameEdit(a.id, current(a.id)!, { width: 390, height: 844 })
+  expect(current(a.id)?.heightMode).toBe('fixed')
+  await undo()
+  expect(current(a.id)).toMatchObject({ width: 100, height: 100, heightMode: 'hug' })
+  await redo()
+  expect(current(a.id)).toMatchObject({ width: 390, height: 844, heightMode: 'fixed' })
+})
+
 it.each(['rotate', 'replace all'])('waits for every %s write when one fails before undo', async (command) => {
   const slow = pendingSave()
   const update = vi.mocked(api.updateFrame)

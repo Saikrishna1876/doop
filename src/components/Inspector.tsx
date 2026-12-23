@@ -106,6 +106,7 @@ export function Inspector({
   const exportScale = fitExportScale(frame, exportSettings.scale)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [htmlCopy, setHtmlCopy] = useState<'idle' | 'copied' | 'failed'>('idle')
+  const actorBacked = useStore((s) => s.canvas?.frameStore === 'actor')
   const frameSaving = useFrameSaves((state) => !!state.pending[frame.id])
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const copyTimer = useRef<number | null>(null)
@@ -158,7 +159,7 @@ export function Inspector({
       recordUpdate(
         frame.id,
         { height: frame.height, heightMode: frame.heightMode ?? 'fixed' },
-        { height: saved.height, heightMode: mode },
+        { height: saved.height, heightMode: saved.heightMode ?? 'fixed' },
         true,
       )
     } catch (err) {
@@ -300,17 +301,28 @@ export function Inspector({
                   className={boxField}
                   onCommit={(height) => editBox({ height })}
                 />
-                <SelectField
-                  label={t('inspector.heightSizing')}
-                  value={frame.heightMode ?? 'fixed'}
-                  options={[
-                    { value: 'fixed', label: t('inspector.sizeFixed') },
-                    { value: 'hug', label: t('inspector.sizeHug') },
-                  ]}
-                  disabled={frame.locked || !htmlReady || frameSaving}
-                  className={boxField}
-                  onChange={(mode) => void changeHeightMode(mode)}
-                />
+                {actorBacked ? (
+                  <Button
+                    size="sm"
+                    variant="bare"
+                    disabled={frame.locked || !htmlReady || frameSaving}
+                    onClick={() => void changeHeightMode('hug')}
+                  >
+                    {t('inspector.fitHeight')}
+                  </Button>
+                ) : (
+                  <SelectField
+                    label={t('inspector.heightSizing')}
+                    value={frame.heightMode ?? 'fixed'}
+                    options={[
+                      { value: 'fixed', label: t('inspector.sizeFixed') },
+                      { value: 'hug', label: t('inspector.sizeHug') },
+                    ]}
+                    disabled={frame.locked || !htmlReady || frameSaving}
+                    className={boxField}
+                    onChange={(mode) => void changeHeightMode(mode)}
+                  />
+                )}
               </div>
               <NumberField
                 label={t('inspector.rotation')}

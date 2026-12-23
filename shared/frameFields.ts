@@ -1,7 +1,7 @@
 import { normalizeRotation } from './frameRotation.ts'
 import { frontOf } from './frameStack.ts'
 import { isApproved, reopenedRecord } from './frameStatuses.ts'
-import type { Frame, FrameApproval } from './types.ts'
+import type { Frame, FrameApproval, FramePatch } from './types.ts'
 
 /**
  * The rules for a frame's fields that every host keeping frames applies the same way: the
@@ -34,6 +34,15 @@ export function placeNewFrame(
 /** A frame moved to another page lands in front there, as Figma does. */
 export function pageMoveZ(onNewPage: readonly PlacedFrame[], current: number | undefined): number | undefined {
   return frontOf(onNewPage) ?? current
+}
+
+export function fixesHugHeight(before: FramePatch, patch: FramePatch) {
+  return (
+    before.heightMode === 'hug' &&
+    patch.heightMode === undefined &&
+    patch.height !== undefined &&
+    patch.height !== before.height
+  )
 }
 
 /** Does this change move what a reviewer signed off on (its HTML or its size)? */

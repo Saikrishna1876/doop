@@ -79,6 +79,7 @@ export const inspector: Catalog['inspector'] = {
   linkSizeDisabled: 'Для связи ширина и высота должны быть больше нуля',
   widthSizing: 'Режим ширины',
   heightSizing: 'Режим высоты',
+  fitHeight: 'Подогнать высоту',
   heightFitFailed: 'Не удалось подогнать высоту под содержимое.',
   sizeAuto: 'Авто',
   sizeFixed: 'Фикс.',

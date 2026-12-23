@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { ComponentDef } from '../shared/components.ts'
 import type { FrameFields } from '../shared/frameFields.ts'
+import { dryRunOf } from '../server/actorDryRun.ts'
 import type { FrameMetaCommand, FrameMetaOutcome } from '../shared/frameMetaCommands.ts'
 import type { Actor, Frame } from '../shared/types.ts'
 import { frameRowOf, insertFrameRow, type SqlDatabase } from '../actors/actor-db/rows.ts'
@@ -685,4 +686,18 @@ describe.skipIf(!!sqliteUnavailable)('a frame command run by the server and as a
     expect(() => runFrameMetaCommand(actorStore, many)).toThrow(UnrenderableFrameError)
     expect(dump(db)).toEqual(before)
   })
+})
+
+it('sends the measured height without unsupported sizing metadata to an actor', () => {
+  const command = dryRunOf(
+    {
+      type: 'frame-meta',
+      frameId: 'f',
+      patch: { height: 235, heightMode: 'hug' },
+      actor: human,
+    },
+    {},
+  )
+  expect(() => checkFrameMetaCommand(command)).not.toThrow()
+  expect(command).toMatchObject({ type: 'frame-meta', patch: { height: 235 } })
 })

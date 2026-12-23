@@ -35,7 +35,7 @@ export const FIT_HEIGHT_MAX = MAX_EXPORT_SIDE
 
 /** What every tool taking fit_to_content tells the agent about it. */
 const FIT_DESCRIPTION =
-  'Sizes the frame to its content, measured in a browser. "height": fits the height at the current width and keeps it fitted as content changes. Viewport-relative designs that always outgrow their frame are refused. "width": narrows the frame to hug its content, for a component main, badge or card. "both": fits both axes and keeps the height fitted. Each fitted axis is checked for document overflow on a fresh load before saving.'
+  'Sizes the frame to its content, measured in a browser. "height": fits the height at the current width and keeps it fitted as content changes. Actor-backed canvases fit once. Viewport-relative designs that always outgrow their frame are refused. "width": narrows the frame to hug its content, for a component main, badge or card. "both": fits both axes and keeps the height fitted. Each fitted axis is checked for document overflow on a fresh load before saving.'
 
 /** fit_to_content's full description on each tool, the same for MCP agents and the resident. */
 export const FIT_ON = {
@@ -338,7 +338,9 @@ export async function updateFrameMetaWithFit(
     ...(fitsHeight(fit) ? { height: size.value.height, heightMode: patch.heightMode ?? 'hug' } : {}),
   }
   const updated = await writeFrameMeta(canvas, frameId, fitted, actor, { heightMeasured: fitsHeight(fit), ifUpdatedAt })
-  return updated.ok ? { ok: true, value: { frame: updated.value, note: fitNote(fit, size.value) } } : updated
+  if (!updated.ok) return updated
+  const once = canvas.frameStore === 'actor' && fitsHeight(fit) ? '. Actor-backed canvases fit once.' : ''
+  return { ok: true, value: { frame: updated.value, note: fitNote(fit, size.value) + once } }
 }
 
 /** create_frame and set_frame_html with `fit_to_content`: the write is

@@ -346,6 +346,21 @@ describe.skipIf(!ACTORS)('the actor host of an actor canvas', { timeout: 120_000
       ).toEqual([false, true])
   })
 
+  it('stores a measured height once on an actor without enabling background fits', async () => {
+    const frameId = pair.actor.frames.Screen!
+    const result = await runOperation('test', claimed.id, () =>
+      runCanvasWrite(claimed.id, {
+        type: 'frame-meta',
+        frameId,
+        patch: { height: 235, heightMode: 'hug' },
+        heightMeasured: true,
+        actor: ada,
+      }),
+    )
+    expect(result).toMatchObject({ ok: true, value: { height: 235 } })
+    expect(store.getFrame(frameId)?.heightMode).toBeUndefined()
+  })
+
   it('lets nothing but the feeder write the cache', async () => {
     await expect(
       runOperation('test', claimed.id, async () =>

@@ -1,3 +1,4 @@
+import { fixesHugHeight } from '../../shared/frameFields.ts'
 import { frameStatusesOf } from '../workspaces.ts'
 import type { FrameMap } from '../../shared/frameMap.ts'
 import type { PreparedHtml } from '../../shared/framePipeline.ts'
@@ -154,13 +155,7 @@ export const updateFrame = atomic(function updateFrame(
 ): Frame | undefined {
   const before = store.getFrame(frameId)
   if (!before) return undefined
-  if (
-    before.heightMode === 'hug' &&
-    patch.heightMode === undefined &&
-    patch.height !== undefined &&
-    patch.height !== before.height
-  )
-    patch = { ...patch, heightMode: 'fixed' }
+  if (fixesHugHeight(before, patch)) patch = { ...patch, heightMode: 'fixed' }
   const prevHtml = before.html
   let changedComponents: ComponentDef[] = []
   let map: FrameMap | undefined

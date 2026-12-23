@@ -84,6 +84,7 @@ export const inspector = {
   linkSizeDisabled: 'Set a positive width and height to link them',
   widthSizing: 'Width sizing',
   heightSizing: 'Height sizing',
+  fitHeight: 'Fit height',
   heightFitFailed: 'Could not fit height to content.',
   sizeAuto: 'Auto',
   sizeFixed: 'Fixed',

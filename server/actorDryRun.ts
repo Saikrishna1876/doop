@@ -120,7 +120,7 @@ export function dryRunOf(command: CanvasWrite, before: Known): DryRunCommand | u
   const by = 'actor' in command ? command.actor.name : undefined
   switch (command.type) {
     case 'create-frame': {
-      const { id, ...input } = command.input
+      const { id, heightMode: _mode, ...input } = command.input
       if (!id) return undefined
       return {
         type: 'create-frame',
@@ -130,20 +130,25 @@ export function dryRunOf(command: CanvasWrite, before: Known): DryRunCommand | u
         ...(command.inline ? { inline: command.inline } : {}),
       }
     }
-    case 'write-frame':
+    case 'write-frame': {
+      const { heightMode: _mode, ...patch } = command.patch
       return {
         type: 'write-frame',
         frameId: command.frameId,
-        patch: command.patch,
+        patch,
         by: by!,
         ...(command.replace ? { replace: true } : {}),
         ...(command.ifUpdatedAt !== undefined ? { ifUpdatedAt: command.ifUpdatedAt } : {}),
         ...(command.inline ? { inline: command.inline } : {}),
       }
+    }
     case 'edit-frame-html':
       return { ...pick(command, ['type', 'frameId', 'find', 'replace', 'inline']), by: by! } as DryRunCommand
-    case 'frame-meta':
-      return { type: 'frame-meta', frameId: command.frameId, patch: command.patch, by: by! }
+    case 'frame-meta': {
+      // Actors store dimensions only. Keep the measured height as a one-time fit.
+      const { heightMode: _mode, ...patch } = command.patch
+      return { type: 'frame-meta', frameId: command.frameId, patch, by: by! }
+    }
     case 'restack-frames':
       return { type: 'restack-frames', frames: command.frames, by: by! }
     case 'set-approval':
