@@ -14,7 +14,6 @@ import {
 } from '../../lib/frameBridge'
 import { FRAME_DOCUMENTS_TAKE_ZOOM_AS_DENSITY } from '../../lib/layoutZoom'
 import { desktopPlatform } from '../../lib/shell'
-import { useStore } from '../../lib/store'
 
 interface RuntimeOptions {
   frame: Frame
