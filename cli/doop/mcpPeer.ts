@@ -18,7 +18,12 @@ export interface Peer {
 
 interface Answer {
   id?: number
-  result?: { content?: { type: string; text?: string }[]; isError?: boolean; tools?: { name: string }[] }
+  result?: {
+    protocolVersion?: unknown
+    content?: { type: string; text?: string }[]
+    isError?: boolean
+    tools?: { name: string }[]
+  }
   error?: { message?: string }
 }
 
@@ -31,6 +36,9 @@ const HELLO = {
   capabilities: {},
   clientInfo: { name: 'doop-cli', version: '1' },
 }
+
+// Streamable HTTP peers can negotiate the original desktop revision too.
+const HTTP_VERSIONS = new Set([HELLO.protocolVersion, '2025-03-26'])
 
 function overStdio(command: string, what: string): { send: Send; close: () => void } {
   const child: ChildProcessWithoutNullStreams = spawn(command, { shell: true, stdio: ['pipe', 'pipe', 'pipe'] })
@@ -107,6 +115,7 @@ function answerIn(body: string, id: number): Answer | undefined {
 
 function overHttp(url: string, what: string, token: string | undefined): { send: Send; close: () => void } {
   let session: string | undefined
+  let version: string | undefined
   let nextId = 1
   return {
     async send(method, params, notify = false) {
@@ -118,6 +127,7 @@ function overHttp(url: string, what: string, token: string | undefined): { send:
           headers: {
             'Content-Type': 'application/json',
             Accept: 'application/json, text/event-stream',
+            ...(version && { 'MCP-Protocol-Version': version }),
             ...(session ? { 'Mcp-Session-Id': session } : {}),
             ...(token ? { Authorization: `Bearer ${token}` } : {}),
           },
@@ -135,6 +145,12 @@ function overHttp(url: string, what: string, token: string | undefined): { send:
       if (notify) return {}
       const answer = answerIn(await response.text(), id)
       if (!answer) throw new CliError(`${what} at ${url} sent no answer to ${method}`)
+      if (method === 'initialize' && !answer.error) {
+        const selected = answer.result?.protocolVersion
+        if (typeof selected !== 'string' || !selected) throw new CliError(`${what}: missing MCP protocol version`)
+        if (!HTTP_VERSIONS.has(selected)) throw new CliError(`${what}: unsupported MCP protocol version`)
+        version = selected
+      }
       return answer
     },
     close: () => {},

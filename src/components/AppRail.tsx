@@ -4,6 +4,7 @@ import type { FolderSummary } from '../../shared/folders'
 import { api } from '../lib/api'
 import { authClient } from '../lib/auth'
 import { navigate } from '../lib/navigate'
+import type { HomeScope } from '../../shared/homeScope'
 import { useRailDrawer } from '../lib/railDrawer'
 import { timeAgo } from '../lib/time'
 import { openCanvasTab } from '../lib/desktop'
@@ -69,10 +70,6 @@ import {
  * Below md the same rail slides in as a drawer over the page; the header's
  * brand row (DashBrand) opens it, and any row that leads somewhere closes it.
  */
-
-/** A Home scope: everything, the person's own, what is shared with them, or one
- *  workspace (`ws:<id>`) or one of its folders (`ws:<id>/<folderId>`). */
-export type HomeScope = 'all' | 'mine' | 'shared' | `ws:${string}`
 
 /** which row is lit: a home scope, a workspace or folder, or one of the other pages */
 export type RailActive = HomeScope | 'automations' | 'integrations' | 'community' | null

@@ -132,6 +132,6 @@ it("names the old SSO start's provider the way the social sign-in does", () => {
   expect(ssoStartBody('nope')).toBe('nope')
 })
 
-it('stores a token as migration 0067 hashes one in SQL: unpadded base64url of its SHA-256', () => {
+it('stores a token as migration 0074 hashes one in SQL: unpadded base64url of its SHA-256', () => {
   expect(storedToken('abc')).toBe('ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0')
 })

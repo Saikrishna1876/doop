@@ -43,9 +43,9 @@ Agents set approval only when a person asks: MCP `set_frame_approval` (`frame_id
 `status: ready_for_dev | draft`) and the resident tool of the same name both run `actions.agentSetFrameApproval`.
 The approval stays the person's (`approvedBy` / `approvedByUserId`: the MCP connection's
 account, or the resident run's requester, who must be able to edit the canvas) and records
-the agent as `approvedVia`, shown in the tooltip as "Approved by Kevin via Claude Code".
+the agent as `approvedVia`, shown in the tooltip as "Approved by Alex via Claude Code".
 The agent is the actor of the broadcast and the activity line ("marked … ready for dev for
-Kevin"). A stream or reveal in progress, missing edit access
+Alex"). A stream or reveal in progress, missing edit access
 and, for the resident, a run that holds automation-queued work (`isAutomationCard`) are
 refused, so an approval workflow cannot approve its own drafts and start itself again.
 Agent approvals start approval automations like any other.

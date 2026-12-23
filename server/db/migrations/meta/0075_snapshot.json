@@ -1,6 +1,6 @@
 {
-  "id": "97bea835-0703-4678-9bb5-a7ebf69f6f47",
-  "prevId": "090a13a7-55b7-46a9-bbec-0f07c393abc3",
+  "id": "8051e6f3-b83c-40c1-a743-7c6e43c71859",
+  "prevId": "515a87f2-621d-485f-ab9c-6d9bd925564b",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -82,6 +82,79 @@
       },
       "foreignKeys": {},
       "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.actor_cleanups": {
+      "name": "actor_cleanups",
+      "schema": "",
+      "columns": {
+        "canvas_id": {
+          "name": "canvas_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.actor_content_outbox": {
+      "name": "actor_content_outbox",
+      "schema": "",
+      "columns": {
+        "canvas_id": {
+          "name": "canvas_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "key": {
+          "name": "key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "value": {
+          "name": "value",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "actor_content_outbox_canvas_id_kind_key_pk": {
+          "name": "actor_content_outbox_canvas_id_kind_key_pk",
+          "columns": ["canvas_id", "kind", "key"]
+        }
+      },
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
@@ -1035,6 +1108,18 @@
           "primaryKey": false,
           "notNull": false
         },
+        "frame_store": {
+          "name": "frame_store",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "content_store": {
+          "name": "content_store",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "thumbnail_frame_id": {
           "name": "thumbnail_frame_id",
           "type": "text",
@@ -1801,6 +1886,42 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.feature_flags": {
+      "name": "feature_flags",
+      "schema": "",
+      "columns": {
+        "flag": {
+          "name": "flag",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "feature_flags_flag_user_id_pk": {
+          "name": "feature_flags_flag_user_id_pk",
+          "columns": ["flag", "user_id"]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.feedback": {
       "name": "feedback",
       "schema": "",
@@ -2383,12 +2504,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "height_mode": {
-          "name": "height_mode",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "z": {
           "name": "z",
           "type": "double precision",
@@ -2800,6 +2915,12 @@
           "primaryKey": false,
           "notNull": true
         },
+        "refresh_token": {
+          "name": "refresh_token",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "expires_at": {
           "name": "expires_at",
           "type": "bigint",
@@ -2817,6 +2938,12 @@
           "type": "jsonb",
           "primaryKey": false,
           "notNull": true
+        },
+        "api_base": {
+          "name": "api_base",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         },
         "connected_at": {
           "name": "connected_at",
@@ -3677,6 +3804,43 @@
         },
         "updated_at": {
           "name": "updated_at",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.onboarding_profiles": {
+      "name": "onboarding_profiles",
+      "schema": "",
+      "columns": {
+        "user_id": {
+          "name": "user_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "role": {
+          "name": "role",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "intent": {
+          "name": "intent",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "completed_at": {
+          "name": "completed_at",
           "type": "bigint",
           "primaryKey": false,
           "notNull": true
@@ -5059,12 +5223,6 @@
         "link_sharing": {
           "name": "link_sharing",
           "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "frame_statuses": {
-          "name": "frame_statuses",
-          "type": "jsonb",
           "primaryKey": false,
           "notNull": false
         },

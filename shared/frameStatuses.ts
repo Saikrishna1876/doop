@@ -209,7 +209,7 @@ export function parseFrameStatuses(raw: unknown): FrameStatus[] | string {
     if (!STATUS_ID.test(id)) return 'every status needs an id of letters, digits, - or _'
     if (!name) return 'every status needs a name'
     if (name.length > MAX_FRAME_STATUS_NAME) return `status names are at most ${MAX_FRAME_STATUS_NAME} characters`
-    if (!HEX.test(color)) return `“${name}” needs a colour like #16a34a`
+    if (!HEX.test(color)) return `“${name}” needs a color like #16a34a`
     if (!isFrameStatusCategory(r.category)) return `“${name}” needs a category: draft, review, approved or done`
     if (ids.has(id)) return `two statuses share the id ${id}`
     if (names.has(name.toLowerCase())) return `two statuses are called “${name}”`
@@ -223,7 +223,7 @@ export function parseFrameStatuses(raw: unknown): FrameStatus[] | string {
   return FRAME_STATUS_CATEGORIES.flatMap((category) => out.filter((s) => s.category === category))
 }
 
-/** What agents are shown of a list: no colours. */
+/** What agents are shown of a list: no colors. */
 export function statusesForAgents(statuses: readonly FrameStatus[]): Omit<FrameStatus, 'color'>[] {
   return statuses.map(({ id, name, category }) => ({ id, name, category }))
 }

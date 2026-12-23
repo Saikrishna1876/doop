@@ -56,9 +56,7 @@ interface Reported {
   suppressed: number
 }
 
-const reported = new Map<string, Reported>()
-let minuteStart = 0
-let minuteCount = 0
+const takeReportSlot = reportLimiter()
 
 /** Log an unexpected failure and report it to PostHog. Never throws and waits for nothing, so
  *  it is safe on the way to a response; with no PostHog key it only logs. */
@@ -168,31 +166,38 @@ function fingerprint(error: unknown, where: string): string {
   return `${where}\n${errorName(error)}\n${errorMessage(error).slice(0, 200)}`
 }
 
-/** Whether this report may go out now: null when it is held back, else how many of the same
- *  error were held back since the last one sent. */
-function takeReportSlot(key: string, now: number): number | null {
-  const last = reported.get(key)
-  if (last && now - last.at < REPORT_WINDOW_MS) {
-    last.suppressed++
-    return null
-  }
-  if (now - minuteStart >= 60_000) {
-    minuteStart = now
-    minuteCount = 0
-  }
-  if (minuteCount >= REPORTS_PER_MINUTE) return null
-  minuteCount++
-  if (!last && reported.size >= MAX_FINGERPRINTS) forgetOldReports(now)
-  reported.set(key, { at: now, suppressed: 0 })
-  return last?.suppressed ?? 0
-}
+/** Keep operational signals from consuming the exception budget. */
+export function reportLimiter() {
+  const reported = new Map<string, Reported>()
+  let minuteStart = 0
+  let minuteCount = 0
 
-function forgetOldReports(now: number) {
-  for (const [key, entry] of reported) if (now - entry.at >= REPORT_WINDOW_MS) reported.delete(key)
-  /* every one of them recent: the oldest go, so the map stays bounded whatever happens */
-  for (const key of reported.keys()) {
-    if (reported.size < MAX_FINGERPRINTS) break
-    reported.delete(key)
+  /** Whether this report may go out now: null when it is held back, else how many of the same
+   *  error were held back since the last one sent. */
+  return function takeReportSlot(key: string, now: number): number | null {
+    const last = reported.get(key)
+    if (last && now - last.at < REPORT_WINDOW_MS) {
+      last.suppressed++
+      return null
+    }
+    if (now - minuteStart >= 60_000) {
+      minuteStart = now
+      minuteCount = 0
+    }
+    if (minuteCount >= REPORTS_PER_MINUTE) return null
+    minuteCount++
+    if (!last && reported.size >= MAX_FINGERPRINTS) forgetOldReports(now)
+    reported.set(key, { at: now, suppressed: 0 })
+    return last?.suppressed ?? 0
+  }
+
+  function forgetOldReports(now: number) {
+    for (const [key, entry] of reported) if (now - entry.at >= REPORT_WINDOW_MS) reported.delete(key)
+    /* every one of them recent: the oldest go, so the map stays bounded whatever happens */
+    for (const key of reported.keys()) {
+      if (reported.size < MAX_FINGERPRINTS) break
+      reported.delete(key)
+    }
   }
 }
 

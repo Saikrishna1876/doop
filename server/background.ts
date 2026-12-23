@@ -1,0 +1,54 @@
+import { env } from './env.ts'
+import * as actions from './actions.ts'
+import { startLocalAgentExpiry } from './localAgentRuns.ts'
+import { startScheduler } from './automations.ts'
+import { startMcpTokenPrune } from './mcpTokens.ts'
+import { extensions } from './extensions.ts'
+import { startStallWatchdog } from './stallWatchdog.ts'
+import { startMemoryLog } from './memoryLog.ts'
+import { outsideOperation } from './journal.ts'
+import { db, dbPool } from './db/index.ts'
+import { resealSecrets } from './secretBackfill.ts'
+import { encryptionConfigured } from './secretBox.ts'
+import type * as persist from './db/persist.ts'
+
+export function startBackfills(data: persist.Hydrated): void {
+  /* comments anchored before element ids: stamped now, while serving, so a
+     slow or failing row can never keep the server from coming up */
+  if (data.legacyCommentSelectors.size > 0) {
+    outsideOperation('boot backfill: each frame is stamped and stored before its comments name the ids', () =>
+      actions.backfillElementIds(data.legacyCommentSelectors),
+    )
+      .then(({ stamped, lost, failed }) =>
+        console.log(
+          `[comments] element ids: ${stamped} comment(s) re-anchored, ${lost} lost their element, ${failed} left for the next boot`,
+        ),
+      )
+      .catch((err) => console.error('[comments] element id backfill failed:', err))
+  }
+  /* credentials stored before encryption (or under a rotated-out key) are
+     sealed now; reads open either form, so serving need not wait for it */
+  if (encryptionConfigured()) {
+    resealSecrets(db)
+      .then(({ resealed, failed }) => {
+        if (resealed || failed)
+          console.log(`[secrets] ${resealed} credential(s) sealed, ${failed} left for the next boot`)
+      })
+      .catch((err) => console.error('[secrets] reseal failed:', err))
+  } else {
+    console.warn('⟡ secrets           SECRETS_ENCRYPTION_KEYS unset — user credentials are stored unencrypted')
+  }
+}
+
+export function startBackgroundJobs(sockets: () => number): void {
+  /* from here on a blocked event loop is noticed from outside it (server/stallWatchdog.ts) */
+  startStallWatchdog()
+  /* and what it holds against what it has loaded, and how busy it was, every few minutes (production) */
+  startMemoryLog(env.MEMORY_LOG_MS, { pool: dbPool(), sockets })
+  /* automations fire from here: one tick a minute over the due rows */
+  startScheduler()
+  actions.startFramePlayback()
+  startLocalAgentExpiry()
+  startMcpTokenPrune()
+  for (const extension of extensions) extension.startWorker?.()
+}

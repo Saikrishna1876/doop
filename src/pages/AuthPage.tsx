@@ -7,6 +7,7 @@ import { beginBrowserSignIn, supportsBrowserSignIn } from '../lib/desktop'
 import type { DesktopSignInProvider, ProviderRedirects } from '../lib/desktopAuth'
 import { safeRelativeTarget } from '../lib/safeTarget'
 import { CODEX_SETUP_PATH } from '../lib/codexConnection'
+import { VIBE_SETUP_PATH } from '../lib/vibeConnection'
 import { EDITOR_CONNECT_PATH } from '../../shared/editorConnect'
 import { CLI_CONNECT_PATH, CLI_DEVICE_PATH } from '../../shared/cliConnect'
 import { signupLanding } from '../../shared/firstCanvas'
@@ -52,6 +53,7 @@ function interruptedTarget(): string | null {
   if (
     location.pathname === '/oauth/consent' ||
     location.pathname === CODEX_SETUP_PATH ||
+    location.pathname === VIBE_SETUP_PATH ||
     location.pathname === EDITOR_CONNECT_PATH ||
     location.pathname === CLI_CONNECT_PATH ||
     location.pathname === CLI_DEVICE_PATH

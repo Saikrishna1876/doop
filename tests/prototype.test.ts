@@ -247,6 +247,17 @@ describe('overlay settings', () => {
 })
 
 describe('scanInteractions', () => {
+  it('recognises mixed-case attributes and decodes only the values an interaction uses', () => {
+    expect(scanInteractions('<div title="&amp;">Nothing to do</div>')).toEqual([])
+    const found = scanInteractions(`
+      <p title="> &lt;button DATA-DOOP-ACTION=back>">ignored</p>
+      <BUTTON ID="a&amp;b" DATA-DOOP-ON="cl&#105;ck" DATA-DOOP-ACTION="ba&#99;k">fallback</BUTTON>
+      <i class="menu&#45;item other" DATA-DOOP-INTERACTIONS='[{"on":"click","action":"back"}]'></i>
+    `)
+    expect(found.map((el) => el.label)).toEqual(['#a&b', '.menu-item'])
+    expect(found.map((el) => el.interactions[0]?.action)).toEqual(['back', 'back'])
+  })
+
   it('finds interactive elements in raw HTML, decoding entities and skipping scripts', () => {
     const html = `<!doctype html><body>
       <button id="go" data-doop-on="click" data-doop-action="navigate:f2">Go</button>

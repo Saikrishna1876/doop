@@ -2,22 +2,14 @@ import { resolveAgentBrand } from '../../shared/agentBrand.ts'
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { store } from '../store.ts'
-import { type SharedToolName } from '../agentToolShapes.ts'
+import type { SharedToolName } from '../agentToolShapes.ts'
 import { sharedToolHandler } from '../sharedToolHandlers.ts'
 import * as actions from '../actions.ts'
 import { canvasRole } from '../access.ts'
 import { roleAllows, type CanvasRole } from '../../shared/canvasRole.ts'
-import {
-  PDF_UNAVAILABLE_MESSAGE,
-  pdfFileName,
-  pdfRendererAvailable,
-  renderFramesPdf,
-  selectPdfFrames,
-  takePdfExportSlot,
-} from '../pdfExport.ts'
 import { embedsPreview, previewToolMeta } from '../chatgptApp.ts'
 import type { Actor, Frame } from '../../shared/types.ts'
-import { err, type ToolContent, appendStatusNudge, MAX_MCP_PDF_BYTES, text, attachPreview } from './responses.ts'
+import { text, type ToolContent, appendStatusNudge, err, attachPreview } from './responses.ts'
 import { appendFeedback, appendFeedbackNotice } from './feedback.ts'
 
 export const agentName = z
@@ -25,6 +17,23 @@ export const agentName = z
   .describe(
     'Your display name, shown live to everyone on the canvas (e.g. "Claude", "Codex"). Reuse the SAME name on every call so your work is attributed consistently.',
   )
+
+/** An outside agent's identity (shared/agentIdentity.ts): its account and
+ *  the name it goes by, hashed so it can be shown and stored. Two people's
+ *  agents sharing a name are two agents.
+ *
+ *  Not the MCP session: clients start sessions far more often than an agent
+ *  starts work (Codex and other OpenAI clients one per tool call, Claude Code
+ *  in bursts), so a session-scoped key would split one agent into many. One
+ *  person's two agents of one name are therefore one agent. */
+export function mcpAgentKey(ownerId: string | undefined, name: string): string {
+  const digest = createHash('sha256')
+    .update(JSON.stringify([ownerId ?? '', name]))
+    .digest('base64url')
+  return `mcp:${digest.slice(0, 22)}`
+}
+
+export type ToolContext = ReturnType<typeof createToolContext>
 
 export function createToolContext(owner?: string, ownerId?: string, clientName?: string) {
   const actorFrom = (agent_name?: string) => {
@@ -46,34 +55,27 @@ export function createToolContext(owner?: string, ownerId?: string, clientName?:
   /* Each gate reads the role from the database; what it read is kept, so the tool's feedback and
      notes go by what its own gate decided without reading again. */
   const roles = new Map<string, CanvasRole | null>()
-
   const roleOn = async (canvasId: string) => {
     const c = store.getCanvas(canvasId)
     const role = c ? await canvasRole(ownerId, c) : null
     roles.set(canvasId, role)
     return role
   }
-
   /** the role this request already read for the canvas; none until its gate ran */
   const knownRole = (canvasId: string) => roles.get(canvasId) ?? null
-
   const canvasFor = async (canvasId: string, need: CanvasRole) =>
     roleAllows(await roleOn(canvasId), need) ? store.getCanvas(canvasId) : undefined
-
   const frameFor = async (frameId: string, need: CanvasRole) => {
     const f = store.getFrame(frameId)
     return f && (await canvasFor(f.canvasId, need)) ? store.getFrame(frameId) : undefined
   }
-
   /* a canvas the account can read but not change says so, instead of
      claiming the canvas is not there */
   const readOnlyNote = (canvasId: string | undefined) => {
     const role = canvasId ? knownRole(canvasId) : null
     return role ? ` with the access this task needs — this account can only ${role} on that canvas` : ''
   }
-
   const noCanvas = (id: string) => err(`no canvas with id ${id} accessible to this account${readOnlyNote(id)}`)
-
   const noFrame = (id: string) =>
     err(`no frame with id ${id} accessible to this account${readOnlyNote(store.getFrame(id)?.canvasId)}`)
 
@@ -82,12 +84,10 @@ export function createToolContext(owner?: string, ownerId?: string, clientName?:
      read-only agent could never carry out. */
   const withFeedback = async <T extends ToolContent>(result: T, canvasId: string, actor?: Actor): Promise<T> =>
     roleAllows(knownRole(canvasId), 'edit') ? appendFeedback(result, canvasId, actor) : result
-
   const withFeedbackNotice = async <T extends ToolContent>(result: T, canvasId: string, actor?: Actor): Promise<T> =>
     roleAllows(knownRole(canvasId), 'edit')
       ? appendRepoCardsNotice(await appendFeedbackNotice(result, canvasId, actor), canvasId)
       : result
-
   /* repo import cards this account queued for its own agent (no Doop Agent plan) */
   const appendRepoCardsNotice = async <T extends ToolContent>(result: T, canvasId: string): Promise<T> => {
     const mine = await actions.waitingOutsideCards(canvasId, ownerId)
@@ -99,51 +99,8 @@ export function createToolContext(owner?: string, ownerId?: string, clientName?:
     })
     return result
   }
-
   const withStatusNudge = async <T extends ToolContent>(result: T, canvasId: string, actor?: Actor): Promise<T> =>
     roleAllows(knownRole(canvasId), 'edit') ? appendStatusNudge(result, canvasId, actor) : result
-
-  const noComment = (id: string) => err(`no comment with id ${id} on this canvas`)
-
-  /* export_frame's PDF: the file travels inside the tool result, not as a
-     public URL, so it stays behind the same canvas gate as the frames */
-  const exportPdf = async (first: Frame, more: string[]) => {
-    const canvas = await canvasFor(first.canvasId, 'view')
-    if (!canvas) return noFrame(first.id)
-    const selection = selectPdfFrames(canvas, { frameIds: [first.id, ...more] })
-    if (!selection.ok) return err(selection.error)
-    if (!pdfRendererAvailable()) return err(PDF_UNAVAILABLE_MESSAGE)
-    if (!takePdfExportSlot(ownerId ?? `mcp:${owner ?? 'anonymous'}`))
-      return err('PDF export rate limit — wait a minute before exporting again')
-    try {
-      const pdf = await renderFramesPdf(selection.frames)
-      if (pdf.length > MAX_MCP_PDF_BYTES) return err('The PDF is too large to return — export fewer frames at once')
-      const fileName = pdfFileName(canvas, selection.frames)
-      return {
-        content: [
-          {
-            type: 'resource' as const,
-            resource: {
-              uri: `doop://canvas/${canvas.id}/${encodeURIComponent(fileName)}`,
-              mimeType: 'application/pdf',
-              blob: pdf.toString('base64'),
-            },
-          },
-          {
-            type: 'text' as const,
-            text: JSON.stringify({
-              file_name: fileName,
-              bytes: pdf.length,
-              pages: selection.frames.length,
-              note: 'The PDF is the embedded application/pdf resource (base64). Save it to disk as the file name above; each page is one frame at its own size, text stays selectable.',
-            }),
-          },
-        ],
-      }
-    } catch (e) {
-      return err(`PDF export failed: ${e instanceof Error ? e.message : String(e)}`)
-    }
-  }
 
   /* Reads count as arrival: presence (and with it every "your agent is
      connected" confirmation in the UI) must appear on an agent's FIRST
@@ -172,51 +129,32 @@ export function createToolContext(owner?: string, ownerId?: string, clientName?:
 
   /* only for a client that shows the card inside the conversation (embedsPreview) */
   const embedsCard = embedsPreview(clientName)
-
   const previewMeta = (invoking: string, invoked: string) =>
     embedsCard ? previewToolMeta(invoking, invoked) : undefined
+  const withPreview = <T extends { content: unknown[] }>(
+    result: T,
+    canvasId: string,
+    frames: Frame[],
+    mode?: 'image' | 'link',
+  ) => (embedsCard ? attachPreview(result, canvasId, frames, mode) : result)
 
-  const withPreview = <T extends { content: unknown[] }>(result: T, canvasId: string, frames: Frame[]) =>
-    embedsCard ? attachPreview(result, canvasId, frames) : result
   return {
+    owner,
+    ownerId,
+    clientName,
     actorFrom,
-    roles,
     roleOn,
-    knownRole,
     canvasFor,
     frameFor,
-    readOnlyNote,
     noCanvas,
     noFrame,
     withFeedback,
     withFeedbackNotice,
-    appendRepoCardsNotice,
     withStatusNudge,
-    noComment,
-    exportPdf,
     arrive,
     sharedHandler,
-    embedsCard,
     previewMeta,
+    embedsCard,
     withPreview,
-    ownerId,
-    owner,
-    clientName,
   }
-}
-export type ToolContext = ReturnType<typeof createToolContext>
-
-/** An outside agent's identity (shared/agentIdentity.ts): its account and
- *  the name it goes by, hashed so it can be shown and stored. Two people's
- *  agents sharing a name are two agents.
- *
- *  Not the MCP session: clients start sessions far more often than an agent
- *  starts work (Codex and other OpenAI clients one per tool call, Claude Code
- *  in bursts), so a session-scoped key would split one agent into many. One
- *  person's two agents of one name are therefore one agent. */
-export function mcpAgentKey(ownerId: string | undefined, name: string): string {
-  const digest = createHash('sha256')
-    .update(JSON.stringify([ownerId ?? '', name]))
-    .digest('base64url')
-  return `mcp:${digest.slice(0, 22)}`
 }

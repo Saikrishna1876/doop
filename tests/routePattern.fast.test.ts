@@ -18,6 +18,7 @@ function sourceFiles(folder: string): string[] {
 describe('routePattern', () => {
   it.each([
     ['/api/canvases', '/api/canvases'],
+    ['/api/me/onboarding', '/api/me/onboarding'],
     ['/api/canvases/Ab3_xY-9kQ', '/api/canvases/:id'],
     ['/api/canvases/Ab3_xY-9kQ/pages/p1/duplicate', '/api/canvases/:id/pages/:id/duplicate'],
     ['/api/canvases/-b3dxYq9kQ/pages/p1/flow-start', '/api/canvases/:id/pages/:id/flow-start'],

@@ -2,7 +2,6 @@ import { randomUUID, createHmac } from 'node:crypto'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { stubEnv, unstubAllEnvs } from './envStub.ts'
 import { eq } from 'drizzle-orm'
-import type { drizzle as pgliteDrizzle } from 'drizzle-orm/pglite'
 import express from 'express'
 import type { Server } from 'node:http'
 import { db } from '../server/db/index.ts'
@@ -19,10 +18,11 @@ import { consumeResidentTask } from '../server/allowance.ts'
 import { isBanned } from '../server/auth.ts'
 
 vi.mock('../server/db/index.ts', async () => {
-  const { PGlite } = await import('@electric-sql/pglite')
+  // Real Postgres semantics, without starting a model or hitting Slack.
+  const { migratedPglite } = await import('./support/pgliteSnapshot.ts')
   const { drizzle } = await import('drizzle-orm/pglite')
   const schema = await import('../server/db/schema.ts')
-  return { db: drizzle(new PGlite(), { schema }) }
+  return { db: drizzle(await migratedPglite(), { schema }) }
 })
 vi.mock('../server/resident.ts', () => ({ onFeedback: vi.fn() }))
 vi.mock('../server/auth.ts', () => ({ isBanned: vi.fn().mockResolvedValue(false) }))
@@ -84,9 +84,6 @@ function eventBody(overrides: Record<string, unknown> = {}) {
 }
 
 beforeAll(async () => {
-  // Real Postgres semantics, without starting a model or hitting Slack.
-  const { migrate } = await import('drizzle-orm/pglite/migrator')
-  await migrate(db as unknown as ReturnType<typeof pgliteDrizzle>, { migrationsFolder: 'server/db/migrations' })
   const app = express()
   app.use('/webhooks/slack', slackWebhookRouter())
   webhookServer = app.listen(0)
@@ -360,12 +357,13 @@ describe('design jobs', () => {
     expect(await db.select().from(slackSessions)).toHaveLength(0)
   })
 
-  it('queues a follow-up mention in the same thread on the same canvas', async () => {
+  it.each(['open', 'evicted'])('queues a follow-up mention on the same %s canvas', async (state) => {
     await receiveRequest(mention())
     await tickSlack()
     const first = await session()
     await actions.completeCard(first.canvasId!, first.taskId!)
     await tickSlack()
+    if (state === 'evicted') store.canvases.delete(first.canvasId!)
     const followUpId = 'EvFOLLOWUP1'
     await receiveRequest(mention({ id: followUpId, text: `<@${botUserId}> make the button orange` }))
     await tickSlack()

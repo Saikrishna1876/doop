@@ -8,6 +8,7 @@ import type {
 } from '../../shared/types'
 import { billedSeats, formatUsd, TEAM_SEAT_PRICE, type WorkspaceStatus } from '../../shared/billing'
 import { navigate } from '../lib/navigate'
+import { useUrlParam } from '../hooks/use-url-param'
 import { api, errorMessage, paywalledWorkspace } from '../lib/api'
 import { authClient } from '../lib/auth'
 import { cancelLibraryResume, confirmLibraryResume } from '../lib/libraryResume'
@@ -108,20 +109,12 @@ export function Workspace({ workspaceId }: { workspaceId: string }) {
      once, then clean the URL in the effect below */
   const [landing] = useState(() => {
     const q = new URLSearchParams(location.search)
-    const pane = q.get('pane')
     return {
       checkout: q.get('checkout'),
       sessionId: q.get('session_id') ?? undefined,
-      pane: isPane(pane) ? pane : undefined,
     }
   })
-  const [picked, setPicked] = useState<Pane>(landing.checkout ? 'billing' : (landing.pane ?? 'members'))
-
-  /* the pane rides in the URL, so a reload or a shared link lands on it */
-  function setPane(next: Pane) {
-    setPicked(next)
-    history.replaceState(null, '', `${location.pathname}?pane=${next}`)
-  }
+  const [picked, setPane] = useUrlParam('pane', { defaultValue: 'members', validate: isPane })
 
   /* the rail's workspace list, reloaded with the workspace so a rename or a
      new plan shows in its row too */
@@ -151,7 +144,13 @@ export function Workspace({ workspaceId }: { workspaceId: string }) {
   }, [workspaceId])
 
   useEffect(() => {
-    if (landing.checkout) history.replaceState(null, '', location.pathname)
+    if (landing.checkout) {
+      const url = new URL(location.href)
+      url.searchParams.delete('checkout')
+      url.searchParams.delete('session_id')
+      url.searchParams.set('pane', 'billing')
+      navigate(url.pathname + url.search + url.hash, { replace: true })
+    }
     if (landing.checkout === 'success') {
       /* pull the subscription now rather than wait for the webhook */
       api

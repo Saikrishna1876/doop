@@ -162,6 +162,40 @@ describe('AutomationEditor Run shortcut integration tests', () => {
     return event
   }
 
+  it('drops a resolved watch warning on refresh without losing older runs', async () => {
+    vi.useFakeTimers()
+    try {
+      const warning = sampleRun({
+        id: 'watch:auto-1',
+        status: 'failed',
+        failure: 'reconnect',
+        error: 'Reconnect PostHog to resume page readings.',
+      })
+      const history = Array.from({ length: 22 }, (_, i) =>
+        sampleRun({ id: `run-${i}`, startedAt: warning.startedAt - (i + 1) * 1000, summary: `Result ${i}` }),
+      )
+      mocks.listRuns
+        .mockResolvedValueOnce([warning, ...history.slice(0, 19)])
+        .mockResolvedValueOnce(history.slice(19))
+        .mockResolvedValueOnce(history.slice(0, 20))
+      await renderEditor(sampleAutomation({ lastRun: warning }))
+      const older = Array.from(container.querySelectorAll('button')).find(
+        (button) => button.textContent === 'Show older',
+      )
+      await act(async () => older!.click())
+      expect(container.textContent).toContain('Result 21')
+      expect(container.textContent).toContain(warning.error)
+
+      await act(() => vi.advanceTimersByTimeAsync(5000))
+      expect(mocks.listRuns).toHaveBeenCalledTimes(3)
+      expect(container.textContent).not.toContain(warning.error)
+      expect(container.textContent).toContain('Result 21')
+      expect(container.textContent?.match(/Result 19/g)).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('1. Shortcut triggers the Run action', async () => {
     await renderEditor()
     expect(mocks.runAutomation).not.toHaveBeenCalled()

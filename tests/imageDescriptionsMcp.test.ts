@@ -1,27 +1,27 @@
 import { beforeAll, expect, it, vi } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import type { drizzle as pgliteDrizzle } from 'drizzle-orm/pglite'
 import { db } from '../server/db/index.ts'
 import * as t from '../server/db/schema.ts'
 import { buildMcpServer } from '../server/mcp.ts'
-import { describeFrameList } from '../server/resident.ts'
+import { execTool, newRunState } from '../server/resident.ts'
+import { isStandaloneImage } from '../server/assets.ts'
+import { resolveActor } from '../server/actions.ts'
 import { store } from '../server/store.ts'
 import type { Frame } from '../shared/types.ts'
 
 /**
  * What agents read: get_canvas and get_frame list each frame's images with
- * their descriptions, say once how to treat them, and the resident kickoff's
- * frame list quotes the same text under the frame.
+ * their descriptions. A resident reads the images on a specific frame on demand.
  */
 
 /* access reads from the server's memory: there is no database here */
 vi.mock('../server/accessReads.ts', () => import('./memoryAccess.ts'))
 vi.mock('../server/db/index.ts', async () => {
-  const { PGlite } = await import('@electric-sql/pglite')
+  const { migratedPglite } = await import('./support/pgliteSnapshot.ts')
   const { drizzle } = await import('drizzle-orm/pglite')
   const schema = await import('../server/db/schema.ts')
-  return { db: drizzle(new PGlite(), { schema }) }
+  return { db: drizzle(await migratedPglite(), { schema }) }
 })
 vi.mock('../server/db/persist.ts', () => ({
   saveCanvas: () => {},
@@ -52,8 +52,6 @@ const shot = frame(
 const design = frame('design', 'Hero', '<!doctype html><html><body><h1>Hello</h1></body></html>')
 
 beforeAll(async () => {
-  const { migrate } = await import('drizzle-orm/pglite/migrator')
-  await migrate(db as unknown as ReturnType<typeof pgliteDrizzle>, { migrationsFolder: 'server/db/migrations' })
   const asset = { canvasId: CANVAS, size: 10, uploadedBy: 'alice', createdAt: 0 }
   await db.insert(t.assets).values([
     { id: 'pic1', mime: 'image/png', ext: 'png', description: 'A checkout page with a blue Pay button.', ...asset },
@@ -112,16 +110,21 @@ it('get_frame carries the same images beside the HTML', async () => {
   await client.close()
 })
 
-it('the kickoff quotes each image under its frame and labels a pasted image', () => {
-  const images = new Map([['shot', [{ src: '/a/pic1.png', description: 'A checkout page with a blue Pay button.' }]]])
-  const text = describeFrameList([shot, design], images)
-  expect(text).toContain('name="Screenshot 2026-11-03.png" (pasted image)')
-  expect(text).toContain('    image /a/pic1.png: A checkout page with a blue Pay button.')
-  expect(text).toContain('name="Hero", page=p1, at (0, 0), 400x300')
-  expect(text).toMatch(
-    /A frame marked \(pasted image\) is a reference .* A design that uses images is an ordinary frame\.$/,
+it("reads one frame's images on demand in the resident", async () => {
+  const result = await execTool(
+    { type: 'tool_use', id: 'read', name: 'get_frame_images', input: { frame_id: shot.id } },
+    CANVAS,
+    resolveActor({ name: 'Doop', kind: 'agent' }),
+    newRunState(),
   )
-  expect(describeFrameList([design], new Map())).not.toContain('screenshot_frame')
+  expect(JSON.parse(String(result.content))).toEqual({
+    pasted: true,
+    images: [
+      { src: '/a/pic1.png', description: 'A checkout page with a blue Pay button.' },
+      { src: '/a/pic2.jpg', description: null },
+    ],
+    next_offset: null,
+  })
 })
 
 it.each([
@@ -130,6 +133,5 @@ it.each([
   'Buy now<img data-doop-drawing="image" src="/a/pic1.png">',
 ])('does not mark an editable design as a pasted reference: %s', (content) => {
   const card = frame('card', 'Product card', `<html><body data-doop-canvas-element="true">${content}</body></html>`)
-  const text = describeFrameList([card], new Map([['card', [{ src: '/a/pic1.png', description: 'A product photo.' }]]]))
-  expect(text).not.toContain('name="Product card" (pasted image)')
+  expect(isStandaloneImage(card.html)).toBe(false)
 })

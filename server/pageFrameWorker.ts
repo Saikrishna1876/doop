@@ -1,0 +1,42 @@
+import { setEngineParsers } from '../shared/componentEngine.ts'
+import type { ComponentDef } from '../shared/components.ts'
+import { tracedMap } from '../shared/frameLift.ts'
+import { packMap } from '../shared/frameMap.ts'
+import { readStored, type WakeNotice, type WakeTrace } from '../shared/frameWake.ts'
+import { parseBudget, type ParseLimits } from '../shared/parseBudget.ts'
+import { verifyCompactRead } from './compactResident.ts'
+import { WORKER_THRESHOLD } from './frameThread.ts'
+import { viewDigest } from './viewDigest.ts'
+
+type Input = { canvasId: string; id: string; stored: string; defs: readonly ComponentDef[]; limits: ParseLimits }
+const budget = parseBudget()
+setEngineParsers(budget.parsers)
+
+/** Expansion and the optional lossless round trip each have their own
+ * parse budget. A short reference can still render a deep component tree. */
+export default function prepare({ canvasId, id, stored, defs, limits }: Input) {
+  // Report from the server, where the per-process limiter and telemetry live.
+  // A repeated broken reference should not generate an unbounded reply.
+  const notices = new Map<Exclude<WakeNotice['kind'], 'placeheld'>, string | undefined>()
+  const trace: WakeTrace = { spans: [], used: new Set() }
+  const {
+    html: view,
+    upgraded,
+    failure,
+    lost,
+  } = readStored(stored, defs, id, {
+    budget,
+    limits,
+    trace,
+    notify(_, notice) {
+      if (notice.kind !== 'placeheld') notices.set(notice.kind, 'id' in notice ? notice.id : undefined)
+    },
+  })
+  if (view === stored) return { upgraded, notices }
+  const verified = budget.run(() => verifyCompactRead(canvasId, id, stored, view, defs), limits) ?? null
+  /* a small frame rests as its source alone (server/compactResident.ts) */
+  const whole = view.length >= WORKER_THRESHOLD && !upgraded && !lost && failure === undefined
+  const map = whole ? tracedMap(stored, view, trace) : undefined
+  const packed = map && packMap(map, defs)
+  return { view, verified, upgraded, notices, map: packed && { ...packed, digest: viewDigest(view) } }
+}

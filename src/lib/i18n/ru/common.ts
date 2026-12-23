@@ -16,4 +16,5 @@ export const common: Catalog['common'] = {
   minutesAgo: '{count} мин назад',
   hoursAgo: '{count} ч назад',
   daysAgo: '{count} дн. назад',
+  details: 'Подробности',
 }

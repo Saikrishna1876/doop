@@ -1,5 +1,7 @@
+import { pendingPropertyCommit, PropertyCommitPending } from './propertyCommit.ts'
 import type { Actor } from '../shared/types.ts'
 import { FrameHtmlNotLoadedError, htmlLoaded } from './frameHtml.ts'
+import { TURN_TIMEOUT_MS } from './frameThread.ts'
 import { store } from './store.ts'
 import { detached } from './journal.ts'
 import { runOperation, WorkBudgetError } from './workBudget.ts'
@@ -17,13 +19,12 @@ import { runOperation, WorkBudgetError } from './workBudget.ts'
  * canvas cannot starve the others.
  *
  * A turn is one frame of one canvas, and a canvas has at most one turn in flight.
- * On the local host a turn's write is done in the tick that starts it and only its
- * answer comes a few microtasks later. A host that answers asynchronously would make
- * a turn span ticks: meanwhile other canvases take their turns,
+ * A turn can span ticks while a worker prepares a large frame or a canvas actor
+ * answers a command. Meanwhile other canvases take their turns,
  * and requests write to the canvas as they always could (a write that lands under
- * a turn's preparation is caught by the turn, which asks to go again). A turn that
- * has not answered within `TURN_TIMEOUT_MS` is said as failed for its frame and the
- * canvas goes on; whatever it answers later is dropped. After a turn the job is
+ * a turn's preparation is caught by the turn, which asks to go again). The timeout
+ * pauses while another canvas has the worker and restarts at dispatch. If a turn
+ * times out, the canvas goes on and drops any late answer. After a turn the job is
  * looked at again: a canvas deleted meanwhile, or a job that ended, takes nothing
  * from the answer, and nothing is reported for it.
  *
@@ -36,7 +37,7 @@ import { runOperation, WorkBudgetError } from './workBudget.ts'
  * `propagate` on a canvas whose frames live on an actor, rendered): the canvas is
  * loaded and held (store.load / store.hold) until its queue drains.
  *
- * What is done to a frame belongs to the task's handler (actions.ts registers
+ * What is done to a frame belongs to the task's handler (actions/propagation.ts registers
  * `propagate`, componentActions.ts `detach`); this file only decides which
  * frame is next and when. The server sends each frame's turn through the canvas
  * write entry (server/canvasWrites.ts routes both tasks with `routeFrameTask` as it
@@ -88,6 +89,7 @@ export interface FrameTaskHandler {
 interface TaskState {
   /** frames still to visit, each with the components asking for it */
   todo: Map<string, Set<string>>
+  inFlight?: Set<string>
   attempts: Map<string, number>
   components: Set<string>
   touched: Map<string, TouchedFrame>
@@ -111,20 +113,27 @@ interface Job {
 
 export type DrainReports = Partial<Record<FrameTask, DrainReport>>
 
+export interface FrameTurn {
+  signal: AbortSignal
+  /** Stop the turn timer while queued. Call the returned function at dispatch. */
+  pauseForWorker?: () => () => void
+}
+
 /** One frame's turn of a task: its outcome, now or once the write that does it answers. */
 export type FrameRunner = (
   canvasId: string,
   frameId: string,
   componentIds: string[],
   actor: Actor,
+  turn?: FrameTurn,
 ) => FrameOutcome | Promise<FrameOutcome>
 
 /** A frame changed under its preparation this many times in a row: left for its own next write. */
 const MAX_ATTEMPTS = 5
 
 /** How long a turn may go unanswered before it is said as failed for its frame and its canvas
- *  goes on: far past any local write, which answers within microtasks of its tick. */
-const TURN_TIMEOUT_MS = 30_000
+ *  goes on. The worker is stopped too, so a late result cannot land. */
+export { TURN_TIMEOUT_MS }
 let turnTimeoutMs = TURN_TIMEOUT_MS
 
 /** For tests: how long a turn may go unanswered; returns the setting it replaced. */
@@ -249,7 +258,7 @@ function tick() {
     if (!job || job.busy) continue
     ring.splice(ring.indexOf(canvasId), 1)
     ring.push(canvasId)
-    if (!store.getCanvas(canvasId)) {
+    if (!store.canvasIfLoaded(canvasId)) {
       finish(job)
       continue
     }
@@ -267,10 +276,13 @@ function tick() {
   }
 }
 
-/** The job a turn was for is over: its canvas was deleted, or it was finished meanwhile. */
+/** The job a turn was for is over: its canvas was deleted, or it was finished meanwhile. A
+ *  canvas a job holds nothing of (a changed main) can also leave memory with
+ *  its frames: they are rendered from their components when next read, so there is nothing left
+ *  to do either. A job that works on the whole canvas holds it, so that one stays. */
 function gone(job: Job): boolean {
   if (jobs.get(job.canvasId) !== job) return true
-  if (store.getCanvas(job.canvasId)) return false
+  if (store.canvasIfLoaded(job.canvasId)) return false
   finish(job)
   return true
 }
@@ -290,7 +302,12 @@ async function step(job: Job) {
   const [frameId, componentIds] = state.todo.entries().next().value ?? []
   if (frameId && componentIds) {
     state.todo.delete(frameId)
-    await visit(job, task, state, frameId, [...componentIds])
+    state.inFlight = componentIds
+    try {
+      await visit(job, task, state, frameId, [...componentIds])
+    } finally {
+      state.inFlight = undefined
+    }
     /* nothing of the answer is kept for a canvas or a job that is no more: no report, no line */
     if (gone(job)) return
   }
@@ -313,14 +330,18 @@ async function visit(job: Job, task: FrameTask, state: TaskState, frameId: strin
   const run = routes.get(task) ?? handlers.get(task)?.frame
   const outcome = await guardedLater(`${task} of frame ${frameId}`, job.canvasId, async () => {
     try {
-      return await answered(
-        Promise.resolve(
-          runOperation(`queue ${task} frame ${frameId}`, job.canvasId, () =>
-            run?.(job.canvasId, frameId, componentIds, state.actor),
-          ),
+      return await answered((turn) =>
+        runOperation(`queue ${task} frame ${frameId}`, job.canvasId, () =>
+          run?.(job.canvasId, frameId, componentIds, state.actor, turn),
         ),
       )
     } catch (error) {
+      // A worker may have started before the final property commit guard.
+      // Its transaction was rolled back. Wait, then prepare from current inputs.
+      if (error instanceof PropertyCommitPending) {
+        await pendingPropertyCommit(job.canvasId)
+        return { requeue: true }
+      }
       if (!(error instanceof FrameHtmlNotLoadedError)) throw error
       unread = true
       return undefined
@@ -348,17 +369,28 @@ async function visit(job: Job, task: FrameTask, state: TaskState, frameId: strin
 }
 
 /** A turn's answer, or a rejection once it has gone unanswered for `turnTimeoutMs`. */
-function answered<T>(turn: Promise<T>): Promise<T> {
+function answered<T>(run: (turn: FrameTurn) => T | Promise<T>): Promise<T> {
+  const controller = new AbortController()
+  const ms = turnTimeoutMs
   let timer: ReturnType<typeof setTimeout> | undefined
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () => reject(new Error(`no answer within ${turnTimeoutMs / 1000} s; the canvas goes on`)),
-      turnTimeoutMs,
-    )
-  })
-  /* an answer after the timeout is dropped: its turn was already said as failed */
-  turn.catch(() => {})
-  return Promise.race([turn, timeout]).finally(() => clearTimeout(timer))
+  return new Promise<T>((resolve, reject) => {
+    function start() {
+      timer = setTimeout(() => {
+        const error = new Error(`no answer within ${ms / 1000} s; the canvas goes on`)
+        reject(error)
+        controller.abort(error)
+      }, ms)
+    }
+    start()
+    const answer = run({
+      signal: controller.signal,
+      pauseForWorker() {
+        clearTimeout(timer)
+        return start
+      },
+    })
+    void Promise.resolve(answer).then(resolve, reject)
+  }).finally(() => clearTimeout(timer))
 }
 
 /** Put the frame back in the queue for another try; false once it has had its tries. */
@@ -453,6 +485,7 @@ function finish(job: Job) {
 export function isPending(canvasId: string, task: FrameTask, componentId: string): boolean {
   const state = jobs.get(canvasId)?.tasks.get(task)
   if (!state) return false
+  if (state.inFlight?.has(componentId)) return true
   for (const waiting of state.todo.values()) if (waiting.has(componentId)) return true
   return false
 }

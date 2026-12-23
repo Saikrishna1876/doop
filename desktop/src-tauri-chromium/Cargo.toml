@@ -30,7 +30,7 @@ tauri-build = { version = "=3.0.0-alpha.5", features = [] }
 tauri = { version = "=3.0.0-alpha.7", features = ["dynamic-acl"] }
 tauri-runtime-cef = "=3.0.0-alpha.8"
 # Resolve the CEF profile before Tauri's app path resolver is available.
-dirs = "6"
+dirs = "7"
 tauri-plugin-opener = "=3.0.0-alpha.3"
 tauri-plugin-deep-link = "=3.0.0-alpha.3"
 tauri-plugin-single-instance = { version = "=3.0.0-alpha.3", features = ["deep-link"] }

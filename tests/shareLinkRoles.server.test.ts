@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import WebSocket from 'ws'
-import { Client, startServer, type Server } from './harness.ts'
+import { Client, sharedServer, type Server } from './harness.ts'
 
 /**
  * View-only and comment-only share links, against the real server: what a
@@ -12,7 +12,7 @@ import { Client, startServer, type Server } from './harness.ts'
 let server: Server
 
 beforeAll(async () => {
-  server = await startServer()
+  server = await sharedServer()
 }, 70_000)
 
 afterAll(() => server?.stop())
@@ -142,7 +142,8 @@ describe('share link roles', () => {
           body: JSON.stringify({ markdown: 'Use red.' }),
         }),
       ],
-      ['pin a reference', visitor.post(`/api/canvases/${canvasId}/references`, { frameId })],
+      ['disable decision capture', visitor.put(`/api/canvases/${canvasId}/decision-capture`, { enabled: false })],
+      ['delete a decision', visitor.delete(`/api/canvases/${canvasId}/decisions/unknown`)],
       ['queue an agent card', visitor.post(`/api/canvases/${canvasId}/cards`, { title: 'Redesign it' })],
       ['import a page', visitor.post(`/api/canvases/${canvasId}/import`, { url: 'https://example.com' })],
       [
@@ -288,6 +289,49 @@ describe('share link roles', () => {
       expect(write.isError).toBe(true)
       expect(write.text).toContain('can only comment')
     })
+  })
+
+  it('lets an editor turn off capture and delete a decision for everyone on that canvas', async () => {
+    await setLink('edit')
+    const room = await Room.join(owner, canvasId)
+    const base = `/api/canvases/${canvasId}`
+    const save = (decision: string) =>
+      mcpCall(visitorKey, 'save_decision', { canvas_id: canvasId, agent_name: 'Visitor agent', decision })
+    try {
+      expect((await save('Use round corners')).text).toContain('Saved to the canvas Memory')
+      const { decision } = await room.waitFor((m) => m.type === 'decision')
+      const { id } = decision as { id: string }
+      expect((await visitor.put(`${base}/decision-capture`, { enabled: 'false' })).status).toBe(400)
+      expect((await visitor.put(`${base}/decision-capture`, { enabled: false })).status).toBe(200)
+      expect(await room.waitFor((m) => m.type === 'decision:capture')).toMatchObject({ enabled: false })
+      expect((await save('Use blue buttons')).text).toContain('Decision capture is off')
+      await server.settleWrites()
+      expect(await server.sql(`select decision_capture_enabled from canvases where id = '${canvasId}'`)).toEqual([
+        { decision_capture_enabled: false },
+      ])
+      const rows = () => server.sql(`select id from decisions where canvas_id = '${canvasId}'`)
+      expect(await rows()).toEqual([{ id }])
+
+      const other = await (await visitor.post('/api/canvases', { name: 'Other' })).json()
+      expect((await visitor.delete(`/api/canvases/${other.id}/decisions/${id}`)).status).toBe(404)
+      /* Make Postgres refuse the delete, then release the row and retry as the same editor. */
+      await server.sql('create table hold_decision(id text references decisions(id))')
+      try {
+        await server.sql(`insert into hold_decision values ('${id}')`)
+        expect((await visitor.delete(`${base}/decisions/${id}`)).status).toBe(500)
+        expect(await rows()).toEqual([{ id }])
+        expect(room.messages.some((m) => m.type === 'decision:deleted')).toBe(false)
+      } finally {
+        await server.sql('drop table hold_decision')
+      }
+      expect((await visitor.delete(`${base}/decisions/${id}`)).status).toBe(200)
+      expect(await rows()).toEqual([])
+      expect(await room.waitFor((m) => m.type === 'decision:deleted')).toMatchObject({ id })
+      expect((await owner.put(`${base}/decision-capture`, { enabled: true })).status).toBe(200)
+      expect((await save('Use round corners')).text).toContain('Saved to the canvas Memory')
+    } finally {
+      room.close()
+    }
   })
 
   describe('changing the link under an open room', () => {

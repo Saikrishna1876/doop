@@ -1,77 +1,55 @@
+import { htmlComponentRuntime } from '../shared/htmlComponentRuntime.ts'
 import { isApproved } from '../shared/frameStatuses.ts'
-import { serializeOuter, type DefaultTreeAdapterTypes as Tree } from 'parse5'
-import { findInComparable } from '../shared/attrAngles.ts'
-import { canvasPages, COMPONENTS_PAGE } from '../shared/pages.ts'
+import type { DefaultTreeAdapterTypes as Tree } from 'parse5'
 import {
-  MAX_COMPONENTS,
-  MAX_COMPONENT_DESCRIPTION,
-  MAX_COMPONENT_NAME,
-  PROP_TYPES,
   USE_TAG,
   activeComponents,
   componentSignature,
   isDeleted,
-  renderRevOf,
-  isPropName,
-  type ComponentCode,
   type ComponentDef,
-  type ComponentProp,
-  type InstanceOverrides,
   type LibraryComponent,
-  type PartOverride,
 } from '../shared/components.ts'
+import * as commands from '../shared/componentCommands.ts'
+import * as libraryCommands from '../shared/libraryCommands.ts'
+import {
+  ComponentError,
+  fail,
+  freeNameIn,
+  type CreateFromElement,
+  type CreateFromHtml,
+  type CreateResult,
+  type DeleteResult,
+  type InsertInput,
+  type InstanceChange,
+  type RestoreResult,
+  type UpdateInput,
+  type UpdateResult,
+} from '../shared/componentCommands.ts'
+import { describeInstance, type AgentInstance } from '../shared/agentFrame.ts'
+import { editInForms, frameForms, type FrameEdit, type FrameForms } from '../shared/frameCommands.ts'
 import type { Actor, Canvas, Frame } from '../shared/types.ts'
 import { decodeQuotes, familyKey, fontFaceRule, usesFamily, type CustomFont } from '../shared/fonts.ts'
 import { fontsForCanvas } from './fonts.ts'
 import * as actions from './actions.ts'
+import { contextFor, referencesComponent, writeStoreFor } from './components.ts'
+import { componentStoreFor } from './componentCommandStore.ts'
+import { withIdStream } from '../shared/elementId.ts'
 import {
-  blankComponent,
-  bumpRevision,
-  contextFor,
-  referencesComponent,
-  refuseUnclosedTemplate,
-  refuseUnclosedUses,
-  withinRevision,
-} from './components.ts'
-import { sortUnmatched, unmatchedSelectors, unreadCss } from './componentCss.ts'
-import {
-  alignParts,
-  boundProps,
-  carryBindings,
   attrOf,
   compactDocument,
-  detachedMarkup,
-  findAllMarked,
   findMarked,
-  inferBindings,
-  innermost,
   isElement,
   kidsOf,
   measureTree,
-  parseTemplateRoot,
-  fitsIn,
-  isTableContext,
-  isTablePart,
-  rootFragment,
-  tableScaffold,
-  partsOf,
-  readInstance,
-  renderInstance,
-  setAttr,
-  splice,
-  stampParts,
-  useMarkup,
-  withDetachedCss,
   tagBalance,
   BALANCED_TAGS,
   type BalancedTag,
   type TagCount,
 } from './componentEngine.ts'
 import {
-  adoptFromLibrary,
   findInLibraries,
+  libraryOrigin,
   isLibrary,
-  LibraryAdoptError,
   libraryBlock,
   libraryChanges,
   librariesForCanvas,
@@ -85,29 +63,30 @@ import {
   workspaceCanvases,
   type LibraryChangeEntry,
 } from './componentLibrary.ts'
-import { env } from './env.ts'
-import { resolveElement } from './elementIds.ts'
 import * as propagation from './propagation.ts'
-import { optional, parse, parseFragment, WorkBudgetError } from './workBudget.ts'
-import { afterCommit, atomic, checkpoint, transaction } from './journal.ts'
-import { htmlLoaded } from './frameHtml.ts'
-import * as persist from './db/persist.ts'
-import { usageByComponent, usageOf } from './componentUsage.ts'
+import { parse, WorkBudgetError } from './workBudget.ts'
+import { afterCommit, atomic } from './journal.ts'
+import { NOT_PLACED, placementsOf } from './componentPlacements.ts'
+import { usageOf } from './componentUsage.ts'
 import { store } from './store.ts'
-import { composedHtml, sourceHtml } from './frameCompose.ts'
+import { sourceHtml } from './frameCompose.ts'
+import { readAgentFrame } from './framePatch.ts'
 import { mayPublishLibrary } from './workspaces.ts'
 import { DOOP_ATTR } from '../shared/doopAttrs.ts'
-import { bodySlots, placeInHead } from '../shared/htmlSlots.ts'
 
 /**
  * What a person or an agent can do with components. Each operation ends in an
  * ordinary frame write through actions.ts, so history, sign-off, the room and
  * propagation all behave as they do for any other edit. The MCP tools, the
  * resident agent and the REST routes share these, so they cannot drift apart.
+ * The writes the canvas write entry runs as commands (made, changed, deleted,
+ * restored; instances placed and changed) are
+ * shared/componentCommands.ts, run here over the server's store
+ * (server/componentCommandStore.ts) as a canvas actor runs them over its own.
  * Spec: .context/specs/components.md.
  */
 
-export class ComponentError extends Error {}
+export { ComponentError }
 
 /** A library action on a canvas that may not have one: personal, or in a
  *  workspace whose plan lapsed. Routes turn it into the upgrade prompt. */
@@ -126,66 +105,27 @@ export class LibraryPublisherError extends ComponentError {}
 
 type Element = Tree.Element
 
-function fail(message: string): never {
-  throw new ComponentError(message)
-}
-
 /** A component in use, by id or name. A deleted one is not found here: see findDeletedComponent. */
 export function findComponent(canvasId: string, ref: string): ComponentDef | undefined {
-  const def = contextFor(canvasId).find(ref)
-  return isDeleted(def) ? undefined : def
+  return commands.activeComponent(writeStoreFor(canvasId), ref)
 }
 
 /** A soft-deleted component, by id or name (a name an active component has means that one). */
 export function findDeletedComponent(canvasId: string, ref: string): ComponentDef | undefined {
-  const def = contextFor(canvasId).find(ref)
-  return isDeleted(def) ? def : undefined
+  return commands.deletedComponent(writeStoreFor(canvasId), ref)
 }
 
 function requireComponent(canvasId: string, ref: string): ComponentDef {
-  const def = contextFor(canvasId).find(ref)
-  if (def && !isDeleted(def)) return def
-  if (def)
-    fail(
-      `“${def.name}” was deleted from this canvas. Its instances keep their look but no longer follow it. Restore it first (restore_component) to use or change it.`,
-    )
-  const names = activeComponents(store.getComponents(canvasId)).map((candidate) => candidate.name)
-  fail(`no component “${ref}” on this canvas${names.length ? ` — it has: ${names.join(', ')}` : ''}`)
-}
-
-function requireFrame(canvasId: string, frameId: string): Frame {
-  const frame = store.getFrame(frameId)
-  if (!frame || frame.canvasId !== canvasId) fail(`no frame ${frameId} on this canvas`)
-  return frame
-}
-
-function validName(name: string, canvasId: string, except?: string): string {
-  const clean = name.replace(/["<>]/g, '').trim().slice(0, MAX_COMPONENT_NAME)
-  if (!clean) fail('a component needs a name')
-  /* a deleted component does not hold its name: restoring it finds another if it must */
-  const taken = activeComponents(store.getComponents(canvasId)).some(
-    (def) => def.id !== except && def.name.toLowerCase() === clean.toLowerCase(),
-  )
-  if (taken) fail(`this canvas already has a component named “${clean}” — update it, or pick another name`)
-  return clean
+  return commands.requireComponent(writeStoreFor(canvasId), ref)
 }
 
 /** The name itself when no component here has it, else "<name> (library)",
- *  "<name> (library 2)", … so two imports of a shared name stay apart. */
-function freeName(canvasId: string, name: string, label = 'library'): string {
-  const names = new Set(activeComponents(store.getComponents(canvasId)).map((def) => def.name.toLowerCase()))
-  if (!names.has(name.toLowerCase())) return name
-  for (let n = 1; ; n++) {
-    /* the suffix always fits: a name at the limit is shortened to make room, then checked */
-    const suffix = n === 1 ? ` (${label})` : ` (${label} ${n})`
-    const candidate = `${name.slice(0, MAX_COMPONENT_NAME - suffix.length).trimEnd()}${suffix}`
-    if (!names.has(candidate.toLowerCase())) return candidate
-  }
+ *  "<name> (library 2)", … so two imports of a shared name stay apart.
+ *  @public */
+export function freeName(canvasId: string, name: string, label = 'library'): string {
+  return freeNameIn(store.getComponents(canvasId), name, label)
 }
 
-/** The @font-face rules an imported component carries along: faces of the
- *  library canvas's own fonts that its markup or CSS names and the target's
- *  library cannot supply, since the font pass there knows only that library. */
 export function facesToCarry(
   origin: Pick<ComponentDef, 'template' | 'rawCss'>,
   sourceLibrary: readonly CustomFont[],
@@ -205,7 +145,7 @@ export function facesToCarry(
     .join('\n')
 }
 
-function importedCss(targetCanvasId: string, sourceCanvasId: string, origin: ComponentDef): string {
+export function importedCss(targetCanvasId: string, sourceCanvasId: string, origin: ComponentDef): string {
   const target = store.getCanvas(targetCanvasId)
   const source = store.getCanvas(sourceCanvasId)
   if (!target || !source) return origin.rawCss
@@ -228,30 +168,7 @@ export function withCarriedFaces(rawCss: string, faces: string): string {
   return `${lead}${lead && !lead.endsWith('\n') ? '\n' : ''}${faces}\n${rest}`
 }
 
-export function validProps(props: unknown): ComponentProp[] {
-  if (props === undefined) return []
-  if (!Array.isArray(props)) fail('props must be a list')
-  return props.map((raw: Partial<ComponentProp>) => {
-    if (!isPropName(raw?.name))
-      fail(
-        `prop name “${String(raw?.name)}” must be lowercase letters, digits and hyphens, and not one <doop-use> keeps for itself (component, id, class, style, overrides, slot, data-doop-*)`,
-      )
-    const type = raw.type ?? (raw.options?.length ? 'enum' : 'text')
-    if (!PROP_TYPES.includes(type)) fail(`prop “${raw.name}” has unknown type “${String(type)}”`)
-    if (type === 'enum' && !raw.options?.length) fail(`enum prop “${raw.name}” needs options`)
-    return {
-      name: raw.name,
-      type,
-      ...(raw.default !== undefined
-        ? { default: String(raw.default) }
-        : type === 'enum'
-          ? { default: raw.options![0]! }
-          : {}),
-      ...(raw.options?.length ? { options: raw.options.map(String) } : {}),
-      ...(raw.description ? { description: String(raw.description).slice(0, 300) } : {}),
-    }
-  })
-}
+export { validProps } from '../shared/componentCommands.ts'
 
 /* ------------------------------------------------------------------ */
 /* Reading                                                             */
@@ -269,27 +186,28 @@ export function usageExample(def: Pick<ComponentDef, 'name' | 'props' | 'slots'>
   return `<${USE_TAG} component="${def.name}"${props}>${slots}</${USE_TAG}>`
 }
 
-/** The catalog of a canvas (or of some of its components): usage for all of them comes from
- *  one pass over the canvas's frames, not one per component (server/componentUsage.ts). */
+/** The catalog of a canvas (or of some of its components): where all of them are used comes from
+ *  one pass over the canvas's frames, not one per component (server/componentPlacements.ts). */
 export function catalog(
   canvas: Canvas,
   defs: ComponentDef[] = activeComponents(canvas.components),
-  usage = usageByComponent(canvas),
+  placements = placementsOf(canvas),
 ) {
-  return defs.map((def) => catalogEntry(canvas, def, usage.get(def.id) ?? { instances: 0, frames: [] }))
+  return defs.map((def) => catalogEntry(canvas, def, placements.get(def.id) ?? NOT_PLACED))
 }
 
 /** Deleted components something on the canvas still shows: their instances keep their look
  *  and follow nothing, until the component is restored or they are detached. */
-export function deletedComponentsInUse(canvas: Canvas, usage = usageByComponent(canvas)) {
+export function deletedComponentsInUse(canvas: Canvas, placements = placementsOf(canvas)) {
   return (canvas.components ?? []).flatMap((def) => {
-    const used = isDeleted(def) ? usage.get(def.id) : undefined
-    return used?.instances
+    const used = isDeleted(def) ? placements.get(def.id) : undefined
+    return used?.inUse
       ? [
           {
             id: def.id,
             name: def.name,
             instances: used.instances,
+            ...(used.inside.length ? { inside: used.inside } : {}),
             frames: used.frames.length,
             deleted_by: def.deletedBy ?? '',
             deleted_at: new Date(def.deletedAt ?? def.updatedAt).toISOString(),
@@ -308,14 +226,20 @@ export function touchedFrames(canvas: Canvas, def: ComponentDef, extra: readonly
 }
 
 /** The one-line catalog entry: little to read, enough to use the component without another call. */
-export function catalogEntry(canvas: Canvas, def: ComponentDef, usage = usageOf(canvas, def.id)) {
+export function catalogEntry(
+  canvas: Canvas,
+  def: ComponentDef,
+  placement = placementsOf(canvas).get(def.id) ?? NOT_PLACED,
+) {
   return {
     id: def.id,
     name: def.name,
     signature: componentSignature(def),
     ...(def.description ? { description: def.description } : {}),
     usage: usageExample(def),
-    instances: usage.instances,
+    /* placed on the canvas: the copies inside other components are those components' */
+    instances: placement.instances,
+    ...(placement.inside.length ? { inside: placement.inside } : {}),
     ...(def.source?.library ? libraryLink(def) : def.mainFrameId ? {} : { main_missing: true }),
     ...(def.code ? { code: def.code } : {}),
     ...updateAvailable(canvas, def),
@@ -353,34 +277,27 @@ function updateAvailable(canvas: Canvas, def: ComponentDef) {
   if (!def.source) return {}
   const origin = def.source.library
     ? originOf(canvas, def)
-    : store.getComponents(def.source.canvasId).find((candidate) => candidate.id === def.source?.componentId)
+    : store.componentsIfLoaded(def.source.canvasId)?.find((candidate) => candidate.id === def.source?.componentId)
   return origin && origin.rev > def.source.rev
     ? { library_update_available: { from_rev: def.source.rev, to_rev: origin.rev, canvas_id: def.source.canvasId } }
     : {}
 }
 
-export function componentDetail(canvas: Canvas, def: ComponentDef) {
-  const parts = [...partsOf(def.template).entries()].map(([key, info]) => ({
-    key,
-    tag: info.el.tagName,
-    ...(attrOf(info.el, 'class') ? { class: attrOf(info.el, 'class') } : {}),
-    ...(info.textProp ? { text_prop: info.textProp } : {}),
-    ...(info.isSlot ? { slot: attrOf(info.el, DOOP_ATTR.slot) } : {}),
-    ...(info.isUse ? { component: attrOf(info.el, 'component') } : {}),
-  }))
-  const usage = usageOf(canvas, def.id)
+export function componentDetail(canvas: Canvas, def: ComponentDef, placements = placementsOf(canvas)) {
+  const { revision, props, slots, implementation, parts } = htmlComponentRuntime.inspect(def)
+  const placement = placements.get(def.id) ?? NOT_PLACED
   return {
-    ...catalogEntry(canvas, def, usage),
-    rev: def.rev,
-    props: def.props,
-    slots: def.slots,
+    ...catalogEntry(canvas, def, placement),
+    rev: revision,
+    props,
+    slots,
     /* what update_component's html and find/replace work on */
-    template: def.template,
-    css: def.rawCss,
+    template: implementation.template,
+    css: implementation.css,
     parts,
     main_frame_id: def.mainFrameId,
     main_image_url: def.mainFrameId ? `/i/${def.mainFrameId}.png?scale=2` : null,
-    usage_by_frame: usage.frames,
+    usage_by_frame: placement.frames,
     versions: def.history.map((entry) => ({ rev: entry.rev, saved_at: entry.savedAt, saved_by: entry.savedBy })),
     updated_by: def.updatedBy,
     updated_at: new Date(def.updatedAt).toISOString(),
@@ -391,47 +308,28 @@ export function componentDetail(canvas: Canvas, def: ComponentDef) {
  *  Nothing the canvas supplies is in it, the token block included (a frame stored before
  *  lean storage still carries one): agents write `var(--name)` and never the block. */
 export function compactFrameHtml(frame: Frame): string {
-  return sourceHtml(frame.canvasId, compactDocument(frame.html, contextFor(frame.canvasId)))
+  const read = readAgentFrame(frame)
+  return read ? read.html : sourceHtml(frame.canvasId, compactDocument(frame.html, contextFor(frame.canvasId)))
 }
-
-export type FrameEdit =
-  | { html: string }
-  | { problem: 'not_found' }
-  | { problem: 'ambiguous'; count: number }
-  /** the text is in what the canvas supplies to the frame, and the edit changed nothing else */
-  | { problem: 'supplied' }
 
 /**
  * One exact find-and-replace in a frame, tried in each form an agent may have copied the
- * text from: the compact form (what a plain read shows), the stored source, and the composed
- * document (the full form: `get_frame` with `expand_components`). The result is written as
- * any HTML is, so it is stored as source; an edit that only changed what the canvas supplies
- * (a component's stylesheet, the token block) would be dropped there, and is refused instead.
+ * text from (shared/frameCommands.ts `editInForms`): the compact form, the stored source and
+ * the composed document. An edit that only changed what the canvas supplies is refused.
  */
 export function editFrameHtml(frame: Frame, find: string, replace: string): FrameEdit {
-  const compact = compactFrameHtml(frame)
-  const composed = composedHtml(frame.canvasId, frame.html)
-  const forms = new Set([compact, frame.html, composed])
-  for (const form of forms) {
-    const count = form.split(find).length - 1
-    if (count > 1) return { problem: 'ambiguous', count }
-    if (count === 0) continue
-    const html = form.replace(find, () => replace)
-    const lost = form === composed && sourceHtml(frame.canvasId, html) === sourceHtml(frame.canvasId, form)
-    return lost && find !== replace ? { problem: 'supplied' } : { html }
+  return editInForms(serverFrameForms(frame), find, replace, store.getCanvas(frame.canvasId)?.components ?? [])
+}
+
+/** A frame's HTML in every form an agent may have read it in (shared/frameCommands.ts). */
+export function serverFrameForms(frame: Frame): FrameForms {
+  const canvas = store.getCanvas(frame.canvasId)
+  const source = {
+    components: canvas?.components ?? [],
+    tokens: canvas?.tokens ?? [],
+    themes: canvas?.tokenThemes ?? [],
   }
-  /* not there as written: the text may hold `<` and `>` in an attribute value where the frame
-     holds `&lt;` and `&gt;` (copied before the markup was serialized again, or typed as the
-     class is written in code). The same markup, so it is found (shared/attrAngles.ts) */
-  for (const form of forms) {
-    const found = findInComparable(form, find)
-    if (!found) continue
-    if (found.count > 1) return { problem: 'ambiguous', count: found.count }
-    const html = form.slice(0, found.start) + replace + form.slice(found.end)
-    const lost = form === composed && sourceHtml(frame.canvasId, html) === sourceHtml(frame.canvasId, form)
-    return lost && find !== replace ? { problem: 'supplied' } : { html }
-  }
-  return { problem: 'not_found' }
+  return frameForms(frame.html, source, contextFor(frame.canvasId))
 }
 
 const SUPPLIED_EDIT =
@@ -487,328 +385,78 @@ function netWords(net: number): string {
 }
 
 /** Every instance in a frame: what each is, its props, what it overrides. */
-export function instancesIn(frame: Frame) {
+export function instancesIn(frame: Frame): readonly AgentInstance[] {
+  const read = readAgentFrame(frame)
+  if (read) return read.instances
   const ctx = contextFor(frame.canvasId)
-  return findMarked(frame.html, DOOP_ATTR.instance).flatMap((found) => {
-    const id = attrOf(found.el, DOOP_ATTR.instance)!
-    const def = ctx.find(id)
-    const state = readInstance(found.el, def, ctx)
-    if (!state) return []
-    return [
-      {
-        instance_id: state.instanceId,
-        component: def?.name ?? id,
-        /* its component was deleted: it keeps its look, follows nothing and takes no props */
-        ...(isDeleted(def) ? { component_deleted: true } : {}),
-        component_id: id,
-        props: state.overrides.props ?? {},
-        overridden_parts: Object.keys(state.overrides.parts ?? {}),
-      },
-    ]
-  })
+  return findMarked(frame.html, DOOP_ATTR.instance).flatMap(({ el }) => describeInstance(el, ctx) ?? [])
 }
 
 /* ------------------------------------------------------------------ */
-/* Creating                                                            */
+/* Writing: the commands of shared/componentCommands.ts on this server  */
 /* ------------------------------------------------------------------ */
 
-export interface CreateFromElement {
-  name: string
-  description?: string
-  props?: ComponentProp[]
-  code?: ComponentCode
-  frameId: string
-  /** a data-doop-id, or an element path */
-  element: string
-  autoProps?: boolean
+export type {
+  CommandIds,
+  CreateFromElement,
+  CreateFromHtml,
+  CreateResult,
+  InsertInput,
+  InstanceChange,
+  RestoreResult,
+  UpdateInput,
+  UpdateResult,
+} from '../shared/componentCommands.ts'
+
+/** A command's work over the server's store, its element ids and part keys drawn from the
+ *  stream its ids seed (shared/elementId.ts `withIdStream`). */
+function withStore<T>(
+  canvasId: string,
+  actor: Actor,
+  ids: commands.CommandIds | undefined,
+  work: (store: commands.ComponentCommandStore) => T,
+): T {
+  const store = componentStoreFor(canvasId, actor, ids)
+  return withIdStream(store.ids.seed, () => work(store))
 }
 
-export interface CreateResult {
-  component: ComponentDef
-  /** props named for the author, from what each element is: worth a look, and a rename */
-  inferred: string[]
+/** The canvas is there, or the command is refused before anything is read. */
+function requireCanvas(canvasId: string): Canvas {
+  const canvas = store.getCanvas(canvasId)
+  if (!canvas) fail('canvas not found')
+  return canvas
 }
 
-function checkCapacity(canvasId: string) {
-  if (activeComponents(store.getComponents(canvasId)).length >= MAX_COMPONENTS)
-    fail(`a canvas holds at most ${MAX_COMPONENTS} components`)
-}
-
-/** An element named by its data-doop-id, whatever wrote it (Doop stamps six characters, an
- *  agent may write "me3-tabbar"), else by an element path (`body > main > section:nth-of-type(2)`).
- *  Only the six-character form was tried as an id, so an agent's own ids found nothing. */
-function findElement(doc: Tree.Document, element: string): Element | undefined {
-  const stack: Tree.ChildNode[] = [...doc.childNodes]
-  for (let node = stack.pop(); node; node = stack.pop()) {
-    if (!isElement(node)) continue
-    if (attrOf(node, DOOP_ATTR.id) === element) return node
-    stack.push(...node.childNodes)
-  }
-  return resolveElement(doc, element)
-}
-
-function withinInstance(el: Element): boolean {
-  for (
-    let node: Tree.ParentNode | null = el.parentNode;
-    node && isElement(node as Element);
-    node = (node as Element).parentNode
-  ) {
-    if (attrOf(node as Element, DOOP_ATTR.instance) !== undefined) return true
-  }
-  return false
-}
-
+/** A component made from an element. */
 export const createComponentFromElement = atomic(function createComponentFromElement(
   canvasId: string,
   input: CreateFromElement,
   actor: Actor,
+  ids?: commands.CommandIds,
 ): CreateResult {
-  checkCapacity(canvasId)
-  const name = validName(input.name, canvasId)
-  const props = validProps(input.props)
-  const frame = requireFrame(canvasId, input.frameId)
-  const located = locate(frame.html, input.element)
-  if (!located) fail(`no element “${input.element}” in frame ${frame.id} — use a data-doop-id from get_frame`)
-  const { el } = located
-  if (['html', 'head', 'body'].includes(el.tagName)) fail('pick an element inside the page, not the whole document')
-  if (attrOf(el, DOOP_ATTR.component)) fail('that element is already a component’s main')
-  if (attrOf(el, DOOP_ATTR.instance))
-    fail('that element is an instance — detach it first to make a new component from it')
-  if (withinInstance(el)) fail('that element sits inside an instance — edit its main, or detach the instance first')
-
-  const def = blankComponent({ name, description: clip(input.description), props, code: input.code, by: actor.name })
-  /* one unit: a write that fails leaves no main-less component holding the name */
-  const inferred = transaction(() => {
-    store.saveComponent(canvasId, def)
-    setAttr(el, DOOP_ATTR.component, def.id)
-    stampParts(el)
-    const bound = input.autoProps !== false && !hasBindings(el) ? inferBindings(el) : []
-    const html = splice(frame.html, [{ start: located.start, end: located.end, text: serializeOuter(el) }])
-    actions.updateFrame(frame.id, { html }, actor)
-    actions.logComponent(canvasId, actor, `made “${requireComponent(canvasId, def.id).name}” a component`)
-    return bound
-  })
-  return { component: requireComponent(canvasId, def.id), inferred }
+  return withStore(canvasId, actor, ids, (host) => commands.createFromElement(host, input))
 })
-
-const clip = (text: string | undefined) => text?.slice(0, MAX_COMPONENT_DESCRIPTION)
-
-function hasBindings(el: Element): boolean {
-  /* on a <doop-use> it binds nothing, so it is no sign the author named their props */
-  if (el.tagName === USE_TAG) return false
-  if (attrOf(el, DOOP_ATTR.prop) !== undefined) return true
-  return kidsOf(el).some(hasBindings)
-}
-
-function locate(html: string, element: string) {
-  const doc = parse(html, { sourceCodeLocationInfo: true })
-  const el = findElement(doc, element)
-  const location = el?.sourceCodeLocation
-  return el && location ? { el, start: location.startOffset, end: location.endOffset } : undefined
-}
-
-function mainFrameDoc(def: ComponentDef, root: string, rawCss: string): string {
-  return `<!doctype html>
-<html>
-<head>
-${def.head.join('\n')}
-<style ${DOOP_ATTR.componentSource}="${def.id}">
-${rawCss}
-</style>
-</head>
-<body style="margin:0;padding:24px;background:transparent">
-${tableScaffold(root)(root)}
-</body>
-</html>`
-}
-
-function componentsPageId(canvasId: string, actor: Actor): string {
-  const canvas = store.getCanvas(canvasId)
-  if (!canvas) fail('canvas not found')
-  const pages = canvasPages(canvas)
-  const existing = pages.find((page) => page.name === COMPONENTS_PAGE)
-  if (existing) return existing.id
-  const id = `page-${Date.now().toString(36)}`
-  const next = actions.setCanvasPages(canvasId, [...pages, { id, name: COMPONENTS_PAGE }], actor)
-  return next.find((page) => page.name === COMPONENTS_PAGE)?.id ?? pages[0]!.id
-}
-
-function singleRoot(html: string): Element {
-  const roots = kidsOf(rootFragment(html.trim())).filter((el) => el.tagName !== 'style' && el.tagName !== 'script')
-  if (roots.length === 1) return roots[0]!
-  const wrapper = kidsOf(parseFragment(`<div>${html.trim()}</div>`))[0]
-  if (!wrapper) fail('html must hold an element')
-  return wrapper
-}
-
-export interface CreateFromHtml {
-  name: string
-  description?: string
-  props?: ComponentProp[]
-  code?: ComponentCode
-  html: string
-  css?: string
-  width?: number
-  height?: number
-  autoProps?: boolean
-}
 
 /** A new design with nowhere to live yet: its main goes on the Components page, as a frame of its own. */
 export const createComponentFromHtml = atomic(function createComponentFromHtml(
   canvasId: string,
   input: CreateFromHtml,
   actor: Actor,
+  ids?: commands.CommandIds,
 ): CreateResult {
-  checkCapacity(canvasId)
-  if (actor.kind === 'agent') refuseUnclosedTemplate(input.html)
-  const name = validName(input.name, canvasId)
-  const def = blankComponent({
-    name,
-    description: clip(input.description),
-    props: validProps(input.props),
-    code: input.code,
-    by: actor.name,
-  })
-  /* nothing of a create that fails stays: the definition, the Components page it may have
-     made and the main's frame are undone together (the unit this function is) */
-  store.saveComponent(canvasId, def)
-  const root = singleRoot(input.html)
-  const inferred = input.autoProps !== false && !hasBindings(root) ? inferBindings(root) : []
-  setAttr(root, DOOP_ATTR.component, def.id)
-  writeNewMain(canvasId, def, serializeOuter(root), input.css ?? '', actor, input.width, input.height)
-  const component = requireComponent(canvasId, def.id)
-  /* the component is made: a note that cannot be worked out within budget is left out */
-  if (input.css) optional(() => reportUnmatchedCss(component, input.css!))
-  actions.logComponent(canvasId, actor, `created component “${name}”`)
-  return { component, inferred }
+  return withStore(canvasId, actor, ids, (host) => commands.createFromHtml(host, input))
 })
 
-const MAX_SELECTORS_NAMED = 8
-
-/** CSS handed over for a component that could not be read, or whose selectors name nothing in the
- *  main as it stands: said in the result of the call that passed them. Those rules are kept (the CSS
- *  written for a component is its own, scoped to its instances), so this is a hint at a typo, not a loss. */
-function reportUnmatchedCss(def: ComponentDef, css: string) {
-  const frame = def.mainFrameId ? store.getFrame(def.mainFrameId) : undefined
-  const main = frame
-    ? findMarked(frame.html, DOOP_ATTR.component).find((found) => attrOf(found.el, DOOP_ATTR.component) === def.id)
-    : undefined
-  if (!frame || !main) return
-  const unread = unreadCss(css)
-  if (unread) {
-    actions.addComponentIssue(frame.id, {
-      code: 'css_not_read',
-      message: `the CSS for “${def.name}” could not be read past: ${unread}. Rules from there on may be missing or wrong. Look for a quote, brace, bracket or comment that is not closed or not escaped, or text outside a rule; get_component shows the CSS as stored.`,
-    })
-  }
-  const variants = def.props.filter((prop) => prop.type === 'enum').map((prop) => `data-${prop.name}`)
-  const { kept, dropped } = sortUnmatched(unmatchedSelectors(css, main.el, variants), main.el, variants)
-  const listed = (selectors: string[]) => {
-    const more = selectors.length - MAX_SELECTORS_NAMED
-    return `${selectors.slice(0, MAX_SELECTORS_NAMED).join(', ')}${more > 0 ? ` and ${more} more` : ''}`
-  }
-  if (dropped.length) {
-    actions.addComponentIssue(frame.id, {
-      code: 'css_not_kept',
-      message: `these CSS rules name nothing in “${def.name}” and were not kept: ${listed(dropped)}. A component keeps the rules for its own elements, and the ones starting at one of them for a state it is not in yet or an element a script adds. To restyle a component nested in it, start the selector at one of its own elements (.card .btn), which applies inside this component only; to restyle that component everywhere, update_component it instead.`,
-    })
-  }
-  if (kept.length) {
-    actions.addComponentIssue(frame.id, {
-      code: 'css_unmatched',
-      message: `these CSS rules name nothing in “${def.name}” as its main stands, and were kept for a state it is not in yet or an element a script adds: ${listed(kept)}. If neither, check them for a typo.`,
-    })
-  }
-}
-
-function writeNewMain(
+/** Several components from new markup, each its own unit (shared/componentCommands.ts
+ *  `createComponentsIn`); `after` runs right after each is made, before the next. */
+export function createComponents<T extends commands.CreatedEntry>(
   canvasId: string,
-  def: ComponentDef,
-  root: string,
-  rawCss: string,
+  entries: readonly CreateFromHtml[],
   actor: Actor,
-  width = 480,
-  height = 240,
-): Frame {
-  /* one unit: when the main cannot be written, its empty frame (and a Components page made
-     for it) does not stay behind */
-  return transaction(() => {
-    const pageId = componentsPageId(canvasId, actor)
-    const frame = actions.createFrame(canvasId, { name: def.name, pageId, width, height, html: '' }, actor)
-    if (!frame) fail('canvas not found')
-    actions.updateFrame(frame.id, { html: mainFrameDoc(def, root, rawCss) }, actor)
-    return store.getFrame(frame.id) ?? frame
-  })
-}
-
-/* ------------------------------------------------------------------ */
-/* Updating                                                            */
-/* ------------------------------------------------------------------ */
-
-export interface UpdateInput {
-  name?: string
-  description?: string
-  props?: ComponentProp[]
-  code?: ComponentCode | null
-  html?: string
-  css?: string
-  /** a library pull only: the stylesheet and font tags its revision relies on */
-  head?: string[]
-  find?: string
-  replace?: string
-  expectedRev?: number
-  /** a name or description change does not move the revision: these refuse a write over one */
-  expectedName?: string
-  expectedDescription?: string
-}
-
-export interface UpdateResult {
-  component: ComponentDef
-  /** what the change reaches: the instances that follow it, the frames they are in */
-  impact: {
-    instances: number
-    frames: { id: string; name: string; instances: number; approved: boolean }[]
-    approvals_affected: number
-  }
-  /** How the change reaches the instances in `impact.frames`:
-   *  `queued` renders the frames in memory again in the background, a frame per tick (a
-   *  frame stores a reference to the component, so it is written only where what it stores
-   *  changed too; one not in memory is rendered from the component when it is read);
-   *  `deferred` means the server has propagation switched off and each frame in memory
-   *  follows on its own next write; `none` means nothing instances render from changed. */
-  propagation?: { status: 'queued' | 'deferred' | 'none'; frames: number }
-}
-
-function propagationOf(canvasId: string, before: ComponentDef, impact: UpdateResult['impact']) {
-  const after = requireComponent(canvasId, before.id)
-  const frames = impact.frames.filter((frame) => frame.id !== after.mainFrameId).length
-  if (actions.propagationPending(canvasId, before.id)) return { status: 'queued' as const, frames }
-  const moved = after.rev !== before.rev && env.DOOP_DEFER_COMPONENT_PROPAGATION
-  return moved ? { status: 'deferred' as const, frames } : { status: 'none' as const, frames: 0 }
-}
-
-/** A rewrite of the main: old element keys carried over wherever tag and place line up,
- *  bindings and all, so overrides on instances survive an agent resending the markup. */
-function alignedRoot(html: string, def: ComponentDef): Element {
-  const root = singleRoot(html)
-  alignParts(root, parseTemplateRoot(def.template))
-  setAttr(root, DOOP_ATTR.component, def.id)
-  return root
-}
-
-function nextHtml(def: ComponentDef, input: UpdateInput): string | undefined {
-  if (input.find !== undefined) {
-    const count = def.template.split(input.find).length - 1
-    if (count === 0)
-      fail(
-        def.rawCss.includes(input.find)
-          ? 'find text is in the CSS, and find + replace works on the template only — pass the whole changed stylesheet as css (get_component returns the current one)'
-          : 'find text is not in the template — read it with get_component. find + replace works on the template markup only; CSS is replaced whole through css',
-      )
-    if (count > 1) fail(`find text occurs ${count} times — include more context so it matches once`)
-    return def.template.replace(input.find, input.replace ?? '')
-  }
-  return input.html
+  after?: (made: Extract<commands.CreatedEntry, { ok: true }>, entry: CreateFromHtml) => T,
+  ids?: commands.CommandIds,
+) {
+  return withStore(canvasId, actor, ids, (host) => commands.createComponentsIn(host, entries, after))
 }
 
 export const updateComponent = atomic(function updateComponent(
@@ -816,285 +464,30 @@ export const updateComponent = atomic(function updateComponent(
   ref: string,
   input: UpdateInput,
   actor: Actor,
+  ids?: commands.CommandIds,
 ): UpdateResult {
-  const canvas = store.getCanvas(canvasId)
-  if (!canvas) fail('canvas not found')
-  const def = requireComponent(canvasId, ref)
-  if (def.source?.library)
-    fail(
-      `“${def.name}” comes from the workspace library on canvas ${def.source.canvasId}: change it there and publish, then sync_component here. For one instance that must differ, use update_instances.`,
-    )
-  if (input.expectedRev !== undefined && input.expectedRev !== def.rev)
-    fail(
-      `component “${def.name}” is at revision ${def.rev}, not ${input.expectedRev} — someone changed it; read it again`,
-    )
-  if (input.expectedName !== undefined && input.expectedName !== def.name)
-    fail(`component “${def.name}” was renamed from “${input.expectedName}” — someone changed it; read it again`)
-  if (input.expectedDescription !== undefined && input.expectedDescription !== (def.description ?? ''))
-    fail(`component “${def.name}” has a new description — someone changed it; read it again`)
-  const html = nextHtml(def, input)
-  /* the template as it would stand (a find + replace applied) */
-  if (html !== undefined && actor.kind === 'agent') refuseUnclosedTemplate(html)
-  const nextRoot = html !== undefined ? alignedRoot(html, def) : undefined
-  const usage = usageOf(canvas, def.id)
-  const impact: UpdateResult['impact'] = {
-    instances: usage.instances,
-    frames: usage.frames,
-    approvals_affected: usage.frames.filter((frame) => frame.approved).length,
-  }
-
-  const nextProps = input.props !== undefined ? validProps(input.props) : undefined
-  const previousRoot = parseTemplateRoot(def.template)
-  /* a whole rewrite only: a find + replace edits the stored template, bindings and all, as asked */
-  const carried =
-    nextRoot && input.find === undefined
-      ? carryBindings(nextRoot, previousRoot, (prop) => !nextProps || nextProps.some((p) => p.name === prop))
-      : []
-  const propsChanged = nextProps !== undefined && JSON.stringify(nextProps) !== JSON.stringify(def.props)
-  /* this function is one unit (server/journal.ts): a refusal anywhere in it, the work budget
-     included, undoes the name, props and revision saved below along with the main's write */
-  const writesMain = nextRoot !== undefined || input.css !== undefined || input.props !== undefined
-  const root = writesMain ? (nextRoot ?? alignedRoot(def.template, def)) : undefined
-  const meta: ComponentDef = {
-    ...(propsChanged ? bumpRevision(def, actor.name) : def),
-    ...(input.name !== undefined ? { name: validName(input.name, canvasId, def.id) } : {}),
-    ...(input.description !== undefined ? { description: clip(input.description) ?? '' } : {}),
-    ...(nextProps ? { props: nextProps } : {}),
-    ...(input.head ? { head: input.head } : {}),
-    updatedAt: Date.now(),
-    updatedBy: actor.name,
-  }
-  if (input.code === null) delete meta.code
-  else if (input.code !== undefined) meta.code = input.code
-  store.saveComponent(canvasId, meta)
-
-  if (root) {
-    const write = () => writeMain(canvasId, meta, root, input.css, actor, input.head ? def.head : undefined)
-    /* the props above opened a revision: the main's write is the rest of it, not another */
-    if (propsChanged) withinRevision(canvasId, def.id, write)
-    else write()
-  } else actions.broadcastComponent(canvasId, requireComponent(canvasId, def.id), actor)
-  /* new defaults change what instances render even when the main's markup did not move */
-  if (propsChanged) actions.queuePropagation(canvasId, [requireComponent(canvasId, def.id)], actor)
-  if (input.name !== undefined && def.mainFrameId && store.getFrame(def.mainFrameId)?.name === def.name) {
-    actions.updateFrame(def.mainFrameId, { name: meta.name }, actor)
-  }
-  /* the update has landed: a note that cannot be worked out within budget is left out,
-     never turned into a refusal of what is already done */
-  if (input.css) optional(() => reportUnmatchedCss(requireComponent(canvasId, def.id), input.css!))
-  optional(() =>
-    reportBindings(requireComponent(canvasId, def.id), {
-      carried,
-      wanted: nextProps
-        ? nextProps.filter((prop) => BOUND_TYPES.has(prop.type)).map((prop) => prop.name)
-        : boundProps(previousRoot),
-      instances: usage.instances,
-    }),
-  )
-  actions.logComponent(canvasId, actor, `updated component “${meta.name}”`)
-  return {
-    component: requireComponent(canvasId, def.id),
-    impact,
-    propagation: propagationOf(canvasId, def, impact),
-  }
+  requireCanvas(canvasId)
+  return withStore(canvasId, actor, ids, (host) => commands.updateComponentIn(host, ref, input))
 })
 
-/* the prop types a data-doop-prop fills; an enum lives on the root, a boolean in data-doop-if */
-const BOUND_TYPES = new Set<string>(['text', 'image', 'link'])
-
-const quotedList = (names: readonly string[]) => names.map((name) => `“${name}”`).join(', ')
-
-/**
- * What a rewrite did to the props its instances fill, said in the result of the call: the bindings
- * carried over from the old main (`carryBindings`), and the props that are bound to nothing now,
- * from those `props` lists or, with no `props`, those the old main bound. An unbound prop is dropped
- * from the definition, so every instance shows the main's own content there; its value stays on the
- * instances and is shown again once the prop is bound again.
- */
-function reportBindings(
-  def: ComponentDef,
-  { carried, wanted, instances }: { carried: string[]; wanted: string[]; instances: number },
-) {
-  if (!def.mainFrameId) return
-  if (carried.length) {
-    actions.addComponentIssue(def.mainFrameId, {
-      code: 'binding_carried',
-      message: `the new markup for “${def.name}” left out the data-doop-prop of ${quotedList(carried)}: it was carried over from the old main to the element in the same place, so instances keep their values. get_component shows where it went; write data-doop-prop in the markup to say where a prop goes, or data-doop-prop="" on an element to bind nothing there.`,
-    })
-  }
-  const kept = new Set(def.props.map((prop) => prop.name))
-  const lost = [...new Set(wanted)].filter((name) => !kept.has(name))
-  if (!lost.length) return
-  const one = lost.length === 1
-  const used = instances
-    ? `, so its ${instances === 1 ? '1 instance shows' : `${instances} instances show`} the main's own content in its place`
-    : ''
-  actions.addComponentIssue(def.mainFrameId, {
-    code: 'prop_unbound',
-    message: `“${def.name}” has no ${one ? 'prop' : 'props'} ${quotedList(lost)} after this update: no element of its markup binds ${one ? 'it' : 'them'} with data-doop-prop (data-doop-if only shows or hides an element)${used}. Values instances set are kept and come back once bound again: put data-doop-prop="${lost[0]}" on the element that shows it and update_component again, or leave ${one ? 'it' : 'them'} out of props to drop ${one ? 'it' : 'them'} for good.`,
-  })
-}
-
-/** Put new markup in the main's place, or give the component a new main if it lost it. */
-const leadingTagOf = (markup: string) => /<([a-z][\w-]*)/i.exec(markup)?.[1]?.toLowerCase() ?? 'element'
-
-function writeMain(
+export function restoreComponentVersion(
   canvasId: string,
-  def: ComponentDef,
-  root: Element,
-  css: string | undefined,
+  ref: string,
+  rev: number,
   actor: Actor,
-  replacedHead?: string[],
-) {
-  const frame = def.mainFrameId ? store.getFrame(def.mainFrameId) : undefined
-  const rendered = serializeOuter(root)
-  const located = frame
-    ? findMarked(frame.html, DOOP_ATTR.component).find((found) => attrOf(found.el, DOOP_ATTR.component) === def.id)
-    : undefined
-  if (!frame || !located) {
-    writeNewMain(canvasId, def, rendered, css ?? def.rawCss, actor)
-    return
-  }
-  /* a main that becomes a table part gets a table around it where it stands; one that stops being
-     one cannot stay in the row that holds it */
-  const parent = located.el.parentNode && 'tagName' in located.el.parentNode ? located.el.parentNode.tagName : 'body'
-  let text = rendered
-  if (!fitsIn(rendered, parent)) {
-    /* outside any table a new table can go where the main stood; inside one it would break it */
-    if (isTablePart(rendered) && !isTableContext(parent)) text = tableScaffold(rendered)(rendered)
-    else
-      fail(
-        `the main of “${def.name}” sits inside a <${parent}>, which cannot hold a <${leadingTagOf(rendered)}>: keep a root a <${parent}> can hold (it is a <${located.el.tagName}> now), or move the main out of the table first`,
-      )
-  }
-  let html = splice(frame.html, [{ start: located.start, end: located.end, text }])
-  if (css !== undefined) html = withSourceCss(html, def.id, css)
-  if (replacedHead) html = withHeadTags(html, replacedHead, def.head)
-  actions.updateFrame(frame.id, { html }, actor)
-}
-
-/** The main's frame is where a component's head tags are read from, so that is where new ones go. */
-function withHeadTags(html: string, previous: string[], next: string[]): string {
-  let out = html
-  for (const tag of previous) if (!next.includes(tag)) out = out.replace(tag, '')
-  const missing = next.filter((tag) => !out.includes(tag))
-  if (!missing.length) return out
-  return placeInHead(out, `${missing.join('\n')}\n`, 'end')
-}
-
-function withSourceCss(html: string, id: string, css: string): string {
-  const block = `<style ${DOOP_ATTR.componentSource}="${id}">\n${css}\n</style>`
-  const existing = new RegExp(`<style[^>]*\\b${DOOP_ATTR.componentSource}="${id}"[^>]*>[\\s\\S]*?</style>`, 'i')
-  if (existing.test(html)) return html.replace(existing, () => block)
-  return placeInHead(html, `${block}\n`, 'end')
-}
-
-export function restoreComponentVersion(canvasId: string, ref: string, rev: number, actor: Actor): UpdateResult {
-  const def = requireComponent(canvasId, ref)
-  const snapshot = def.history.find((entry) => entry.rev === rev)
-  if (!snapshot) {
-    const kept = def.history.map((entry) => entry.rev).join(', ')
-    fail(`revision ${rev} of “${def.name}” is not kept${kept ? ` — kept: ${kept}` : ''}`)
-  }
-  return updateComponent(
-    canvasId,
-    def.id,
-    { html: snapshot.template, css: snapshot.rawCss, head: snapshot.head, props: snapshot.props },
-    actor,
-  )
-}
-
-/* ------------------------------------------------------------------ */
-/* Instances                                                           */
-/* ------------------------------------------------------------------ */
-
-type InstancePosition = 'append' | 'prepend' | 'before' | 'after'
-
-export interface InsertInput {
-  frameId: string
-  component: string
-  props?: Record<string, string>
-  /** inside or beside this element (a data-doop-id or selector); the page body when unset */
-  target?: string
-  position?: InstancePosition
-}
-
-function useFor(def: ComponentDef, props: Record<string, string> | undefined, instanceId = ''): string {
-  const state = { instanceId, componentId: def.id, rev: renderRevOf(def), overrides: props ? { props } : {} }
-  return useMarkup(def.name, state, def, undefined)
+  ids?: commands.CommandIds,
+): UpdateResult {
+  return withStore(canvasId, actor, ids, (host) => commands.restoreComponentVersionIn(host, ref, rev))
 }
 
 export const insertInstance = atomic(function insertInstance(
   canvasId: string,
   input: InsertInput,
   actor: Actor,
+  ids?: commands.CommandIds,
 ): { frame: Frame; instanceId: string } {
-  const def = requireComponent(canvasId, input.component)
-  const frame = requireFrame(canvasId, input.frameId)
-  const markup = useFor(def, input.props)
-  const position = input.position ?? 'append'
-  const html = insertAt(frame.html, markup, input.target, position)
-  const before = new Set(instanceIds(frame.html))
-  const next = actions.updateFrame(frame.id, { html }, actor)
-  if (!next) fail('frame not found')
-  /* the instance is placed: if its id cannot be read back within budget, get_frame has it */
-  const instanceId = optional(() => instanceIds(next.html).find((id) => !before.has(id))) ?? ''
-  return { frame: next, instanceId }
+  return withStore(canvasId, actor, ids, (host) => commands.insertInstanceIn(host, input))
 })
-
-function instanceIds(html: string): string[] {
-  return findMarked(html, DOOP_ATTR.instance).flatMap((found) => attrOf(found.el, DOOP_ATTR.id) ?? [])
-}
-
-function insertAt(html: string, markup: string, target: string | undefined, position: InstancePosition): string {
-  if (target) {
-    const doc = parse(html, { sourceCodeLocationInfo: true })
-    const el = findElement(doc, target)
-    const location = el?.sourceCodeLocation
-    if (!location) fail(`no element “${target}” in this frame — use a data-doop-id from get_frame`)
-    if (position === 'before')
-      return splice(html, [{ start: location.startOffset, end: location.startOffset, text: markup }])
-    if (position === 'after')
-      return splice(html, [{ start: location.endOffset, end: location.endOffset, text: markup }])
-    if (!location.startTag) fail('that element has no source tag to insert into')
-    if (position === 'prepend')
-      return splice(html, [{ start: location.startTag.endOffset, end: location.startTag.endOffset, text: markup }])
-    const at = location.endTag?.startOffset ?? location.endOffset
-    return splice(html, [{ start: at, end: at, text: markup }])
-  }
-  const body = bodySlots(html)
-  const at = (position === 'prepend' ? body.openEnd : undefined) ?? body.close ?? html.length
-  return splice(html, [{ start: at, end: at, text: markup }])
-}
-
-export interface InstanceChange {
-  instanceId: string
-  /** merged over current props; "" clears one back to the component's value */
-  props?: Record<string, string>
-  /** merged per part: { "<part key>": { style: { color: "red" }, text: "…", hidden: true } } */
-  overrides?: Record<string, PartOverride>
-  /** true clears everything; a list clears those parts */
-  reset?: boolean | string[]
-  detach?: boolean
-}
-
-function applyChange(state: InstanceOverrides, change: InstanceChange): InstanceOverrides {
-  let parts = { ...state.parts }
-  let props = { ...state.props }
-  if (change.reset === true) {
-    parts = {}
-    props = {}
-  } else if (Array.isArray(change.reset)) for (const key of change.reset) delete parts[key]
-  for (const [name, value] of Object.entries(change.props ?? {})) {
-    if (value === '') delete props[name]
-    else props[name] = value
-  }
-  for (const [key, part] of Object.entries(change.overrides ?? {})) parts[key] = { ...parts[key], ...part }
-  return {
-    ...(Object.keys(props).length ? { props } : {}),
-    ...(Object.keys(parts).length ? { parts } : {}),
-  }
-}
 
 /** One frame write however many instances change, so the whole batch is one undo step. */
 export const changeInstances = atomic(function changeInstances(
@@ -1102,77 +495,35 @@ export const changeInstances = atomic(function changeInstances(
   frameId: string,
   changes: InstanceChange[],
   actor: Actor,
-): { frame: Frame; missing: string[] } {
-  const frame = requireFrame(canvasId, frameId)
-  const ctx = contextFor(canvasId)
-  const pending = new Map(changes.map((change) => [change.instanceId, change]))
-  const seen = new Set<string>()
-  let html = frame.html
-  /* innermost first, a pass at a time: a change inside an instance is read back by the one around it */
-  for (;;) {
-    const found = findAllMarked(html, DOOP_ATTR.instance).filter((el) => pending.has(attrOf(el.el, DOOP_ATTR.id) ?? ''))
-    if (!found.length) break
-    const edits: { start: number; end: number; text: string }[] = []
-    const detached: ComponentDef[] = []
-    for (const located of innermost(found)) {
-      const id = attrOf(located.el, DOOP_ATTR.id) ?? ''
-      const change = pending.get(id)!
-      pending.delete(id)
-      seen.add(id)
-      const def = ctx.find(attrOf(located.el, DOOP_ATTR.instance)!)
-      if (change.detach) {
-        if (def) detached.push(def)
-        edits.push({ start: located.start, end: located.end, text: detachedMarkup(located.el, def) })
-        continue
-      }
-      if (!def) continue
-      if (isDeleted(def))
-        fail(
-          `“${def.name}” was deleted, so this instance no longer follows anything and cannot take props or overrides. Restore the component (restore_component), or detach the instance and edit it as plain markup.`,
-        )
-      const state = readInstance(located.el, ctx.atRev(def.id, Number(attrOf(located.el, DOOP_ATTR.rev))) ?? def, ctx)
-      if (!state) continue
-      validateProps(def, change.props)
-      const rendered = renderInstance(def, def, applyChange(state.overrides, change), id, { ctx, stack: [] })
-      if (!rendered) continue
-      /* below another instance, this root is that instance's part */
-      const part = attrOf(located.el, DOOP_ATTR.part)
-      if (part) setAttr(rendered, DOOP_ATTR.part, part)
-      edits.push({ start: located.start, end: located.end, text: serializeOuter(rendered) })
-    }
-    html = detached.reduce(withDetachedCss, splice(html, edits))
-  }
-  if (actor.kind === 'agent') refuseUnclosedUses(ctx.issues)
-  const next = html !== frame.html ? actions.updateFrame(frame.id, { html }, actor) : frame
-  if (!next) fail('frame not found')
-  return { frame: next, missing: changes.map((change) => change.instanceId).filter((id) => !seen.has(id)) }
+  ids?: commands.CommandIds,
+  detachComponents?: readonly string[],
+): { frame: Frame; missing: string[]; detached?: number } {
+  return withStore(canvasId, actor, ids, (host) => commands.changeInstancesIn(host, frameId, changes, detachComponents))
 })
 
-/** Every instance of one component in this markup, cut loose with its look. */
-function detachAll(html: string, def: ComponentDef): { html: string; count: number } {
-  let next = html
-  let count = 0
-  for (;;) {
-    const found = findAllMarked(next, DOOP_ATTR.instance).filter((el) => attrOf(el.el, DOOP_ATTR.instance) === def.id)
-    if (!found.length) return { html: count ? withDetachedCss(next, def) : next, count }
-    const batch = innermost(found)
-    count += batch.length
-    next = splice(
-      next,
-      batch.map((located) => ({ start: located.start, end: located.end, text: detachedMarkup(located.el, def) })),
-    )
-  }
-}
+/** Delete a component, softly (shared/componentCommands.ts `deleteComponentIn`): no frame is
+ *  written and its instances keep their look. restoreComponent undoes it; cutting the instances
+ *  loose is its own act (detachAllInstances). */
+export const deleteComponent = atomic(function deleteComponent(
+  canvasId: string,
+  ref: string,
+  actor: Actor,
+  ids?: commands.CommandIds,
+): DeleteResult {
+  requireCanvas(canvasId)
+  return withStore(canvasId, actor, ids, (host) => commands.deleteComponentIn(host, ref))
+})
 
-function validateProps(def: ComponentDef, props: Record<string, string> | undefined) {
-  for (const [name, value] of Object.entries(props ?? {})) {
-    const prop = def.props.find((candidate) => candidate.name === name)
-    if (!prop)
-      fail(`${def.name} has no prop “${name}” — it has ${def.props.map((p) => p.name).join(', ') || 'no props'}`)
-    if (value !== '' && prop.type === 'enum' && prop.options?.length && !prop.options.includes(value))
-      fail(`${def.name}: "${value}" is not a value of ${name} — use ${prop.options.join(' | ')}`)
-  }
-}
+/** Bring a deleted component back (shared/componentCommands.ts `restoreComponentIn`). */
+export const restoreComponent = atomic(function restoreComponent(
+  canvasId: string,
+  ref: string,
+  actor: Actor,
+  ids?: commands.CommandIds,
+): RestoreResult {
+  requireCanvas(canvasId)
+  return withStore(canvasId, actor, ids, (host) => commands.restoreComponentIn(host, ref))
+})
 
 export interface DetachQueued {
   /** false when nothing on the canvas uses the component */
@@ -1182,100 +533,6 @@ export interface DetachQueued {
   /** the frames it queued: those using the component */
   frameIds: string[]
 }
-
-/**
- * Delete a component, softly: the definition is kept and marked deleted, and NO frame is
- * written. Its instances keep the markup they have, byte for byte, and stop following
- * anything; new uses are refused; a component built from it keeps rendering as it did. The
- * main's markup stays where it is, frozen (an edit to it is an edit to that frame only).
- * restoreComponent undoes it. Cutting the instances loose is its own act: detachAllInstances.
- */
-export const deleteComponent = atomic(function deleteComponent(canvasId: string, ref: string, actor: Actor) {
-  const canvas = store.getCanvas(canvasId)
-  if (!canvas) fail('canvas not found')
-  const already = findDeletedComponent(canvasId, ref)
-  if (already) fail(`“${already.name}” is already deleted — restore_component brings it back`)
-  const def = requireComponent(canvasId, ref)
-  const usage = usageOf(canvas, def.id)
-  const deleted: ComponentDef = { ...def, status: 'deleted', deletedAt: Date.now(), deletedBy: actor.name }
-  store.saveComponent(canvasId, deleted)
-  actions.broadcastComponent(canvasId, deleted, actor)
-  /* its instances keep the markup they have, and a row holding a reference to it would be
-     rendered from whatever its nested components are when next read: each frame using it
-     is stored again, its instances of a deleted component written out (server/frameRest.ts) */
-  afterCommit(() => {
-    for (const { id } of usage.frames) {
-      const frame = store.getFrame(id)
-      if (frame && htmlLoaded(frame)) persist.saveFrame(frame)
-    }
-  })
-  const kept = usage.instances
-  actions.logComponent(
-    canvasId,
-    actor,
-    `deleted component “${def.name}”${kept ? `; ${kept} instance${kept === 1 ? ' keeps its' : 's keep their'} look` : ''}`,
-  )
-  return { deleted: def.name, component_id: def.id, instances_kept: kept, frames: usage.frames.length }
-})
-
-export interface RestoreResult {
-  component: ComponentDef
-  /** `kept`: its main was still on the canvas; `written`: a new main was made from the
-   *  definition; `none`: it comes from a workspace library and has no main here */
-  main: 'kept' | 'written' | 'none'
-}
-
-/** Bring a deleted component back. Its instances were never changed, so they follow it again
- *  as they are. The main is the markup that still carries its marker if any does (edits made
- *  to it while the component was deleted become a new revision, like any edit of a main);
- *  otherwise a main is written from the kept definition. */
-export const restoreComponent = atomic(function restoreComponent(
-  canvasId: string,
-  ref: string,
-  actor: Actor,
-): RestoreResult {
-  const canvas = store.getCanvas(canvasId)
-  if (!canvas) fail('canvas not found')
-  const def = findDeletedComponent(canvasId, ref)
-  if (!def) {
-    const active = findComponent(canvasId, ref)
-    fail(
-      active
-        ? `“${active.name}” is not deleted, so there is nothing to restore`
-        : `no deleted component “${ref}” on this canvas`,
-    )
-  }
-  checkCapacity(canvasId)
-  const marker = `${DOOP_ATTR.component}="${def.id}"`
-  const remembered = def.mainFrameId ? store.getFrame(def.mainFrameId) : undefined
-  const home = [remembered, ...canvas.frames].find((frame) => frame?.html.includes(marker))
-  const { status: _status, deletedAt: _deletedAt, deletedBy: _deletedBy, ...kept } = def
-  const active: ComponentDef = {
-    ...kept,
-    /* its name may have been given to another component since */
-    name: freeName(canvasId, def.name, 'restored'),
-    mainFrameId: home?.id ?? null,
-    updatedAt: Date.now(),
-    updatedBy: actor.name,
-  }
-  /* one unit: when no main can be written (the work budget) it stays deleted, not half back */
-  store.saveComponent(canvasId, active)
-  let main: RestoreResult['main'] = 'none'
-  if (active.source?.library) main = 'none'
-  else if (home) {
-    /* an ordinary write of the frame as it is: the main is read again, so what it holds
-       now and the definition agree, and a difference reaches the instances */
-    actions.updateFrame(home.id, { html: home.html }, actor)
-    main = 'kept'
-  } else {
-    writeMain(canvasId, active, alignedRoot(active.template, active), undefined, actor)
-    main = 'written'
-  }
-  const component = requireComponent(canvasId, def.id)
-  actions.broadcastComponent(canvasId, component, actor)
-  actions.logComponent(canvasId, actor, `restored component “${component.name}”`)
-  return { component, main }
-})
 
 /** Cut every instance of a component loose, keeping its look: plain markup, no longer linked.
  *  Runs in the background queue, a frame per tick (server/propagation.ts), so it returns
@@ -1314,7 +571,7 @@ export function detachInFrame(
   for (const id of componentIds) {
     const def = store.getComponents(canvasId).find((candidate) => candidate.id === id)
     if (!def || !referencesComponent(html, id)) continue
-    const cut = detachAll(html, def)
+    const cut = commands.detachAllOf(html, def)
     html = cut.html
     count += cut.count
   }
@@ -1482,195 +739,71 @@ function describeCandidate(shape: string, occurrences: Occurrence[], size: numbe
 /** Copy a component (and what it is built from) from a canvas this person can read.
  *  It is linked to its origin: changes there show as an available update here and
  *  arrive only when someone pulls them, so a library can never silently change a
- *  canvas, or withdraw its approvals. */
+ *  canvas, or withdraw its approvals. The rules are shared/libraryCommands.ts's, which a
+ *  canvas actor's dry run runs with what the server attaches (server/libraryAttachment.ts). */
 export function importComponent(
   targetCanvasId: string,
   sourceCanvasId: string,
   ref: string,
   actor: Actor,
+  ids?: commands.CommandIds,
 ): ComponentDef {
   const target = store.getCanvas(targetCanvasId)
   if (!target) fail('canvas not found')
   const shared = librariesForCanvas(target).find((library) => library.canvasId === sourceCanvasId)
   if (shared) return useLibraryComponent(target, sourceCanvasId, ref, actor)
-  const origin = findComponent(sourceCanvasId, ref)
-  if (!origin) fail(`no component “${ref}” on canvas ${sourceCanvasId}`)
-  refuseSiblings(targetCanvasId, sourceCanvasId, origin)
-  const progress: ImportProgress = { seen: new Set(), pending: [], kept: [] }
-  try {
-    /* one unit: what is not sub-committed below is undone when the import is refused */
-    transaction(() => importDependencies(targetCanvasId, sourceCanvasId, origin, actor, progress))
-  } catch (error) {
-    throw afterImportRefusal(progress, error)
+  const progress = libraryCommands.newImportProgress()
+  return withStore(targetCanvasId, actor, ids, (host) => {
+    try {
+      /* one unit: what is not sub-committed is undone when the import is refused */
+      return libraryCommands.importCopy(host, copySource(targetCanvasId, sourceCanvasId), ref, progress)
+    } catch (error) {
+      throw afterImportRefusal(progress, error)
+    }
+  })
+}
+
+/** Another canvas as a copy from it reads it: every definition there, deleted ones too, each
+ *  stylesheet with the source's library faces this canvas lacks carried along. */
+function copySource(targetCanvasId: string, sourceCanvasId: string): libraryCommands.CopySource {
+  return {
+    canvasId: sourceCanvasId,
+    find: (ref) => contextFor(sourceCanvasId).find(ref),
+    css: (def) => importedCss(targetCanvasId, sourceCanvasId, def),
   }
-  return requireComponent(targetCanvasId, origin.id)
-}
-
-/** What an import has done so far, so a refusal part of the way can be told truly. */
-interface ImportProgress {
-  seen: Set<string>
-  /** what it has done since its last sub-commit: undone if it is refused now */
-  pending: string[]
-  /** what its sub-commits have made permanent */
-  kept: string[]
-}
-
-/** A component already here was brought up to date: a complete update, which stays whatever
- *  happens next. The sub-commit keeps everything done before it too (the components this
- *  import made on the way are what the update is built from), so a refusal later leaves a
- *  consistent prefix, and running the import again continues from it. */
-function keepImportProgress(progress: ImportProgress) {
-  progress.kept.push(...progress.pending)
-  progress.pending = []
-  checkpoint()
 }
 
 /** An import of several components ran out of work budget. What it had sub-committed stays,
  *  and the error says so; everything after that was undone by its write boundary, so an
  *  import that only makes new components lands whole or not at all. */
-function afterImportRefusal(progress: ImportProgress, error: unknown): unknown {
+function afterImportRefusal(progress: libraryCommands.ImportProgress, error: unknown): unknown {
   if (!(error instanceof WorkBudgetError) || !progress.kept.length) return error
   return error.afterPartialWork(progress.kept.join(', '))
 }
 
-/** A canvas and its copies share component ids. The same id here, not pulled from this library,
- *  is this canvas's own component: importing over it would replace its main and every instance.
- *  Checked for the whole set before anything is written, so a refusal leaves nothing half imported. */
-function refuseSiblings(targetCanvasId: string, sourceCanvasId: string, origin: ComponentDef) {
-  const local = store.getComponents(targetCanvasId)
-  const seen = new Set<string>()
-  const stack = [origin]
-  for (let def = stack.pop(); def; def = stack.pop()) {
-    if (seen.has(def.id)) continue
-    seen.add(def.id)
-    const existing = local.find((candidate) => candidate.id === def!.id)
-    if (existing && existing.source?.canvasId !== sourceCanvasId)
-      fail(
-        `this canvas already has its own component “${existing.name}” (${existing.id}), shared with canvas ${sourceCanvasId} because one was copied from the other; importing would replace it, so edit it here instead`,
-      )
-    for (const match of def.template.matchAll(/component="([^"]+)"/g)) {
-      const dependency = contextFor(sourceCanvasId).find(match[1]!)
-      if (dependency) stack.push(dependency)
-    }
-  }
-}
-
-function importDependencies(
-  targetCanvasId: string,
-  sourceCanvasId: string,
-  origin: ComponentDef,
-  actor: Actor,
-  progress: ImportProgress,
-): boolean {
-  if (progress.seen.has(origin.id)) return false
-  progress.seen.add(origin.id)
-  let changed = false
-  for (const match of origin.template.matchAll(/component="([^"]+)"/g)) {
-    /* deleted ones too: a component built from a deleted one still renders it, frozen */
-    const dependency = contextFor(sourceCanvasId).find(match[1]!)
-    if (dependency && importDependencies(targetCanvasId, sourceCanvasId, dependency, actor, progress)) changed = true
-  }
-  const existing = store.getComponents(targetCanvasId).find((def) => def.id === origin.id)
-  if (!existing && isDeleted(origin)) {
-    /* deleted at its source: copied as it stands, still deleted and with no main, so it is
-       there for what is built from it to render and not to be used by itself */
-    const now = Date.now()
-    const frozen: ComponentDef = {
-      ...origin,
-      rawCss: importedCss(targetCanvasId, sourceCanvasId, origin),
-      mainFrameId: null,
-      history: [],
-      source: { canvasId: sourceCanvasId, componentId: origin.id, rev: origin.rev },
-      createdAt: now,
-      updatedAt: now,
-      updatedBy: actor.name,
-    }
-    store.saveComponent(targetCanvasId, frozen)
-    progress.pending.push(`“${frozen.name}” imported`)
-    actions.broadcastComponent(targetCanvasId, frozen, actor)
-    return true
-  }
-  if (existing) {
-    /* deleted here: frozen, whatever its origin has become */
-    if (isDeleted(existing)) return changed
-    if (existing.source?.canvasId === sourceCanvasId && existing.source.rev === origin.rev) return changed
-    pullFrom(targetCanvasId, existing, origin, sourceCanvasId, actor)
-    progress.pending.push(`“${existing.name}” updated`)
-    keepImportProgress(progress)
-    return true
-  }
-  checkCapacity(targetCanvasId)
-  const def = blankComponent({
-    id: origin.id,
-    name: freeName(targetCanvasId, origin.name),
-    description: origin.description,
-    props: origin.props,
-    ...(origin.code ? { code: origin.code } : {}),
-    source: { canvasId: sourceCanvasId, componentId: origin.id, rev: origin.rev },
-    by: actor.name,
-  })
-  const root = parseTemplateRoot(origin.template)
-  if (!root) fail(`component “${origin.name}” has no markup`)
-  store.saveComponent(targetCanvasId, { ...def, head: origin.head })
-  progress.pending.push(`“${def.name}” imported`)
-  setAttr(root, DOOP_ATTR.component, def.id)
-  writeNewMain(
-    targetCanvasId,
-    { ...def, head: origin.head },
-    serializeOuter(root),
-    importedCss(targetCanvasId, sourceCanvasId, origin),
-    actor,
-  )
-  actions.logComponent(targetCanvasId, actor, `imported component “${def.name}” from a library`)
-  return true
-}
-
-function pullFrom(
-  targetCanvasId: string,
-  local: ComponentDef,
-  origin: ComponentDef,
-  sourceCanvasId: string,
-  actor: Actor,
-) {
-  updateComponent(
-    targetCanvasId,
-    local.id,
-    {
-      html: origin.template,
-      css: importedCss(targetCanvasId, sourceCanvasId, origin),
-      head: origin.head,
-      props: origin.props,
-      description: origin.description,
-    },
-    actor,
-  )
-  const saved = requireComponent(targetCanvasId, local.id)
-  store.saveComponent(targetCanvasId, {
-    ...saved,
-    source: { canvasId: sourceCanvasId, componentId: origin.id, rev: origin.rev },
-  })
-}
-
 /** Bring an imported component up to its library's current revision. */
-export function syncComponent(canvasId: string, ref: string, actor: Actor, canRead: (canvasId: string) => boolean) {
+export function syncComponent(
+  canvasId: string,
+  ref: string,
+  actor: Actor,
+  canRead: (canvasId: string) => boolean,
+  ids?: commands.CommandIds,
+) {
   const def = requireComponent(canvasId, ref)
   if (!def.source) fail(`“${def.name}” was not imported from a library`)
   if (def.source.library) {
     const { component, updated } = pullFromLibrary(canvasId, def, actor)
     return { component, updated }
   }
-  if (!canRead(def.source.canvasId)) fail('this account cannot read that library canvas')
-  const origin = findComponent(def.source.canvasId, def.source.componentId)
-  if (!origin) fail('its library no longer has this component')
-  /* the whole tree: a nested component can move without this one moving, and this one can start using new ones */
-  const progress: ImportProgress = { seen: new Set(), pending: [], kept: [] }
-  const source = def.source.canvasId
-  let updated: boolean
-  try {
-    updated = transaction(() => importDependencies(canvasId, source, origin, actor, progress))
-  } catch (error) {
-    throw afterImportRefusal(progress, error)
-  }
+  const source = canRead(def.source.canvasId) ? copySource(canvasId, def.source.canvasId) : undefined
+  const progress = libraryCommands.newImportProgress()
+  const updated = withStore(canvasId, actor, ids, (host) => {
+    try {
+      return libraryCommands.syncCopy(host, def, source, progress)
+    } catch (error) {
+      throw afterImportRefusal(progress, error)
+    }
+  })
   return { component: requireComponent(canvasId, def.id), updated }
 }
 
@@ -1734,6 +867,18 @@ export function libraryCatalog(canvas: Canvas) {
   })
 }
 
+/** The publication a canvas takes up under this name from one of its libraries, or the
+ *  refusal: no plan for libraries, or that library does not publish it. */
+export function librarySnapshotFor(canvas: Canvas, libraryCanvasId: string, ref: string): LibraryComponent {
+  requireLibraryPlan(canvas, 'Using a library component')
+  const snapshot = findInLibraries(canvas, ref).find((entry) => entry.canvasId === libraryCanvasId)
+  if (snapshot) return snapshot
+  const names = publishedOn(libraryCanvasId).map((entry) => entry.name)
+  fail(
+    `that library does not publish “${ref}”${names.length ? ` — it publishes: ${names.join(', ')}` : ''}. Its owner may need to publish it first.`,
+  )
+}
+
 /** Take a published component up on this canvas (a no-op when it already is). */
 const useLibraryComponent = atomic(function useLibraryComponent(
   canvas: Canvas,
@@ -1741,133 +886,21 @@ const useLibraryComponent = atomic(function useLibraryComponent(
   ref: string,
   actor: Actor,
 ): ComponentDef {
-  requireLibraryPlan(canvas, 'Using a library component')
-  const snapshot = findInLibraries(canvas, ref).find((entry) => entry.canvasId === libraryCanvasId)
-  if (!snapshot) {
-    const names = publishedOn(libraryCanvasId).map((entry) => entry.name)
-    fail(
-      `that library does not publish “${ref}”${names.length ? ` — it publishes: ${names.join(', ')}` : ''}. Its owner may need to publish it first.`,
-    )
-  }
-  try {
-    actions.announceAdopted(canvas.id, adoptFromLibrary(canvas.id, snapshot, actor.name), actor)
-  } catch (error) {
-    if (error instanceof LibraryAdoptError) fail(error.message)
-    throw error
-  }
-  return requireComponent(canvas.id, snapshot.id)
+  const snapshot = librarySnapshotFor(canvas, libraryCanvasId, ref)
+  return withStore(canvas.id, actor, undefined, (host) =>
+    libraryCommands.adoptIn(host, snapshotClosure(snapshot), libraryOrigin),
+  )
 })
 
-/** A linked definition takes its library's published state: a new revision here,
- *  carried to every instance like any change to a main. */
-function relink(canvasId: string, def: ComponentDef, snapshot: LibraryComponent, actor: Actor): ComponentDef {
-  const bumped = bumpRevision(def, actor.name)
-  const next: ComponentDef = {
-    ...bumped,
-    /* a link's revision is the publication it shows, so a frame's markers and the
-       library agree on the number; never below the next local one, for links
-       made before the two were kept together */
-    rev: Math.max(bumped.rev, snapshot.rev),
-    description: snapshot.description,
-    template: snapshot.template,
-    css: snapshot.css,
-    rawCss: snapshot.rawCss,
-    head: snapshot.head,
-    props: snapshot.props,
-    slots: snapshot.slots,
-    source: { canvasId: snapshot.canvasId, componentId: snapshot.id, rev: snapshot.rev, library: true },
-  }
-  if (snapshot.code) next.code = snapshot.code
-  else delete next.code
-  store.saveComponent(canvasId, next)
-  return next
-}
-
-/** `quiet` leaves the activity line to the caller (updateLibraryConsumers writes one per canvas). */
-const pullFromLibrary = atomic(function pullFromLibrary(
-  canvasId: string,
-  def: ComponentDef,
-  actor: Actor,
-  quiet: boolean = false,
-) {
+/** `quiet` leaves the activity line to the caller (updateLibraryConsumers writes one per canvas).
+ *  The pull itself is shared/libraryCommands.ts `pullLinked`, over the server's store. */
+function pullFromLibrary(canvasId: string, def: ComponentDef, actor: Actor, quiet: boolean = false) {
   const canvas = store.getCanvas(canvasId)
   if (!canvas) fail('canvas not found')
   const origin = originOf(canvas, def)
-  if (!origin) fail(`its library no longer publishes “${def.name}”; it stays as it is here`)
-  /* the whole tree: a nested component can move without this one moving, and this one can start using new ones */
-  const closure = snapshotClosure(origin)
-  /* all of it fits, or none of it is written: a pull refused half way would leave
-     some definitions on the new publication and their instances on the old one */
-  const before = store.getComponents(canvasId)
-  let missing = 0
-  for (const snapshot of closure) {
-    const local = before.find((candidate) => candidate.id === snapshot.id)
-    if (!local) missing += 1
-    else if (!local.source?.library || local.source.canvasId !== snapshot.canvasId)
-      fail(
-        `this update is built from “${snapshot.name}”, and this canvas has a component of its own under that id (“${local.name}”, ${local.id}; one canvas was copied from the other), so nothing was changed. Rename is not enough: detach or delete that component here first, or keep the version this canvas has.`,
-      )
-  }
-  if (before.length + missing > MAX_COMPONENTS)
-    fail(
-      `this update needs ${missing} more component${missing === 1 ? '' : 's'}, and a canvas holds at most ${MAX_COMPONENTS}; nothing was changed`,
-    )
-  const changed: ComponentDef[] = []
-  const added: ComponentDef[] = []
-  for (const snapshot of closure) {
-    const local = store.getComponents(canvasId).find((candidate) => candidate.id === snapshot.id)
-    if (!local) {
-      try {
-        added.push(...adoptFromLibrary(canvasId, snapshot, actor.name))
-      } catch (error) {
-        if (error instanceof LibraryAdoptError) fail(error.message)
-        throw error
-      }
-    } else if (
-      /* a component this canvas deleted is frozen at the design it had: a pull of what is
-         built from it (or of anything else) leaves its template, CSS and revision alone */
-      !isDeleted(local) &&
-      local.source?.library &&
-      local.source.canvasId === snapshot.canvasId &&
-      local.source.rev < snapshot.rev
-    )
-      changed.push(relink(canvasId, local, snapshot, actor))
-  }
-  actions.announceAdopted(canvasId, added, actor)
-  let frames: actions.PropagationReport['frames'] = []
-  if (changed.length) {
-    /* before the instances are rewritten, so each frame's token block has what the new CSS names */
-    actions.carryLibraryTokens(canvasId, changed, actor)
-    frames = framesUsing(
-      canvas,
-      changed.map((entry) => entry.id),
-    )
-    actions.queuePropagation(canvasId, changed, actor)
-    if (!quiet)
-      actions.logComponent(
-        canvasId,
-        actor,
-        `updated ${changed.map((entry) => `“${entry.name}”`).join(', ')} from the workspace library`,
-      )
-  }
-  return {
-    component: requireComponent(canvasId, def.id),
-    updated: changed.length > 0 || added.length > 0,
-    /* what moved, for a caller reporting on it */
-    changed: changed.map((entry) => entry.name),
-    /* the frames queued to follow: they are rewritten in the background, one per tick */
-    frames,
-  }
-})
-
-/** The frames holding an instance of any of these components: what a change to them is
- *  queued for. Following a component keeps a frame's sign-off. */
-function framesUsing(canvas: Canvas, componentIds: string[]): actions.PropagationReport['frames'] {
-  const frames = new Map<string, actions.PropagationReport['frames'][number]>()
-  for (const id of componentIds)
-    for (const frame of usageOf(canvas, id).frames)
-      frames.set(frame.id, { id: frame.id, name: frame.name, approvalLost: false })
-  return [...frames.values()]
+  return withStore(canvasId, actor, undefined, (host) =>
+    libraryCommands.pullLinked(host, def, origin && snapshotClosure(origin), libraryOrigin, quiet),
+  )
 }
 
 export interface LibraryStatus {
@@ -1905,7 +938,8 @@ export function consumersAmong(canvas: Canvas, others: readonly Canvas[]) {
   const snapshots = publishedOn(canvas.id)
   return others.flatMap((other) => {
     if (other.id === canvas.id || !serves(canvas, other)) return []
-    const linked = activeComponents(other.components).filter(
+    /* one whose components are not in memory is left out (componentLibrary `workspaceCanvases`) */
+    const linked = activeComponents(store.componentsIfLoaded(other.id) ?? []).filter(
       (def) => def.source?.library && def.source.canvasId === canvas.id,
     )
     if (!linked.length) return []
@@ -1926,10 +960,7 @@ export function consumersAmong(canvas: Canvas, others: readonly Canvas[]) {
 
 /** The linked components on a canvas whose library has published something newer. */
 export function waitingLibraryUpdates(canvas: Canvas): ComponentDef[] {
-  return activeComponents(canvas.components).filter((def) => {
-    const origin = originOf(canvas, def)
-    return !!origin && !!def.source && origin.rev > def.source.rev
-  })
+  return libraryCommands.waitingUpdates(canvas.components ?? [], (def) => originOf(canvas, def))
 }
 
 /** Publish this canvas's components to its workspace: all of them, or the ones named
@@ -2008,7 +1039,7 @@ export interface LibraryUpdateOptions {
   publisherId: string | undefined
 }
 
-interface LibraryConsumerUpdate {
+export interface LibraryConsumerUpdate {
   canvas_id: string
   canvas_name: string
   /** the linked components brought up to the publication */
@@ -2038,26 +1069,17 @@ export interface LibraryUpdateReport {
 
 /** Pull the library's publication into one loaded canvas. A refusal part of the way
  *  leaves what was already pulled in place, so both halves are returned. */
-export function pullIntoConsumer(canvas: Canvas, library: Canvas, actor: Actor) {
-  const updated = new Set<string>()
-  const frames = new Map<string, boolean>()
-  let refusal: string | undefined
-  try {
-    for (const def of waitingLibraryUpdates(canvas)) {
-      if (def.source?.canvasId !== library.id) continue
-      const pulled = pullFromLibrary(canvas.id, def, actor, true)
-      for (const name of pulled.changed) updated.add(name)
-      for (const frame of pulled.frames) frames.set(frame.id, frame.approvalLost || frames.get(frame.id) === true)
-    }
-  } catch (error) {
-    if (!(error instanceof ComponentError)) throw error
-    refusal = error.message
-  }
+export function pullIntoConsumer(canvas: Canvas, from: Canvas, actor: Actor) {
+  const pulled = libraryCommands.pullLibraryIn(waitingLibraryUpdates(canvas), from.id, (def) =>
+    pullFromLibrary(canvas.id, def, actor, true),
+  )
+  const updated = new Set(pulled.updated)
+  const { frames, refusal } = pulled
   if (updated.size)
     actions.logComponent(
       canvas.id,
       actor,
-      `updated ${[...updated].map((name) => `“${name}”`).join(', ')} from the workspace library “${library.name}”, which was updated on every canvas using it`,
+      `updated ${[...updated].map((name) => `“${name}”`).join(', ')} from the workspace library “${from.name}”, which was updated on every canvas using it`,
     )
   const update: LibraryConsumerUpdate | undefined = updated.size
     ? {

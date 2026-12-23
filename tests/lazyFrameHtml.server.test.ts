@@ -41,6 +41,17 @@ async function storedHtml(): Promise<string | undefined> {
   return loaded.frames.find((f) => f.id === frame.id)?.html
 }
 
+it('keeps frame HTML cold for the library dot and a panel with no updates', async () => {
+  expect(await loadedCanvases()).toBe(0)
+  for (const query of ['library?summary=1', 'library', 'component-libraries?published=1']) {
+    const res = await owner.get('/api/canvases/' + canvas.id + '/' + query)
+    expect(res.status).toBe(200)
+    if (query.startsWith('component-libraries')) expect(await res.json()).toEqual([])
+    else expect(await res.json()).toMatchObject({ updates: [] })
+    expect(await loadedCanvases()).toBe(0)
+  }
+})
+
 it('serves frame html over REST after a restart', async () => {
   expect(await storedHtml()).toBe('<p>stored card</p>')
 })

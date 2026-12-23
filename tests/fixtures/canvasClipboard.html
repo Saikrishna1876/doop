@@ -28,6 +28,7 @@
           for (const selector of selectors) store.toggleElement({ frameId: 'f', selector })
         },
         frames: () => useStore.getState().canvas.frames,
+        selectedIds: () => useStore.getState().selectedIds,
         picked: () => pickedSelectors(useStore.getState()),
         lockFrame: () => useStore.getState().patchFrameLocal('f', { locked: true }),
         notice: () => useStore.getState().notice?.text,

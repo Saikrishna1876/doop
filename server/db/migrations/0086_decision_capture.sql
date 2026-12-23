@@ -1,0 +1,1 @@
+ALTER TABLE "canvases" ADD COLUMN "decision_capture_enabled" boolean DEFAULT true NOT NULL;

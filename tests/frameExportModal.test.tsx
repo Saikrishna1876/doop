@@ -3,9 +3,20 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import type { Frame } from '../shared/types'
+import { setPostHogConnected } from '../src/integrations/posthog/heatmaps'
 import { FrameContextMenu } from '../src/components/FrameContextMenu'
 import { ContextMenu, ContextMenuTrigger } from '../src/components/ui/context-menu'
 import { useStore } from '../src/lib/store'
+import * as frameExport from '../src/lib/frameExport'
+import { posthog } from '../src/lib/posthog'
+import { useExportTargets } from '../src/integrations/optionalIntegrations'
+import { actWaitFor } from './support/actWaitFor.ts'
+
+vi.mock('../src/integrations/optionalIntegrations', () => ({
+  optionalIntegrations: [],
+  useExportTargets: vi.fn(() => []),
+}))
+vi.mock('../src/integrations/optionalMessages', () => ({ en: {}, ptBR: {}, ru: {}, zhCN: {} }))
 
 vi.mock('../src/lib/posthog', () => ({ posthog: { capture: vi.fn() } }))
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -27,6 +38,7 @@ let container: HTMLDivElement
 let root: Root
 
 beforeEach(() => {
+  setPostHogConnected(false)
   container = document.createElement('div')
   document.body.appendChild(container)
   root = createRoot(container)
@@ -35,16 +47,18 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   container.remove()
+  vi.mocked(useExportTargets).mockReset()
+  vi.restoreAllMocks()
 })
 
-async function openFrameMenu(): Promise<Element> {
+async function openFrameMenu(target = frame): Promise<Element> {
   await act(async () => {
     root.render(
       <ContextMenu>
         <ContextMenuTrigger asChild>
           <button>Frame</button>
         </ContextMenuTrigger>
-        <FrameContextMenu frame={frame} at={{ current: { x: 0, y: 0 } }} />
+        <FrameContextMenu frame={target} at={{ current: { x: 0, y: 0 } }} />
       </ContextMenu>,
     )
   })
@@ -64,11 +78,24 @@ async function openExportDialog(): Promise<Element> {
   await act(async () => {
     exportItem.click()
   })
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 30))
-  })
+  await actWaitFor(() => expect(document.querySelector('[role="dialog"]')?.contains(document.activeElement)).toBe(true))
   return document.querySelector('[role="dialog"]')!
 }
+
+it('offers heatmaps on a connected imported page and removes them on disconnect', async () => {
+  const page = { ...frame, html: '<meta name="doop-import-source" content="https%3A%2F%2Fexample.com">' }
+  useStore.getState().setCanvas({ id: 'canvas', name: 'Report', frames: [page], createdAt: 0, updatedAt: 0 })
+  try {
+    setPostHogConnected(true)
+    const menu = await openFrameMenu(page)
+    expect(menu.textContent).toContain('Show PostHog click heatmap')
+    expect(menu.textContent).toContain('Show PostHog rage clicks')
+    act(() => setPostHogConnected(false))
+    expect(menu.textContent).not.toContain('PostHog')
+  } finally {
+    act(() => useStore.setState({ canvas: null }))
+  }
+})
 
 it('keeps Copy image URL in the frame menu, not the export dialog', async () => {
   const menu = await openFrameMenu()
@@ -87,7 +114,9 @@ it('hands focus from the frame menu to a persistent export dialog and dismisses 
   /* the scale picker starts at 2x */
   expect(dialog.textContent).toContain('2x')
   expect(dialog.textContent).toContain('Download SVG')
-  expect(dialog.textContent).not.toMatch(/PSD|Canva|Figma/)
+  expect(dialog.textContent).toContain('Download JPG')
+  expect(dialog.textContent).toContain('Download HTML')
+  expect(dialog.querySelectorAll('[data-slot="choice-row"]')).toHaveLength(5)
   expect(dialog.textContent).toContain('Download PDF')
   expect(dialog.textContent).not.toContain('Copy image URL')
   await act(async () => {
@@ -113,6 +142,43 @@ it('offers the whole selection as one PDF', async () => {
   const dialog = await openExportDialog()
   expect(dialog.textContent).toContain('Download PDF of 2 frames')
   expect(dialog.textContent).toContain('One vector page per frame')
+})
+
+it.each(['file', 'send'])('exports and counts the whole selection for a %s destination', async (id) => {
+  const other = { ...frame, id: 'other', name: 'Other' }
+  useStore.setState({
+    canvas: { id: 'canvas', name: 'Test', createdAt: 0, updatedAt: 0, frames: [other, frame] },
+    selectedIds: [frame.id, other.id],
+  })
+  const batch = vi.spyOn(frameExport, 'downloadFrameExports').mockResolvedValue(undefined)
+  vi.spyOn(frameExport, 'downloadFrameExport').mockResolvedValue(undefined)
+  const send = vi.fn(async () => {})
+  vi.mocked(useExportTargets).mockReturnValue([
+    {
+      id,
+      title: 'Destination',
+      blurb: '',
+      icon: null,
+      frameTitle: (count) => `Export ${count} frames`,
+      frameHint: '',
+      checklist: () => ({ title: '', icon: null, lede: '', action: '' }),
+      ...(id === 'file' ? { format: 'png' as const } : { send }),
+    },
+  ])
+  const dialog = await openExportDialog()
+  const row = Array.from(dialog.querySelectorAll('button')).find((button) =>
+    button.textContent?.includes('Export 2 frames'),
+  )!
+  await act(async () => row.click())
+  if (id === 'file') expect(batch).toHaveBeenCalledWith([other, frame], 'png', 2)
+  else expect(send).toHaveBeenCalledWith([other, frame])
+  expect(posthog.capture).toHaveBeenLastCalledWith('frames_exported', {
+    destination: id,
+    frame_count: 2,
+    source: 'frame_menu',
+    target: 'frame',
+  })
+  expect(document.querySelector('[role="dialog"]')).toBeNull()
 })
 
 it('downloads the frame as an HTML file from the export dialog', async () => {

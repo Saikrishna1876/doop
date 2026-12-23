@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { env } from '../env.ts'
 import * as propagation from '../propagation.ts'
 import { afterCommit } from '../journal.ts'
@@ -5,18 +6,22 @@ import { prepareFrameHtml, referencesComponent } from '../components.ts'
 import { isDeleted, type ComponentDef } from '../../shared/components.ts'
 import { store } from '../store.ts'
 import * as persist from '../db/persist.ts'
-import { withCanvasFaces } from '../canvasFaces.ts'
-import { sameStored, storedHtml } from '../frameCompose.ts'
-import { htmlLoaded } from '../frameHtml.ts'
-import { storesCompactly } from '../frameRest.ts'
-import type { Actor } from '../../shared/types.ts'
-import { broadcastComponent } from './componentEvents.ts'
-import { setKey, broadcast, logActivity, touch } from './effects.ts'
-import { streams } from './playback.ts'
-import { sameAtRestOrNot } from './components.ts'
+import { canvasSupplies } from '../canvasFaces.ts'
+import { warmHostedIcons } from '../iconProxy.ts'
+import { finishRender, type FinishedRender } from '../propagationRender.ts'
+import { WORKER_THRESHOLD } from '../frameThread.ts'
+import { renderOffThread } from '../propagationThread.ts'
+import { refreshResident } from '../compactResident.ts'
+import { htmlKey, htmlLoaded, loadedHtmlLength } from '../frameHtml.ts'
+import { frameMapOf, keepFrameMap, standingMap } from '../frameMaps.ts'
+import { unpackMap } from '../../shared/frameMap.ts'
+import type { Actor, Frame } from '../../shared/types.ts'
+import { broadcast, setKey, logActivity, touch } from './effects.ts'
 import { priorState, noteHtmlChange } from './versions.ts'
+import { isFrameMidStream } from './playback.ts'
+import { broadcastComponent } from './componentEvents.ts'
 
-export type PropagationReport = propagation.DrainReport
+type PropagationReport = propagation.DrainReport
 
 /** Propagation an operation still open has asked for: it enters the queue at the commit. */
 const propagationAsked = new Map<string, true>()
@@ -45,7 +50,7 @@ export function propagateFromFrameWrite(
 }
 
 /** A main changed: tell the room now, and queue the frames in memory to be rendered again,
- *  one per tick (every frame, on a canvas whose frames live on an actor). Returns at once;
+ *  one per tick. Returns at once;
  *  nothing is read or rewritten here. `originFrameId` is the frame whose write this came
  *  from, which already has the change. */
 export function queuePropagation(canvasId: string, changed: ComponentDef[], actor: Actor, originFrameId?: string) {
@@ -53,7 +58,7 @@ export function queuePropagation(canvasId: string, changed: ComponentDef[], acto
   /* nothing follows a deleted component: its instances keep the markup they have */
   const followed = changed.filter((def) => !isDeleted(def)).map((def) => def.id)
   const canvas = store.getCanvas(canvasId)
-  const whole = propagationScope(canvasId) === 'all'
+  const whole = propagationScope() === 'all'
   const others = canvas?.frames.some((frame) => frame.id !== originFrameId && (whole || htmlLoaded(frame))) ?? false
   const asked = others ? followed.map((id) => `${canvasId}:${id}`) : []
   for (const key of asked) setKey(propagationAsked, key, true)
@@ -66,24 +71,39 @@ export function queuePropagation(canvasId: string, changed: ComponentDef[], acto
 
 /** Which frames follow a changed main through the queue: the ones in memory, since a frame
  *  at rest holds references and is rendered from its components when read
- *  (server/frameRest.ts). */
-function propagationScope(_canvasId: string): 'all' | 'loaded' {
+ *  (server/frameRest.ts), in a row or on an actor alike. */
+function propagationScope(): 'all' | 'loaded' {
   return 'loaded'
+}
+
+/** The map of a frame that holds its HTML, when it is of that HTML and not of an earlier one. */
+function describingMap(frame: Frame) {
+  const map = frameMapOf(frame)
+  return map?.view === frame.html ? map : undefined
+}
+
+/** Does the frame show this component, or hold its main? */
+function holdsComponent(frame: Frame, id: string): boolean {
+  const map = standingMap(frame)
+  if (!map) return referencesComponent(frame.html, id)
+  return map.defs.some((def) => def.id === id) || referencesComponent(map.source, id)
 }
 
 /** One frame's turn in the queue. Where what the frame stores is unchanged (its instances are
  *  references, and the component is what moved) it is rendered again in memory and the room
  *  shown the new rendering: no row, no version, and `updatedAt` stays, so a save in flight
  *  is not refused for it. Otherwise (an instance stored written out, a main built from
- *  what changed, a canvas on an actor, compact storage switched off) it is an ordinary
+ *  what changed, compact storage switched off) it is an ordinary
  *  write: history is filed and the room sees frame:updated. Sign-off stands either way,
  *  since the frame itself was not edited. A frame mid-stream catches up when its stream ends. */
-export function propagateIntoFrame(
+export async function propagateIntoFrame(
   canvasId: string,
   frameId: string,
   componentIds: string[],
   actor: Actor,
-): propagation.FrameOutcome {
+  turn?: propagation.FrameTurn,
+): Promise<propagation.FrameOutcome> {
+  turn?.signal.throwIfAborted()
   const canvas = store.getCanvas(canvasId)
   const frame = store.getFrame(frameId)
   if (!canvas || !frame || frame.canvasId !== canvasId) return {}
@@ -91,27 +111,79 @@ export function propagateIntoFrame(
   if (!htmlLoaded(frame)) return {}
   /* a one-shot reveal is only playback of what is already stored, so it updates like any frame */
   const followed = componentIds.filter((id) => !isDeleted(canvas.components?.find((def) => def.id === id)))
-  if (streams.has(frame.id) || !followed.some((id) => referencesComponent(frame.html, id))) return {}
+  if (isFrameMidStream(frame.id)) return {}
+  const refresh = refreshResident(frame, followed, canvas.components ?? [])
+  if (refresh === 'unchanged') return {}
+  if (refresh) {
+    const rendered = store.rerenderFrame(frame.id, refresh)
+    if (!rendered) return {}
+    broadcast(canvasId, { type: 'frame:updated', frame: rendered, actor, rerender: true })
+    return { touched: { id: rendered.id, name: rendered.name, approvalLost: false } }
+  }
+  if (!followed.some((id) => holdsComponent(frame, id))) return {}
   const stamp = frame.updatedAt
-  const prepared = prepareFrameHtml(canvas, frame.id, frame.html, actor.name, frame.html)
-  /* a main in this frame that is built from what changed: its own instances are next */
-  if (prepared.changed.length) queuePropagation(canvasId, prepared.changed, actor)
-  /* the ordinary write's font pass too: a main that took up a library family
-     brings its face along to every frame it reaches */
-  const html = storedHtml(canvasId, withCanvasFaces(canvasId, prepared.html))
+  let result: FinishedRender | undefined
+  if (
+    loadedHtmlLength(frame) >= WORKER_THRESHOLD ||
+    canvas.components?.some((def) => def.template.length >= WORKER_THRESHOLD && followed.includes(def.id))
+  ) {
+    const defs = [...(canvas.components ?? [])]
+    const version = htmlKey(frame)
+    const standing = standingMap(frame)
+    const held = standing ?? describingMap(frame)
+    const input = {
+      canvasId,
+      frameId,
+      html: standing ? undefined : frame.html,
+      held: held && { source: held.source, exact: held.exact, length: loadedHtmlLength(frame), defs: held.defs },
+      by: actor.name,
+      defs,
+      /* Token edits mutate live objects. Keep the same values the worker will see for the commit check. */
+      supplies: structuredClone(canvasSupplies(canvas)),
+    }
+    const output = await renderOffThread(input, turn)
+    turn?.signal.throwIfAborted()
+    /* Definitions are replaced in place in the array. A rerender can change the HTML
+       without changing updatedAt. Check both before changing the live store. */
+    if (store.canvasIfLoaded(canvasId) !== canvas || !htmlLoaded(frame)) return {}
+    if (store.getFrame(frameId) !== frame || canvas.frameStore === 'actor') return { requeue: true }
+    if (isFrameMidStream(frameId)) return { defer: true }
+    const current = canvas.components ?? []
+    if (
+      frame.updatedAt !== stamp ||
+      htmlKey(frame) !== version ||
+      current.length !== defs.length ||
+      defs.some((def, i) => def !== current[i]) ||
+      !isDeepStrictEqual(input.supplies, canvasSupplies(canvas))
+    ) {
+      return { requeue: true }
+    }
+    if (output) {
+      for (const def of output.saved) store.saveComponent(canvasId, def)
+      if (output.changed.length) queuePropagation(canvasId, output.changed, actor)
+      const { map } = output
+      result =
+        map && output.result.kind !== 'unchanged'
+          ? { ...output.result, map: unpackMap(map.source, output.result.html, map.packed, canvas.components ?? []) }
+          : output.result
+    }
+  }
+  if (!result) {
+    const priorHtml = frame.html
+    const prepared = prepareFrameHtml(canvas, frameId, priorHtml, actor.name, priorHtml)
+    if (prepared.changed.length) queuePropagation(canvasId, prepared.changed, actor)
+    result = finishRender(prepared.html, priorHtml, canvas.components ?? [], canvasSupplies(canvas))
+  }
   const latest = store.getFrame(frameId)
   if (!latest) return {}
-  /* written underneath the preparation: what was prepared is of an older frame */
   if (latest.updatedAt !== stamp) return { requeue: true }
-  /* a change to the component's rules alone leaves the frame's source as it is (instances
-     are marked with the revision their markup last changed at, `renderRev`): no row, no
-     version, no message. The room restyles from the `component` message */
-  if (sameStored(canvasId, html, latest.html)) return {}
-  /* the comparison out of budget, or tripping on markup: the ordinary write below needs none */
-  const sameSource = storesCompactly(canvas) && sameAtRestOrNot(html, latest.html, canvas.components ?? [])
-  if (sameSource) {
+  if (result.icons) warmHostedIcons(result.icons)
+  if (result.kind === 'unchanged') return {}
+  const { html } = result
+  if (result.kind === 'rerender') {
     const rendered = store.rerenderFrame(latest.id, html)
     if (!rendered) return {}
+    keepFrameMap(rendered, result.map)
     /* no row is written, so the write's own asset bookkeeping does not run: the images the
        frame shows are what agents are told it holds */
     afterCommit(() => persist.refreshAssetRefs(rendered))
@@ -122,6 +194,7 @@ export function propagateIntoFrame(
   /* a component it uses changed, not the frame: sign-off stands (decided 2026-11-12) */
   const updated = store.updateFrame(latest.id, { html }, actor.name, { annotation: true })
   if (!updated) return {}
+  keepFrameMap(updated, result.map)
   noteHtmlChange(prior, actor, 'continue')
   broadcast(canvasId, { type: 'frame:updated', frame: updated, actor })
   return { touched: { id: updated.id, name: updated.name, approvalLost: false } }

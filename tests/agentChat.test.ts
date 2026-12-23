@@ -49,15 +49,19 @@ beforeEach(() => {
 })
 
 describe('recordWorkReply', () => {
-  it('keeps the closing words on the card, saves and broadcasts it', async () => {
+  it('keeps the closing words and the model on the card, saves and broadcasts it', async () => {
     const card = (await actions.addQueuedCard(canvasId, 'Make the hero bolder', 'Kevin', ['doop'], [], 'u1'))!
     await actions.recordWorkReply(
       canvasId,
       { cardIds: [card.id], feedbackIds: [] },
       '  Bolder headline, tighter hero.  ',
+      'ChatGPT (gpt-6.2, medium effort)',
     )
     expect((await actions.tasks(canvasId)).find((t) => t.id === card.id)?.reply).toBe('Bolder headline, tighter hero.')
-    expect(saved.tasks.at(-1)?.reply).toBe('Bolder headline, tighter hero.')
+    expect(saved.tasks.at(-1)).toMatchObject({
+      reply: 'Bolder headline, tighter hero.',
+      ranOn: 'ChatGPT (gpt-6.2, medium effort)',
+    })
     expect(sent).toContainEqual({
       type: 'task',
       task: expect.objectContaining({ id: card.id, reply: expect.any(String) }),
@@ -67,7 +71,12 @@ describe('recordWorkReply', () => {
   it('answers feedback on a card too', async () => {
     const card = (await actions.addQueuedCard(canvasId, 'Make the hero bolder', 'Kevin', ['doop'], [], 'u1'))!
     const fb = (await actions.addTaskFeedback(canvasId, card.id, 'Kevin', 'Now try it in blue', 'u1'))!
-    await actions.recordWorkReply(canvasId, { cardIds: [], feedbackIds: [fb.id] }, 'Switched the accent to blue.')
+    await actions.recordWorkReply(
+      canvasId,
+      { cardIds: [], feedbackIds: [fb.id] },
+      'Switched the accent to blue.',
+      'Doop',
+    )
     expect((await actions.feedback(canvasId)).find((f) => f.id === fb.id)?.reply).toBe('Switched the accent to blue.')
     expect(saved.feedback.at(-1)?.reply).toBe('Switched the accent to blue.')
     expect((await actions.tasks(canvasId)).find((t) => t.id === card.id)?.reply).toBeUndefined()
@@ -75,9 +84,9 @@ describe('recordWorkReply', () => {
 
   it('ignores empty words and bounds a runaway answer', async () => {
     const card = (await actions.addQueuedCard(canvasId, 'Hero', 'Kevin', ['doop'], [], 'u1'))!
-    await actions.recordWorkReply(canvasId, { cardIds: [card.id], feedbackIds: [] }, '   ')
+    await actions.recordWorkReply(canvasId, { cardIds: [card.id], feedbackIds: [] }, '   ', 'Doop')
     expect((await actions.tasks(canvasId))[0]?.reply).toBeUndefined()
-    await actions.recordWorkReply(canvasId, { cardIds: [card.id], feedbackIds: [] }, 'x'.repeat(5000))
+    await actions.recordWorkReply(canvasId, { cardIds: [card.id], feedbackIds: [] }, 'x'.repeat(5000), 'Doop')
     expect((await actions.tasks(canvasId))[0]?.reply).toHaveLength(4000)
   })
 })

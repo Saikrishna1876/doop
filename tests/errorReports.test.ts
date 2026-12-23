@@ -282,3 +282,52 @@ describe('reportError', () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
   })
 })
+
+describe('component render reports', () => {
+  it('reports missing references with safe IDs, throttles repeats and keeps failures independent', async () => {
+    await load()
+    const { renderNotices, reportViewResults } = await import('../server/componentRenderReports.ts')
+    const notify = renderNotices('canvas', 'frame', true)
+    for (let i = 0; i < 100; i++)
+      notify('', { kind: 'lost', name: 'private title', id: 'cbadge0000', why: 'private html' })
+    notify('', { kind: 'lost', id: '<private/>', name: 'private', why: 'private' })
+    notify('', { kind: 'failed', error: new Error('private HTML') })
+    notify('', { kind: 'placeheld' })
+    reportViewResults(
+      'canvas',
+      [{ frameId: 'frame', kind: 'expanded', updatedAt: 1, rendered: 1, html: 'private' }],
+      'worker-timeout',
+    )
+    reportViewResults('canvas', [{ frameId: 'private', kind: 'missing' }], 'worker-error')
+    reportViewResults('canvas', [{ frameId: 'large', kind: 'too-large' }], 'private')
+    expect(posted.map((p) => p.event)).toEqual([
+      'component_reference_missing',
+      'component_reference_missing',
+      'component_render_failed',
+      'component_render_fallback',
+      'component_render_failed',
+    ])
+    expect(posted[0]?.properties).toMatchObject({
+      canvas_id: 'canvas',
+      frame_id: 'frame',
+      storage: 'actor',
+      component_id: 'cbadge0000',
+      $process_person_profile: false,
+    })
+    expect(posted[3]?.properties).toMatchObject({ storage: 'server', reason: 'worker-timeout' })
+    expect(JSON.stringify([posted, vi.mocked(console.error).mock.calls])).not.toContain('private')
+  })
+
+  it('logs locally without a key and preserves the placeholder even if logging fails', async () => {
+    await load(null)
+    const { wakeFrame } = await import('../server/frameRest.ts')
+    const html = '<doop-use component="cbadge0000"></doop-use>'
+    expect(wakeFrame('canvas', 'frame', html, [])).toContain('Missing component')
+    expect(vi.mocked(console.error).mock.calls.flat()).toContain('component_reference_missing')
+    vi.mocked(console.error).mockImplementation(() => {
+      throw new Error('broken sink')
+    })
+    expect(wakeFrame('canvas', 'other', html, [])).toContain('Missing component')
+    expect(posted).toHaveLength(0)
+  })
+})

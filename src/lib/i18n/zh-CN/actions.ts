@@ -172,4 +172,5 @@ export const actions: Catalog['actions'] = {
   linkUrl: 'URL',
   linkApply: '应用',
   linkRemove: '移除链接',
+  printGuides: '印刷参考线',
 }

@@ -1,4 +1,4 @@
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
 import { TOOL_SHAPES } from '../../agentToolShapes.ts'
 import { GUIDE_TOPIC_SUMMARIES, GUIDE_TOPICS, guideFor } from '../../guide.ts'
@@ -11,14 +11,19 @@ import {
   searchInspiration,
 } from '../../inspiration.ts'
 import * as imageSearch from '../../imageSearch.ts'
-import { type ToolContext, agentName } from '../context.ts'
+import { extensions } from '../../extensions.ts'
 import { text, err } from '../responses.ts'
-import { extensionGuideLines } from '../instructions.ts'
 import { searches } from '../rateLimits.ts'
-export function registerDiscoveryTools(
-  server: McpServer,
-  { actorFrom, roleOn, withFeedbackNotice, ownerId }: ToolContext,
-) {
+import { agentName, type ToolContext } from '../context.ts'
+
+/** What this server's integrations add to the main guide. */
+function extensionGuideLines(): string[] {
+  return extensions.flatMap((extension) => extension.mcpGuideLines ?? [])
+}
+
+export function registerDiscoveryTools(server: McpServer, ctx: ToolContext): void {
+  const { ownerId, actorFrom, roleOn, withFeedbackNotice } = ctx
+
   server.registerTool(
     'get_guide',
     {
@@ -33,7 +38,14 @@ export function registerDiscoveryTools(
         topic: z.enum(GUIDE_TOPICS).describe('Guide topic to load'),
       },
     },
-    async ({ topic }) => text(guideFor(topic, extensionGuideLines())),
+    async ({ topic }) => {
+      const guide = guideFor(topic, extensionGuideLines())
+      if (topic !== 'export') return text(guide)
+      const downloads = extensions.flatMap(({ publicFrameExport: file }) =>
+        file ? [`format "${file.format}": ${file.description}`] : [],
+      )
+      return text([guide, ...downloads].join('\n'))
+    },
   )
 
   server.registerTool(

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useChecklist } from '@/hooks/use-checklist'
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { Avatar } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
@@ -62,44 +62,34 @@ export const People: Story = {
 
 const FRAMES = ['Home', 'Pricing', 'Changelog', 'About', 'Careers']
 
+/** Shift-click checks a range; a range stops at the limit of 4 and says so. */
 function SelectionBarDemo() {
-  const [selected, setSelected] = useState<Set<string>>(new Set(FRAMES.slice(0, 3)))
-  const toggle = (name: string) =>
-    setSelected((current) => {
-      const next = new Set(current)
-      if (next.has(name)) next.delete(name)
-      else next.add(name)
-      return next
-    })
+  const { selected, capped, set, checkbox } = useChecklist(FRAMES, { initial: () => FRAMES.slice(0, 3), limit: 4 })
   return (
     <div className="flex max-w-[420px] flex-col gap-6">
       <div>
         <SelectionBar
           count={selected.size}
           total={FRAMES.length}
+          limit={4}
+          capped={capped}
           actions={
             <>
-              <SelectionBarAction onClick={() => setSelected(new Set(FRAMES))}>Select all</SelectionBarAction>
-              <SelectionBarAction onClick={() => setSelected(new Set())}>Clear</SelectionBarAction>
+              <SelectionBarAction onClick={() => set(FRAMES)}>Select all</SelectionBarAction>
+              <SelectionBarAction onClick={() => set([])}>Clear</SelectionBarAction>
             </>
           }
         />
         <div className="flex flex-col gap-2 rounded-card border border-line bg-surface p-3">
           {FRAMES.map((name) => (
-            <label key={name} className="flex items-center gap-2.5 text-body">
-              <Checkbox checked={selected.has(name)} onChange={() => toggle(name)} />
+            <label key={name} className="flex items-center gap-2.5 text-body select-none">
+              <Checkbox {...checkbox(name)} />
               {name}
             </label>
           ))}
         </div>
       </div>
-      <SelectionBar
-        count={31}
-        total={40}
-        tone="error"
-        note=" — 25 at most"
-        actions={<SelectionBarAction>Clear</SelectionBarAction>}
-      />
+      <SelectionBar count={31} total={40} limit={25} actions={<SelectionBarAction>Clear</SelectionBarAction>} />
     </div>
   )
 }

@@ -2,7 +2,7 @@ import { markDesignHeadNode, isScriptMadeStyle } from './designHead'
 import { syncCropVisibility } from './cropVisibility'
 import { syncPathVisibility } from './paths'
 import { replayScript } from './replay'
-import { holdStill, releaseStill } from './sheets'
+import { holdStill, releaseStill, vSheet } from './sheets'
 import { rebaseStyleEdits } from './styles'
 
 /* The parent posts HTML in and the runtime morphs the live DOM to match:
@@ -76,6 +76,46 @@ function morphChildren(from: Node, to: Node): void {
   for (let i = tc.length; i < own.length; i++) from.removeChild(own[i]!)
 }
 
+/* A classic head script normally runs before the parser reaches the body.
+   Here the body is already laid out. Keep that layout available to scripts
+   but don't paint it unstyled while they load. Never hide a painted design
+   again on edits, or wait indefinitely for an unreachable host. */
+let painted = false
+const pending = new Set<HTMLScriptElement>()
+let deadline: number | undefined
+
+function reveal(): void {
+  if (painted) return
+  painted = true
+  pending.clear()
+  if (deadline !== undefined) {
+    clearTimeout(deadline)
+    vSheet?.deleteRule(0)
+  }
+}
+
+function scriptDone(this: HTMLScriptElement): void {
+  if (!pending.delete(this) || pending.size) return
+  // Let load handlers and their mutation observers finish generating CSS.
+  requestAnimationFrame(() => {
+    if (!pending.size) reveal()
+  })
+}
+
+function firstPaint(): void {
+  if (painted || !vSheet) return
+  for (const script of pending) {
+    if (!script.isConnected) pending.delete(script)
+  }
+  if (!pending.size) {
+    if (document.body.firstElementChild || deadline !== undefined) reveal()
+    return
+  }
+  if (deadline !== undefined) return
+  vSheet.insertRule('html:root{opacity:0!important;transition:none!important}', 0)
+  deadline = window.setTimeout(reveal, 5000)
+}
+
 /* cloned/imported script nodes never execute — swap in fresh ones */
 function activateScripts(): void {
   for (const old of document.querySelectorAll('script:not([data-v-ran]):not([data-v-boot])')) {
@@ -84,8 +124,33 @@ function activateScripts(): void {
     for (const attr of old.attributes) s.setAttribute(attr.name, attr.value)
     s.textContent = old.textContent
     s.setAttribute('data-v-ran', '1')
+    /* An external script can start observing after the whole design is in
+       place. Give document observers a child-list change on first load so
+       they can generate styles without waiting for the next edit. */
+    if (s.src) {
+      if (
+        !painted &&
+        document.head.contains(old) &&
+        !s.hasAttribute('async') &&
+        !s.defer &&
+        !s.noModule &&
+        (!s.type || /^(text|application)\/(java|ecma)script$/i.test(s.type))
+      ) {
+        pending.add(s)
+        s.addEventListener('load', scriptDone, { once: true })
+        s.addEventListener('error', scriptDone, { once: true })
+      }
+      s.addEventListener(
+        'load',
+        () => {
+          if (s.isConnected) document.head.appendChild(document.createComment('')).remove()
+        },
+        { once: true },
+      )
+    }
     old.parentNode!.replaceChild(s, old)
   }
+  firstPaint()
 }
 
 export function render(html: string): void {

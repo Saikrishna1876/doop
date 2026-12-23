@@ -1,5 +1,14 @@
 import { AGENT_ROLES, DEFAULT_ROLE_ID, normalizePipeline, roleById, type Roster } from './agents.ts'
 import { isAgentHandle } from './customAgents.ts'
+import { optionalExtensions, optionalExamples } from './optionalExtensions.ts'
+import {
+  DEFAULT_POSTHOG_WATCH,
+  POSTHOG_WATCH_DAYS,
+  POSTHOG_METRIC_UNIT,
+  isPostHogMetric,
+  looksLikePageUrl,
+  type PostHogWatchTrigger,
+} from './posthogAutomation.ts'
 import type { FrameApproval } from './types.ts'
 import { approvalCategory, frameStatusOf, isReopened, type FrameStatus } from './frameStatuses.ts'
 
@@ -29,7 +38,7 @@ export interface Schedule {
 
 export type PullFilter = 'active' | 'all'
 
-export interface PullStep {
+export interface MetaPullStep {
   id: string
   type: 'pull'
   provider: 'meta'
@@ -39,9 +48,34 @@ export interface PullStep {
   canvasId: string
 }
 
-/** `approval` fires when a frame on the canvas enters a status: one of
- *  `statusIds` (shared/frameStatuses.ts), or any approved status when unset. */
-export type AutomationTrigger = { type: 'schedule' } | { type: 'approval'; canvasId: string; statusIds?: string[] }
+/** The same pull providers validate saved steps in the editor and on the server. */
+const urlPulls = [
+  ...optionalExtensions,
+  {
+    provider: 'posthog',
+    maxUrlLength: 2000,
+    validateUrl(url: string) {
+      if (!url) return 'Enter the page to read in PostHog'
+      if (!looksLikePageUrl(url)) return 'That doesn’t look like a page address'
+    },
+  },
+] as const
+
+type Provider = (typeof urlPulls)[number]['provider']
+type UrlPullStep = {
+  [P in Provider]: { id: string; type: 'pull'; provider: P; url: string; canvasId: string }
+}[Provider]
+
+export type PullStep = MetaPullStep | UrlPullStep
+
+export type AutomationTrigger =
+  | { type: 'schedule' }
+  | { type: 'approval'; canvasId: string; statusIds?: string[] }
+  | PostHogWatchTrigger
+
+/** A trigger an integration evaluates on a clock, firing when its reading
+ *  crosses a line; the extension named by `type` owns the reading. */
+export type WatchTrigger = Exclude<AutomationTrigger, { type: 'schedule' } | { type: 'approval' }>
 
 /** Does a frame's status fire an approval trigger? */
 export function triggerMatchesStatus(
@@ -98,6 +132,9 @@ export interface AutomationRunState {
   stepIndex: number
   summaries: string[]
   links: string[]
+  /** what earlier steps learned, handed to agent steps whole (a page's
+   *  PostHog reading); never part of the one-line run summary */
+  briefs?: string[]
   taskId?: string
   /** Set before a side effect; an interrupted call is never silently replayed. */
   dispatching?: boolean
@@ -153,7 +190,23 @@ export function normalizeTrigger(raw: unknown): AutomationTrigger | string {
       : []
     return { type: 'approval', canvasId: r.canvasId.trim(), ...(statusIds.length ? { statusIds } : {}) }
   }
-  return 'Choose a schedule or approval trigger'
+  if (r.type === 'posthog') {
+    const threshold = typeof r.threshold === 'number' ? r.threshold : Number(r.threshold)
+    const metric = isPostHogMetric(r.metric) ? r.metric : DEFAULT_POSTHOG_WATCH.metric
+    if (POSTHOG_METRIC_UNIT[metric] === 'pct' && threshold > 100) return 'Percentage thresholds cannot exceed 100'
+    const days = Number(r.days)
+    return {
+      type: 'posthog',
+      url: typeof r.url === 'string' ? r.url.trim().slice(0, 2000) : '',
+      metric,
+      threshold:
+        Number.isFinite(threshold * 10) && threshold >= 0
+          ? Math.round(threshold * 10) / 10
+          : DEFAULT_POSTHOG_WATCH.threshold,
+      days: (POSTHOG_WATCH_DAYS as readonly number[]).includes(days) ? days : DEFAULT_POSTHOG_WATCH.days,
+    }
+  }
+  return 'Choose a schedule, approval or PostHog trigger'
 }
 
 /* ------------------------------------------------------------------ */
@@ -331,7 +384,7 @@ export function normalizeSteps(raw: unknown): Step[] | string {
   if (!Array.isArray(raw)) return 'steps must be a list'
   if (raw.length > MAX_STEPS) return `at most ${MAX_STEPS} steps`
   const out: Step[] = []
-  raw.forEach((item, i) => {
+  for (const [i, item] of raw.entries()) {
     const s = (item ?? {}) as Record<string, unknown>
     const canvasId = typeof s.canvasId === 'string' ? s.canvasId.trim() : ''
     const field = (key: string, max = MAX_PROMPT) => (typeof s[key] === 'string' ? s[key].trim().slice(0, max) : '')
@@ -353,6 +406,18 @@ export function normalizeSteps(raw: unknown): Step[] | string {
         description: field('description'),
       })
     } else if (s.type === 'pull') {
+      const source = urlPulls.find((p) => p.provider === s.provider)
+      if (source) {
+        out.push({
+          id: stepId(s.id, i),
+          type: 'pull',
+          provider: source.provider,
+          url: field('url', source.maxUrlLength),
+          canvasId,
+        })
+        continue
+      }
+      if (s.provider !== undefined && s.provider !== 'meta') return 'This integration is unavailable'
       out.push({
         id: stepId(s.id, i),
         type: 'pull',
@@ -375,7 +440,7 @@ export function normalizeSteps(raw: unknown): Step[] | string {
         canvasId,
       })
     }
-  })
+  }
   if (out.length !== raw.length) return 'each step must be a pull, agent task, Slack message or Linear ticket'
   if (new Set(out.map((s) => s.id)).size !== out.length) return 'step ids must be unique'
   return out
@@ -385,10 +450,18 @@ export function normalizeSteps(raw: unknown): Step[] | string {
  *  scheduler skips it. Undefined = ready. */
 export function incompleteReason(steps: Step[], trigger?: AutomationTrigger): string | undefined {
   if (trigger?.type === 'approval' && !trigger.canvasId) return 'Pick a canvas to watch for approvals'
+  if (trigger?.type === 'posthog' && !trigger.url) return 'Enter the page to watch'
+  if (trigger?.type === 'posthog' && !looksLikePageUrl(trigger.url)) return 'That doesn’t look like a page address'
   if (steps.length === 0) return 'Add a step'
   for (const s of steps) {
     if (!s.canvasId) return 'Pick a canvas for every step'
-    if (s.type === 'pull' && !s.accountId) return 'Pick a Meta ad account'
+    if (s.type === 'pull' && s.provider === 'meta' && !s.accountId) return 'Pick a Meta ad account'
+    if (s.type === 'pull' && s.provider !== 'meta') {
+      const source = urlPulls.find((p) => p.provider === s.provider)
+      if (!source) return 'This integration is unavailable'
+      const reason = source.validateUrl(s.url)
+      if (reason) return reason
+    }
     if (s.type === 'agent' && !s.prompt) return 'Write what the agent should do'
     if (s.type === 'slack' && !/^[CG][A-Z0-9]+$/.test(s.channelId)) return 'Enter a Slack channel ID'
     if (s.type === 'slack' && !s.message) return 'Write a Slack message'
@@ -402,7 +475,8 @@ export function incompleteReason(steps: Step[], trigger?: AutomationTrigger): st
 /* Examples                                                            */
 
 type ExampleStep =
-  | Omit<PullStep, 'id' | 'canvasId'>
+  | Omit<MetaPullStep, 'id' | 'canvasId'>
+  | Omit<UrlPullStep, 'id' | 'canvasId'>
   | Omit<AgentStep, 'id' | 'canvasId'>
   | Omit<SlackStep, 'id' | 'canvasId'>
   | Omit<LinearStep, 'id' | 'canvasId'>
@@ -412,7 +486,7 @@ export interface AutomationExample {
   name: string
   blurb: string
   schedule: Omit<Schedule, 'tz'>
-  trigger?: 'approval'
+  trigger?: 'approval' | 'posthog'
   steps: ExampleStep[]
 }
 
@@ -468,6 +542,39 @@ export const AUTOMATION_EXAMPLES: AutomationExample[] = [
         title: 'Make variants',
         prompt:
           'For every ad creative pulled in today, make five variants as new frames next to it: a stronger headline, a different visual hierarchy, a bolder color treatment, a shorter copy version, and one that leads with social proof. Keep the brand intact.',
+        roles: ['doop'],
+      },
+    ],
+  },
+  ...optionalExamples,
+  {
+    id: 'posthog-frustration',
+    name: 'Fix what frustrates visitors',
+    blurb: 'When rage clicks on a page climb, Doop drafts a fix from the data.',
+    trigger: 'posthog',
+    schedule: { kind: 'weekly', weekday: 1, hour: 9, minute: 0 },
+    steps: [
+      {
+        type: 'agent',
+        title: 'Fix the frustration',
+        prompt:
+          'The PostHog reading in this brief says where visitors struggle on the live page. Import the page with import_webpage if it is not on this canvas yet, leave that source frame unchanged, and design one draft frame next to it that fixes the rage-clicked and dead-clicked elements and whatever stops people reading on. Say which finding each change answers.',
+        roles: ['doop'],
+      },
+    ],
+  },
+  {
+    id: 'posthog-weekly',
+    name: 'Weekly data-led redesign',
+    blurb: 'Read a page’s PostHog insights every Monday, then draft what the numbers ask for.',
+    schedule: { kind: 'weekly', weekday: 1, hour: 9, minute: 0 },
+    steps: [
+      { type: 'pull', provider: 'posthog', url: '' },
+      {
+        type: 'agent',
+        title: 'Redesign from the data',
+        prompt:
+          'Use the PostHog reading from the earlier step. Leave the imported source frame unchanged and design one draft variant next to it that answers the data: a clearer path where visitors bounce or exit, fixes for rage-clicked and dead-clicked elements, and the content people never scroll to moved up. Name the finding each change answers.',
         roles: ['doop'],
       },
     ],
@@ -533,3 +640,11 @@ export const AUTOMATION_EXAMPLES: AutomationExample[] = [
     ],
   },
 ]
+
+/** The trigger an example starts with; the page or canvas it watches is the
+ *  user's to pick. */
+export function exampleTrigger(example: Pick<AutomationExample, 'trigger'>): AutomationTrigger {
+  if (example.trigger === 'approval') return { type: 'approval', canvasId: '' }
+  if (example.trigger === 'posthog') return { ...DEFAULT_POSTHOG_WATCH, metric: 'rage', threshold: 10, url: '' }
+  return { type: 'schedule' }
+}

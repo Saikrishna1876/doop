@@ -16,13 +16,13 @@ describe('readViewOptions / writeViewOptions', () => {
   })
 
   it('round-trips a choice', () => {
-    writeViewOptions({ pixelGrid: false, cursors: true, comments: false })
-    expect(readViewOptions()).toEqual({ pixelGrid: false, cursors: true, comments: false })
+    writeViewOptions({ pixelGrid: false, cursors: true, comments: false, printGuides: false })
+    expect(readViewOptions()).toEqual({ pixelGrid: false, cursors: true, comments: false, printGuides: false })
   })
 
   it('falls back field by field on a damaged value', () => {
     localStorage.setItem('doop:view-options', '{"cursors":false,"comments":"no"}')
-    expect(readViewOptions()).toEqual({ pixelGrid: true, cursors: false, comments: true })
+    expect(readViewOptions()).toEqual({ pixelGrid: true, cursors: false, comments: true, printGuides: true })
     localStorage.setItem('doop:view-options', 'not json')
     expect(readViewOptions()).toEqual(DEFAULT_VIEW_OPTIONS)
   })

@@ -1,5 +1,8 @@
+import { isWidePreview, preferredPreview } from '../shared/canvasPreview.ts'
+import { nanoid } from 'nanoid'
 import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
 import { db } from './db/index.ts'
+import { user } from './db/auth-schema.ts'
 import * as t from './db/schema.ts'
 import { isCanvasRole, toLinkAccess, type CanvasRole, type LinkAccess } from '../shared/canvasRole.ts'
 import {
@@ -59,6 +62,11 @@ export interface CanvasAccess {
 }
 
 /* ---- access writes ---- */
+
+/** Written with the permission change. An older acknowledgement cannot clear a newer token. */
+export function pendingActorRevoke() {
+  return sql`case when ${t.canvases.frameStore} = 'actor' then ${nanoid()} end`
+}
 
 /** An access change that Postgres did not store: nothing changed, and the request says so. */
 export class AccessNotSaved extends Error {
@@ -297,6 +305,8 @@ export interface ListedCanvas {
   name: string
   createdAt: number
   updatedAt: number
+  /** the preview frame stored on its row: `''` for none, null before one was worked out */
+  previewFrameId: string | null
 }
 
 /** The canvases a person may have for good, by their rows, newest change first: those they own, are
@@ -304,12 +314,19 @@ export interface ListedCanvas {
  *  (server/access.ts `listedCanvasesFor`). Ownerless canvases are never listed. */
 export async function readCanvasesReaching(person: PersonAccess): Promise<ListedCanvas[]> {
   const workspaceIds = [...person.workspaces.keys()]
+  /* the canvases they are invited to as a list of ids, not a subquery: Postgres cannot join a
+     subquery in an OR to the owner and workspace indexes, and scans every canvas row instead */
+  const invited = await db
+    .select({ id: t.canvasMembers.canvasId })
+    .from(t.canvasMembers)
+    .where(eq(t.canvasMembers.userId, person.userId))
   const rows = await db
     .select({
       ...accessColumns,
       name: t.canvases.name,
       createdAt: t.canvases.createdAt,
       updatedAt: t.canvases.updatedAt,
+      previewFrameId: t.canvases.previewFrameId,
     })
     .from(t.canvases)
     .leftJoin(t.workspaces, eq(t.workspaces.id, t.canvases.workspaceId))
@@ -318,13 +335,12 @@ export async function readCanvasesReaching(person: PersonAccess): Promise<Listed
         isNotNull(t.canvases.ownerId),
         or(
           eq(t.canvases.ownerId, person.userId),
-          inArray(
-            t.canvases.id,
-            db
-              .select({ id: t.canvasMembers.canvasId })
-              .from(t.canvasMembers)
-              .where(eq(t.canvasMembers.userId, person.userId)),
-          ),
+          invited.length
+            ? inArray(
+                t.canvases.id,
+                invited.map((row) => row.id),
+              )
+            : undefined,
           workspaceIds.length ? inArray(t.canvases.workspaceId, workspaceIds) : undefined,
         ),
       ),
@@ -350,7 +366,91 @@ export async function readCanvasesReaching(person: PersonAccess): Promise<Listed
     name: r.name,
     createdAt: r.createdAt,
     updatedAt: r.updatedAt,
+    previewFrameId: r.previewFrameId,
   }))
+}
+
+/** What a list shows of canvases that are not in memory, from their rows: how many frames each has,
+ *  and the frame its preview shows as `store.previewFrameOf` picks it (the preview frame stored on the
+ *  canvas's row, `''` being none; a canvas whose row has none yet, the frame changed last). Read dimensions in bulk so a list never needs to load every canvas. */
+export async function readListedFrames(
+  canvases: readonly Pick<ListedCanvas, 'access' | 'previewFrameId'>[],
+): Promise<
+  Map<string, { frameCount: number; previewFrameId?: string; fitPreview?: boolean; reviewPreview?: boolean }>
+> {
+  if (!canvases.length) return new Map()
+  const unpicked = canvases.flatMap((c) => (c.previewFrameId === null ? [c.access.id] : []))
+  const picked = canvases.flatMap((c) => (c.previewFrameId ? [c.previewFrameId] : []))
+  const dimensions = { canvasId: t.frames.canvasId, id: t.frames.id, width: t.frames.width, height: t.frames.height }
+  const [counts, newest, previews] = await Promise.all([
+    db
+      .select({ canvasId: t.frames.canvasId, frameCount: sql<number>`count(*)::int` })
+      .from(t.frames)
+      .where(
+        inArray(
+          t.frames.canvasId,
+          canvases.map((c) => c.access.id),
+        ),
+      )
+      .groupBy(t.frames.canvasId),
+    unpicked.length
+      ? db
+          .selectDistinctOn([t.frames.canvasId], dimensions)
+          .from(t.frames)
+          .where(inArray(t.frames.canvasId, unpicked))
+          .orderBy(t.frames.canvasId, desc(t.frames.updatedAt))
+      : [],
+    picked.length
+      ? db
+          .select({ ...dimensions, thumbnail: t.canvases.thumbnailFrameId, pageId: t.frames.pageId })
+          .from(t.frames)
+          .innerJoin(t.canvases, eq(t.canvases.id, t.frames.canvasId))
+          .where(inArray(t.frames.id, picked))
+      : [],
+  ])
+  const frameCounts = new Map(counts.map((row) => [row.canvasId, row.frameCount]))
+  const byCanvas = new Map([...newest, ...previews].map((row) => [row.canvasId, row]))
+  const legacy = new Map(
+    previews
+      .filter((p) => !p.thumbnail && !preferredPreview(p) && (frameCounts.get(p.canvasId) ?? 0) > 1)
+      .map((p) => [p.canvasId, p]),
+  )
+  const review = new Set<string>()
+  if (legacy.size) {
+    const candidates = await db
+      .select({ ...dimensions, pageId: t.frames.pageId, hidden: t.frames.hidden, demo: t.frames.demo })
+      .from(t.frames)
+      .where(inArray(t.frames.canvasId, [...legacy.keys()]))
+    for (const f of candidates) {
+      if (!f.hidden && !f.demo && f.pageId === legacy.get(f.canvasId)?.pageId && preferredPreview(f))
+        review.add(f.canvasId)
+    }
+  }
+  return new Map(
+    canvases.map(({ access: { id }, previewFrameId: stored }) => {
+      const frame = byCanvas.get(id)
+      const previewFrameId = stored === null ? frame?.id : stored || undefined
+      return [
+        id,
+        {
+          frameCount: frameCounts.get(id) ?? 0,
+          ...(previewFrameId ? { previewFrameId } : {}),
+          ...(frame && isWidePreview(frame) ? { fitPreview: true } : {}),
+          ...(review.has(id) ? { reviewPreview: true } : {}),
+        },
+      ]
+    }),
+  )
+}
+
+/** The names of these canvases, from their rows; a canvas with no row has none. */
+export async function readCanvasNames(canvasIds: readonly string[]): Promise<Map<string, string>> {
+  if (!canvasIds.length) return new Map()
+  const rows = await db
+    .select({ id: t.canvases.id, name: t.canvases.name })
+    .from(t.canvases)
+    .where(inArray(t.canvases.id, [...canvasIds]))
+  return new Map(rows.map((row) => [row.id, row.name]))
 }
 
 /** The canvases anyone signed in may be able to edit without being given them: an edit share link,
@@ -373,6 +473,56 @@ export async function workspaceCanvasIds(workspaceId: string): Promise<string[]>
     .where(eq(t.canvases.workspaceId, workspaceId))
     .orderBy(t.canvases.createdAt, t.canvases.id)
   return rows.map((row) => row.id)
+}
+
+/** A share link grants access without a membership. Serialize recording this
+ *  grant with a ban or account deletion so a late request cannot escape it. */
+export function recordActorVisitor(userId: string, canvasId: string): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    const [account] = await tx.select({ banned: user.banned }).from(user).where(eq(user.id, userId)).for('share')
+    if (!account || account.banned) return false
+    await tx.insert(t.actorTicketHolders).values({ userId, canvasId }).onConflictDoNothing()
+    return true
+  })
+}
+
+/** Move the visitor's outstanding grants to the durable revocation queue
+ *  atomically. A restart before the actor acknowledges will retry the change. */
+export function revokeActorVisits(userId: string) {
+  return db.transaction(async (tx) => {
+    const held = t.actorTicketHolders
+    const visits = tx.select({ id: held.canvasId }).from(held).where(eq(held.userId, userId))
+    const rows = await tx
+      .update(t.canvases)
+      .set({ pendingActorRevoke: pendingActorRevoke() })
+      .where(and(eq(t.canvases.frameStore, 'actor'), inArray(t.canvases.id, visits)))
+      .returning({ id: t.canvases.id, token: t.canvases.pendingActorRevoke })
+    await tx.delete(held).where(eq(held.userId, userId))
+    return rows
+  })
+}
+
+/** Read the token before contacting the actor, in one query even for a whole workspace. */
+export async function readActorRevocations(scope: readonly string[] | 'all' | 'pending' | { workspaceId: string }) {
+  const where =
+    scope === 'all'
+      ? undefined
+      : scope === 'pending'
+        ? isNotNull(t.canvases.pendingActorRevoke)
+        : 'workspaceId' in scope
+          ? eq(t.canvases.workspaceId, scope.workspaceId)
+          : inArray(t.canvases.id, [...scope])
+  return db
+    .select({ id: t.canvases.id, token: t.canvases.pendingActorRevoke })
+    .from(t.canvases)
+    .where(and(eq(t.canvases.frameStore, 'actor'), where))
+}
+
+export async function confirmActorRevocation(id: string, token: string) {
+  await db
+    .update(t.canvases)
+    .set({ pendingActorRevoke: null })
+    .where(and(eq(t.canvases.id, id), eq(t.canvases.pendingActorRevoke, token)))
 }
 
 /** The invites as the query lists them (JSON, parsed by the driver or not): user -> role, null for edit. */

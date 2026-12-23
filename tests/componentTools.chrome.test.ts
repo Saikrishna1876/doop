@@ -18,7 +18,7 @@ vi.mock('../server/db/persist.ts', () => ({
 }))
 
 import { buildMcpServer } from '../server/mcp.ts'
-import { execTool, newRunState, RESIDENT_TOOLS } from '../server/resident.ts'
+import { execTool, newRunState } from '../server/resident.ts'
 import * as screenshot from '../server/screenshot.ts'
 import { DEFAULT_ROLE_ID, roleName } from '../shared/agents.ts'
 import { store } from '../server/store.ts'
@@ -26,11 +26,12 @@ import { renderedHtml } from './rendered.ts'
 import * as propagation from '../server/propagation.ts'
 import { resolveActor, takeComponentIssues } from '../server/actions.ts'
 import { findComponent } from '../server/componentActions.ts'
-import { previewCombinations, previewDocument } from '../server/componentPreview.ts'
+import { COPIES_STAY_PLAIN } from '../server/componentTools.ts'
+import { previewCombinations, previewDocument, previewFrame } from '../server/componentPreview.ts'
 import { activeComponents } from '../shared/components.ts'
 import selectorParser from 'postcss-selector-parser'
-import { resolveElement } from '../server/elementIds.ts'
-import { elementIs } from '../server/parse5Select.ts'
+import { resolveElement } from '../shared/elementIds.ts'
+import { elementIs } from '../shared/parse5Select.ts'
 
 const OWNER = 'owner-1'
 const AGENT = { agent_name: 'Tester' }
@@ -227,6 +228,23 @@ describe('an agent working with components', () => {
     ])
   })
 
+  it.skipIf(!screenshot.findBrowserPath()).each([
+    ['image', '<img src="data:image/png;base64,AQ==">'],
+    ['CSS background', '<div style="width:100px;height:50px;background:url(http://127.0.0.1:1/missing.png)"></div>'],
+    [
+      'font',
+      '<style>@font-face{font-family:Broken;src:url(data:font/woff2;base64,AQ==)}</style><div style="font-family:Broken">Bad font</div>',
+    ],
+  ] as const)('marks a failed %s as unsuitable for a saved card', async (_kind, markup) => {
+    const canvas = newCanvas()
+    await button(canvas.id)
+    const def = findComponent(canvas.id, 'Button')!
+    const sheet = previewDocument(canvas.id, def)
+    sheet.html = sheet.html.replace('</main>', markup + '</main>')
+    const result = await screenshot.renderGrown(previewFrame(canvas.id, def, sheet), 1000, () => ({ scale: 1 }))
+    expect(result.incomplete).toBe(true)
+  })
+
   it.skipIf(!screenshot.findBrowserPath())(
     'shows a component bigger than a preview cell whole, and lays a fluid one out at the sheet’s width',
     async () => {
@@ -398,18 +416,17 @@ describe('an agent working with components', () => {
   it('keeps overrides attached when the main is rewritten wholesale', async () => {
     const canvas = newCanvas()
     await button(canvas.id)
-    const frameId = await framed(canvas.id, '<doop-use component="Button" id="abc123"></doop-use>')
     const part =
       /class="label" data-doop-prop="label" data-doop-part="([a-z]+)"|data-doop-part="([a-z]+)"[^>]*class="label"/.exec(
         store.getComponents(canvas.id)[0]!.template,
       )
     const key = part?.[1] ?? part?.[2]
     expect(key).toBeTruthy()
-    await call('update_instances', {
-      canvas_id: canvas.id,
-      frame_id: frameId,
-      instances: [{ instance_id: 'abc123', overrides: { [key!]: { style: { color: 'red' } } } }],
-    })
+    const overrides = JSON.stringify({ [key!]: { style: { color: 'red' } } })
+    const frameId = await framed(
+      canvas.id,
+      `<doop-use component="Button" id="abc123" overrides='${overrides}'></doop-use>`,
+    )
     expect(store.getFrame(frameId)!.html).toContain('color: red')
     /* a rewrite with no keys at all: same structure, new look */
     await call('update_component', {
@@ -475,38 +492,68 @@ describe('an agent working with components', () => {
     expect(store.getComponents(canvas.id)[0]!.description).toBe('Mine')
   })
 
-  it('makes the picked element the main and leaves the other copies as they are', async () => {
+  it('makes a component from one copy and leaves the others for the agent to replace with <doop-use>', async () => {
     const canvas = newCanvas()
     const card = (title: string, id = '') =>
       `<article class="card"${id ? ` data-doop-id="${id}"` : ''}><h3 class="title">${title}</h3><p class="body">Copy for ${title}</p></article>`
     /* an id an agent wrote itself, not one Doop stamped */
     const a = await framed(canvas.id, `${card('One', 'card-one')}${card('Two')}`, 'A')
-    const b = await framed(canvas.id, card('Three'), 'B')
+    const b = await framed(canvas.id, card('Three', 'card-three'), 'B')
 
-    /* an agent holding an old tool schema may still send replace_matching: it does nothing */
     const made = await call('create_component', {
       canvas_id: canvas.id,
       name: 'Card',
       frame_id: a,
       element: 'card-one',
+    })
+    expect(made.isError).toBe(false)
+    expect(made.data).not.toHaveProperty('converted')
+    expect(made.text).toContain(COPIES_STAY_PLAIN)
+    /* only the element itself became the component: every copy stays plain markup */
+    expect(store.getFrame(a)!.html).not.toContain('data-doop-instance')
+    expect(store.getFrame(b)!.html).not.toContain('data-doop-instance')
+
+    /* the agent replaces a copy itself, its own text as props */
+    const replaced = await call('edit_frame_html', {
+      canvas_id: canvas.id,
+      frame_id: b,
+      old_str: card('Three', 'card-three'),
+      new_str: '<doop-use component="Card" title="Three" body="Copy for Three"></doop-use>',
+    })
+    expect(replaced.isError, replaced.text).toBe(false)
+    const second = store.getFrame(b)!.html
+    expect(second).toContain('data-doop-instance')
+    expect(second).toContain('Three')
+
+    await call('update_component', {
+      canvas_id: canvas.id,
+      component: 'Card',
+      find: 'class="card"',
+      replace: 'class="card v2"',
+    })
+    expect(store.getFrame(b)!.html).toContain('card v2')
+    expect(store.getFrame(b)!.html).toContain('Three')
+  })
+
+  it('no longer offers replace_matching, and a cached call sending it links nothing', async () => {
+    const { tools } = await client.listTools()
+    const schema = tools.find((tool) => tool.name === 'create_component')!
+    expect(Object.keys(schema.inputSchema.properties ?? {})).not.toContain('replace_matching')
+    expect(schema.description).not.toContain('replace_matching')
+
+    const canvas = newCanvas()
+    const a = await framed(canvas.id, '<p class="tag" data-doop-id="tag-one">One</p><p class="tag">Two</p>', 'A')
+    /* an agent holding the old schema: the key is dropped, and the note says what to do instead */
+    const made = await call('create_component', {
+      canvas_id: canvas.id,
+      name: 'Tag',
+      frame_id: a,
+      element: 'tag-one',
       replace_matching: true,
     })
     expect(made.isError).toBe(false)
-    expect(made.data.converted).toBeUndefined()
-    expect(made.data.matching_stopped).toBeUndefined()
-    expect(store.getFrame(a)!.html.match(/data-doop-component=/g)).toHaveLength(1)
+    expect(made.text).toContain(COPIES_STAY_PLAIN)
     expect(store.getFrame(a)!.html).not.toContain('data-doop-instance')
-    expect(store.getFrame(b)!.html).not.toContain('data-doop-instance')
-  })
-
-  it('no longer offers replace_matching, to MCP clients or the resident agent', async () => {
-    const { tools } = await client.listTools()
-    const mcp = tools.find((tool) => tool.name === 'create_component')!
-    expect(Object.keys(mcp.inputSchema.properties ?? {})).not.toContain('replace_matching')
-    const resident = RESIDENT_TOOLS.find((tool) => tool.name === 'create_component')!
-    expect(Object.keys(resident.input_schema.properties ?? {})).not.toContain('replace_matching')
-    for (const description of [mcp.description, resident.description])
-      expect(description).not.toContain('replace_matching')
   })
 
   it('places instances and changes several in one write', async () => {
@@ -940,6 +987,23 @@ describe('an agent working with components', () => {
 describe('setting up a component system in one call', () => {
   const kit = (canvasId: string, components: Record<string, unknown>[]) =>
     call('create_components', { canvas_id: canvasId, components })
+
+  /* the main's frame pads its component 24px each side: a frame of the size the agent gave cut
+     a 64px icon or a 360px card off at the right and the bottom */
+  it('sizes each main around the component, the size given being the component’s own', async () => {
+    const canvas = newCanvas()
+    const made = await kit(canvas.id, [
+      { name: 'Icon', html: '<div class="icon"></div>', width: 64, height: 70 },
+      { name: 'Panel', html: '<div class="panel"></div>' },
+    ])
+    const [icon, panel] = made.data.results.map((result: { main_frame_id: string }) => {
+      const { width, height } = store.getFrame(result.main_frame_id)!
+      return { width, height }
+    })
+    expect(icon).toEqual({ width: 64 + 48, height: 70 + 48 })
+    /* a main asked no size keeps the frame it always had */
+    expect(panel).toEqual({ width: 480, height: 240 })
+  })
 
   it('makes a kit in order, so a pattern can nest the primitive listed before it', async () => {
     const canvas = newCanvas()

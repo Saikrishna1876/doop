@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { parse } from 'parse5'
 import type { DefaultTreeAdapterTypes as Tree } from 'parse5'
-import { extractComponentCss, unmatchedSelectors } from '../server/componentCss.ts'
+import { extractComponentCss, unmatchedSelectors } from '../shared/componentCss.ts'
 
 /*
  * A state the main is not in when it is made (`[open]` on a `<details>`, an `.is-on` class a

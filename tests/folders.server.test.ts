@@ -45,7 +45,6 @@ function joinRoom(client: Client, canvasId: string): Promise<{ role?: unknown; a
   })
 }
 
-/** One stateless MCP tools/call, authenticated with an agent key. */
 /** Stays in the canvas's room after its `init`, and answers the code the server closes it with. */
 function closedBy(client: Client, canvasId: string): Promise<{ joined: Promise<void>; closed: Promise<number> }> {
   const ws = new WebSocket(`ws://localhost:${server.port}/ws`, { headers: { Cookie: client.header() } })
@@ -60,6 +59,7 @@ function closedBy(client: Client, canvasId: string): Promise<{ joined: Promise<v
   return Promise.resolve({ joined, closed })
 }
 
+/** One stateless MCP tools/call, authenticated with an agent key. */
 async function mcpCall(secret: string, name: string, args: Record<string, unknown>) {
   const res = await fetch(`${server.base}/mcp`, {
     method: 'POST',
@@ -453,6 +453,43 @@ describe('folders and groups', () => {
     expect(members.map((m) => m.userId)).not.toContain(ids.seller)
   })
 
+  it('MCP copies beside the source and only transfers a canvas to a workspace for its owner', async () => {
+    const duplicate = await mcpCall(marketerKey, 'duplicate_canvas', { canvas_id: marketingCanvas })
+    expect(duplicate.isError, duplicate.text).toBe(false)
+    const copy = JSON.parse(duplicate.text)
+    expect(copy).toMatchObject({ name: 'Ebook copy', workspace_id: workspaceId, folder_id: marketingId })
+    expect(copy.id).not.toBe(marketingCanvas)
+    const move = (args: Record<string, unknown>) => mcpCall(marketerKey, 'move_canvas', { canvas_id: copy.id, ...args })
+    expect((await move({})).isError).toBe(true)
+    expect((await move({ workspace_id: null, folder_id: null })).isError).toBe(true)
+    expect((await move({ workspace_id: '' })).isError).toBe(true)
+    expect((await move({ workspace_id: 'missing' })).isError).toBe(true)
+    expect(JSON.parse((await move({ workspace_id: workspaceId })).text).folder_id).toBe(marketingId)
+
+    const target = (await (await marketer.post('/api/workspaces', { name: 'Studio' })).json()).id
+    await marketer.patch(`/api/workspaces/${target}`, { linkSharing: 'off' })
+    const adminKey = (await (await admin.post('/api/agent-keys', { name: 'transfer-admin' })).json()).secret
+    expect((await mcpCall(adminKey, 'move_canvas', { canvas_id: copy.id, workspace_id: target })).text).toContain(
+      'only the canvas owner',
+    )
+    await marketer.patch(`/api/canvases/${copy.id}`, { linkAccess: 'edit' })
+    const outsiderKey = (await (await outsider.post('/api/agent-keys', { name: 'link-editor' })).json()).secret
+    expect(await roleOn(outsider, copy.id)).toBe('edit')
+    expect((await mcpCall(outsiderKey, 'duplicate_canvas', { canvas_id: copy.id })).isError).toBe(true)
+    const moved = await move({ workspace_id: target })
+    expect(moved.isError, moved.text).toBe(false)
+    expect(JSON.parse(moved.text)).toMatchObject({ workspace_id: target, sharing_closed: true })
+    expect(await roleOn(outsider, copy.id)).toBe(403)
+    expect(await roleOn(seller, copy.id)).toBe(403)
+    const stored = await (await marketer.get(`/api/canvases/${copy.id}`)).json()
+    expect(stored.workspaceId).toBe(target)
+    expect(stored.folderId).toBeUndefined()
+    expect(JSON.parse((await move({ workspace_id: null })).text).workspace_id).toBeNull()
+    expect((await move({ workspace_id: workspaceId })).isError).toBe(false)
+    expect(await roleOn(seller, copy.id)).toBe('edit')
+    await marketer.delete(`/api/canvases/${copy.id}`)
+  })
+
   it('a copy is never seen by more people than its folder lets', async () => {
     await exec.post(`/api/canvases/${boardCanvas}/members`, { email: 'f-seller@test.dev', role: 'edit' })
     /* invited to the one canvas, they cannot add to its folder: the copy is theirs alone */
@@ -460,12 +497,18 @@ describe('folders and groups', () => {
     const copy = await theirs.json()
     expect(theirs.status, JSON.stringify(copy)).toBe(200)
     expect(copy.workspaceId).toBeUndefined()
+    const key = (await (await seller.post('/api/agent-keys', { name: 'copy-agent' })).json()).secret
+    const duplicate = () => mcpCall(key, 'duplicate_canvas', { canvas_id: boardCanvas })
+    const privateCopy = await duplicate()
+    expect(privateCopy.isError, privateCopy.text).toBe(false)
+    expect(JSON.parse(privateCopy.text)).not.toHaveProperty('workspace_id')
     /* someone who may add to the folder copies beside it */
     const beside = await (await exec.post(`/api/canvases/${boardCanvas}/duplicate`)).json()
     expect(beside.folderId).toBe(boardId)
     /* and with nowhere private left for it, nothing */
     await owner.patch(ws(), { personalCanvases: 'off' })
     expect((await seller.post(`/api/canvases/${boardCanvas}/duplicate`)).status).toBe(403)
+    expect((await duplicate()).isError).toBe(true)
     await owner.patch(ws(), { personalCanvases: 'allowed' })
     await exec.delete(`/api/canvases/${boardCanvas}/members/${ids.seller}`)
   })
@@ -489,6 +532,7 @@ describe('folders and groups', () => {
     /* and nothing leaves it for a personal space */
     const out = await marketer.put(`/api/canvases/${made.id}/workspace`, { workspaceId: null })
     expect(out.status).toBe(403)
+    expect((await mcpCall(marketerKey, 'move_canvas', { canvas_id: made.id, workspace_id: null })).isError).toBe(true)
     /* someone outside the workspace is untouched */
     expect((await (await outsider.post('/api/canvases', { name: 'Mine' })).json()).workspaceId).toBeUndefined()
     await owner.patch(ws(), { personalCanvases: 'allowed' })

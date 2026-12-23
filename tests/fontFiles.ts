@@ -8,6 +8,7 @@ import { brotliCompressSync, deflateSync } from 'node:zlib'
 
 interface FaceSpec {
   family: string
+  frenchFamily?: string
   subfamily?: string
   /** typographic family (name id 16), when it differs from the legacy one */
   typographic?: string
@@ -22,22 +23,23 @@ function utf16be(text: string): Buffer {
 }
 
 function nameTable(spec: FaceSpec): Buffer {
-  const names: [number, string][] = [
+  const names: [number, string, number?][] = [
     [1, spec.family],
     [2, spec.subfamily ?? 'Regular'],
-    ...(spec.typographic ? ([[16, spec.typographic]] as [number, string][]) : []),
   ]
+  if (spec.typographic) names.push([16, spec.typographic])
+  if (spec.frenchFamily) names.push([1, spec.frenchFamily, 0x40c]) // fr-FR
   const strings = names.map(([, value]) => utf16be(value))
   const header = Buffer.alloc(6 + names.length * 12)
   header.writeUInt16BE(0, 0)
   header.writeUInt16BE(names.length, 2)
   header.writeUInt16BE(header.length, 4)
   let offset = 0
-  names.forEach(([id], i) => {
+  names.forEach(([id, , language = 0x409], i) => {
     const at = 6 + i * 12
     header.writeUInt16BE(3, at) // Windows
     header.writeUInt16BE(1, at + 2) // Unicode BMP
-    header.writeUInt16BE(0x409, at + 4) // en-US
+    header.writeUInt16BE(language, at + 4) // en-US by default
     header.writeUInt16BE(id, at + 6)
     header.writeUInt16BE(strings[i]!.length, at + 8)
     header.writeUInt16BE(offset, at + 10)

@@ -1,0 +1,46 @@
+import { contentReachOf, openWorkspaceLibraries } from './componentLibrary.ts'
+import { store } from './store.ts'
+import * as actions from './actions.ts'
+import { onCanvasEvent } from './events.ts'
+import * as imageDescriptions from './imageDescriptions.ts'
+import * as commentNotifications from './commentNotifications.ts'
+import * as webhooks from './webhooks.ts'
+import * as persist from './db/persist.ts'
+import { readHtmlForRefsThrough } from './actorRefs.ts'
+import { wireCanvasWrites } from './canvasWrites.ts'
+import { composedHtml } from './frameCompose.ts'
+import { storesCompactly } from './frameRest.ts'
+import { openRooms } from './realtime/rooms.ts'
+import { broadcast } from './realtime/broadcast.ts'
+import { agentTouch } from './realtime/presence.ts'
+
+export function wireServices(): void {
+  actions.wire(broadcast, agentTouch, openRooms)
+  /* idle streams settle, and canvases kept in actors are seeded and fed, through the canvas
+     write entry: wired here, once, rather than by importing it */
+  wireCanvasWrites()
+  /* asset bookkeeping (no deletion): every upload records its canvas, and
+     asset_refs tracks which frames reference which assets, kept in sync on
+     every durable frame write (db/persist.ts). Nothing is ever deleted;
+     asset_refs is the ledger any future cleanup would be built on. There is
+     no full rebuild: it read all frame HTML on every boot; a ref that drifted
+     (a failed write) is put right by the frame's next save. */
+  /* asset_refs follow each frame as it renders, its components' stylesheets included */
+  persist.viewAssetsThrough(composedHtml)
+  /* an actor canvas's frame filed out of memory has its refs worked out from its HTML read back */
+  readHtmlForRefsThrough(async (frame) => (await store.renderableFrame(frame.id))?.html)
+  /* reading a canvas's components reaches into its libraries: their content is loaded with it */
+  store.setContentReach(contentReachOf, openWorkspaceLibraries)
+  /* frames rest as references into their canvas's components (server/frameRest.ts); a canvas
+     on an actor keeps its frames' HTML there, rendered, and is stored as given */
+  persist.restFramesThrough((canvasId) => {
+    const canvas = store.getCanvas(canvasId)
+    /* its components not in memory (they live in its actor, not read yet): stored as given */
+    if (!canvas || !store.contentLoaded(canvasId)) return undefined
+    return storesCompactly(canvas) ? (canvas.components ?? []) : undefined
+  })
+  /* after the room has been told: email for the people who were not in it */
+  onCanvasEvent(commentNotifications.onCanvasEvent)
+  onCanvasEvent(webhooks.onCanvasEvent)
+  onCanvasEvent(imageDescriptions.onCanvasEvent)
+}

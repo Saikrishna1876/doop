@@ -20,6 +20,7 @@ import { SelectionBar, SelectionBarAction } from '../../components/ui/selection-
 import { ImportStepFooter, ImportStepHeader } from '../../components/ImportSources'
 import { AppIcon } from '@/components/ui/brand-mark'
 import { cn } from '@/lib/utils'
+import { useChecklist } from '@/hooks/use-checklist'
 
 /* Storybook as one of the import modal's sources (spec: .context/specs/storybook-import.md):
    a published Storybook's URL, the components to bring over, then the run and how each came
@@ -195,27 +196,21 @@ function StorybookReview({
   onStarted: (job: StorybookJobView) => void
 }) {
   const already = useMemo(() => new Set(discovery.source?.components.map((c) => c.title) ?? []), [discovery])
-  const [selected, setSelected] = useState<Set<string>>(() =>
-    already.size
-      ? new Set(already)
-      : new Set(discovery.components.length <= 24 ? discovery.components.map((c) => c.title) : []),
-  )
   const [query, setQuery] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const overLimit = selected.size > MAX_STORYBOOK_COMPONENTS
   const shown = discovery.components.filter((c) =>
     `${c.title} ${c.codePath ?? ''}`.toLowerCase().includes(query.toLowerCase()),
   )
-
-  function toggle(title: string) {
-    setSelected((current) => {
-      const next = new Set(current)
-      if (next.has(title)) next.delete(title)
-      else next.add(title)
-      return next
-    })
-  }
+  const { selected, capped, set, add, checkbox } = useChecklist(
+    shown.map((c) => c.title),
+    {
+      initial: () =>
+        already.size ? already : discovery.components.length <= 24 ? discovery.components.map((c) => c.title) : [],
+      limit: MAX_STORYBOOK_COMPONENTS,
+    },
+  )
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const overLimit = selected.size > MAX_STORYBOOK_COMPONENTS
 
   async function start() {
     if (busy || !selected.size || overLimit) return
@@ -253,17 +248,14 @@ function StorybookReview({
         className="mt-3"
         count={selected.size}
         total={discovery.components.length}
-        tone={overLimit ? 'error' : 'default'}
-        note={overLimit && ` — ${MAX_STORYBOOK_COMPONENTS} at most`}
+        limit={MAX_STORYBOOK_COMPONENTS}
+        capped={capped}
         actions={
           <>
-            <SelectionBarAction
-              disabled={busy}
-              onClick={() => setSelected((current) => new Set([...current, ...shown.map((c) => c.title)]))}
-            >
+            <SelectionBarAction disabled={busy} onClick={() => add(shown.map((c) => c.title))}>
               Select shown
             </SelectionBarAction>
-            <SelectionBarAction disabled={busy} onClick={() => setSelected(new Set())}>
+            <SelectionBarAction disabled={busy} onClick={() => set([])}>
               Clear
             </SelectionBarAction>
           </>
@@ -279,14 +271,10 @@ function StorybookReview({
       >
         {shown.map((component) => (
           <label
-            className="relative grid min-h-[50px] cursor-pointer grid-cols-[20px_minmax(0,1fr)_auto] items-center gap-2.5 border-b border-line bg-surface px-3 py-[9px] last:border-b-0 hover:bg-paper"
+            className="relative grid min-h-[50px] cursor-pointer grid-cols-[20px_minmax(0,1fr)_auto] items-center gap-2.5 border-b border-line bg-surface px-3 py-[9px] select-none last:border-b-0 hover:bg-paper"
             key={component.title}
           >
-            <Checkbox
-              checked={selected.has(component.title)}
-              disabled={busy}
-              onChange={() => toggle(component.title)}
-            />
+            <Checkbox {...checkbox(component.title)} disabled={busy} />
             <span className="min-w-0">
               <b className="block truncate text-body font-medium text-ink">{component.name}</b>
               <span className="block truncate text-caption text-ink-faint">

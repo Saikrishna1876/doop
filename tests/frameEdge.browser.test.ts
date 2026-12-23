@@ -149,4 +149,81 @@ describe.skipIf(!findBrowserPath())('frame edge', { timeout: 60_000 }, () => {
     })
     expect(at(0, 0)).toBe(255)
   })
+
+  it('sharpens the visible frame without scoped transition support', async () => {
+    await page.evaluate((x) => {
+      Object.defineProperty(document.querySelector('.stage'), 'startViewTransition', { value: undefined })
+      window.rulersHarness.viewport({ x: 100 - x * 1.25, y: 40, zoom: 1.25 })
+    }, DARK.x)
+    await page.waitForFunction(
+      () => document.querySelector<HTMLIFrameElement>('iframe[title="Dark design"]')?.style.zoom === '2',
+    )
+    const plain = await page.$eval('iframe[title="Plain design"]', (el) => ({
+      inWorld: !!el.closest('.world'),
+      density: Number((el as HTMLIFrameElement).style.zoom || 1),
+    }))
+    expect(plain).toEqual({ inWorld: false, density: 1 })
+  })
+
+  it('shows the whole design under the live document on a jump from 1600% to 8%', async () => {
+    await page.evaluate((x) => window.rulersHarness.viewport({ x: 100 - x * 16, y: 40, zoom: 16 }), DARK.x)
+    await page.waitForFunction(
+      () =>
+        document.querySelector<HTMLIFrameElement>('iframe[title="Dark design"]')?.style.zoom === '16' &&
+        !document.querySelector('.stage')!.matches(':active-view-transition'),
+    )
+    // Simulate the missing tiles in an out-of-process iframe. The bottom
+    // right of this frame was far outside the viewport at 1600%.
+    const hide = await page.addStyleTag({ content: '.world iframe[title="Dark design"] { opacity: 0 }' })
+    await settle(0.08)
+    const selector = '[data-frame-home="dark"] > canvas'
+    const preview = await page.$eval(selector, (canvas) => ({
+      width: (canvas as HTMLCanvasElement).width,
+      behind: canvas.nextElementSibling?.tagName,
+      interactive: getComputedStyle(canvas).pointerEvents,
+    }))
+    expect(preview).toEqual({ width: 768, behind: 'IFRAME', interactive: 'none' })
+    const pixel = await grab({ x: 395, y: 145, width: 1, height: 1 })
+    expect(pixel.at(0, 0)).toBeLessThan(60)
+    await hide.evaluate((style) => style.remove())
+    await page.waitForSelector(selector, { hidden: true, timeout: 5000 })
+    expect(await page.$(selector)).toBeNull()
+  })
+
+  for (const density of [1, 2]) {
+    it(`holds the last complete frame while switching to ${density}× and releases it on a pan`, async (ctx) => {
+      if (!(await page.evaluate(() => 'startViewTransition' in document.body))) ctx.skip()
+      const viewport = { x: 100 - DARK.x * 1.25, y: 40, zoom: 1.25 }
+      if (density === 1) {
+        await page.evaluate((vp) => window.rulersHarness.viewport(vp), viewport)
+        await page.waitForFunction(
+          () =>
+            document.querySelector<HTMLIFrameElement>('iframe[title="Dark design"]')?.style.zoom === '2' &&
+            !document.querySelector('.stage')!.matches(':active-view-transition'),
+        )
+        viewport.zoom = 0.9
+        viewport.x = 100 - DARK.x * viewport.zoom
+      }
+      /* Puppeteer normally runs sandboxed iframes in process. Simulate the white
+       gap before an out-of-process iframe paints at the new scale, and stretch the hold
+       so that sampling it does not depend on the speed of the test runner. */
+      await page.addStyleTag({
+        content: `
+        .world iframe[style*="zoom: ${density};"] { visibility: hidden }
+        .stage::view-transition-group(*) { animation-duration: 30s !important }
+      `,
+      })
+      await page.evaluate((vp) => window.rulersHarness.viewport(vp), viewport)
+      await page.waitForFunction(
+        () => getComputedStyle(document.querySelector('iframe[title="Dark design"]')!).visibility === 'hidden',
+      )
+      const sample = async () => (await grab({ x: 800, y: 500, width: 1, height: 1 })).at(0, 0)
+      expect(await sample()).toBeLessThan(60)
+      expect(await page.evaluate(() => !!document.elementFromPoint(800, 500)?.closest('[data-frame-surface]'))).toBe(
+        true,
+      )
+      await page.evaluate((vp) => window.rulersHarness.viewport(vp), { ...viewport, x: viewport.x + 10 })
+      await expect.poll(sample).toBe(255)
+    })
+  }
 })

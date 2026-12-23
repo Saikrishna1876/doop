@@ -5,6 +5,9 @@ import { cn } from '@/lib/utils'
 const Popover = PopoverPrimitive.Root
 const PopoverTrigger = PopoverPrimitive.Trigger
 const PopoverClose = PopoverPrimitive.Close
+/** What the content lines up with in place of the trigger: an element, or a
+ *  `virtualRef` to anything with a bounding box. */
+const PopoverAnchor = PopoverPrimitive.Anchor
 
 /** A floating editor anchored to its trigger, with keyboard dismissal,
  * focus restoration and collision handling supplied by Radix. */
@@ -31,4 +34,4 @@ function PopoverContent({
   )
 }
 
-export { Popover, PopoverTrigger, PopoverContent, PopoverClose }
+export { Popover, PopoverAnchor, PopoverTrigger, PopoverContent, PopoverClose }

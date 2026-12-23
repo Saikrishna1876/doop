@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { Client, startServer, type Server } from './harness.ts'
 import journal from '../server/db/migrations/meta/_journal.json' with { type: 'json' }
 
-/* Migration 0067 carries what better-auth 1.6's MCP plugin stored over to the tables of
+/* Migration 0074 carries what better-auth 1.6's MCP plugin stored over to the tables of
    @better-auth/oauth-provider. An agent connected before the upgrade holds an access token, a
    refresh token and, for some clients, a secret; none of them may stop working, and nobody
    should be asked to approve again a client they already approved.
@@ -13,7 +13,7 @@ import journal from '../server/db/migrations/meta/_journal.json' with { type: 'j
    are taken away again, the old tables filled, and the server booted on it, so the migration
    runs the way it will on an instance that upgrades. */
 
-const OAUTH_PROVIDER_MIGRATION = journal.entries.find((entry) => entry.tag === '0067_oauth_provider')!
+const OAUTH_PROVIDER_MIGRATION = journal.entries.find((entry) => entry.tag === '0074_oauth_provider')!
 
 const NEW_TABLES = [
   'oauth_opaque_access_token',
@@ -26,36 +26,11 @@ const NEW_TABLES = [
   'jwks',
 ]
 
-/* What the migrations after 0067 made. Taking 0067 back takes them back too (the server
+/* What the migrations after 0074 made. Taking 0074 back takes them back too (the server
    applies every migration newer than the journal's last row), so each must be undone here:
-   a migration added after 0067 that creates a table lists it, and any other statement of one
-   is taken back by `LATER_UNDO`. */
-/* 0071 made the folder and group tables */
-const LATER_TABLES = ['cli_agent_preferences', 'folder_grants', 'folders', 'user_group_members', 'user_groups']
-/* 0069 swapped the activity index for one on (canvas_id, at); 0070 did the same for tasks and
-   feedback, and added the index of open tasks */
-const LATER_UNDO = [
-  'DROP INDEX "activity_canvas_at_idx"',
-  'CREATE INDEX "activity_canvas_idx" ON "activity" USING btree ("canvas_id")',
-  'DROP INDEX "tasks_open_idx"',
-  'DROP INDEX "tasks_canvas_idx"',
-  'DROP INDEX "feedback_canvas_idx"',
-  'CREATE INDEX "tasks_canvas_idx" ON "tasks" USING btree ("canvas_id")',
-  'CREATE INDEX "feedback_canvas_idx" ON "feedback" USING btree ("canvas_id")',
-  /* 0071's columns */
-  'ALTER TABLE "canvas_members" DROP COLUMN "role"',
-  'ALTER TABLE "canvases" DROP COLUMN "folder_id"',
-  'ALTER TABLE "workspaces" DROP COLUMN "approvals"',
-  'ALTER TABLE "workspaces" DROP COLUMN "personal_canvases"',
-  /* 0072's columns */
-  'ALTER TABLE "canvases" DROP COLUMN "thumbnail_frame_id"',
-  'ALTER TABLE "canvases" DROP COLUMN "preview_frame_id"',
-  /* 0073: why an image stays undescribed */
-  'ALTER TABLE "assets" DROP COLUMN "describe_skipped"',
-  /* 0074: workspace-defined frame statuses */
-  'ALTER TABLE "workspaces" DROP COLUMN "frame_statuses"',
-  'ALTER TABLE "frames" DROP COLUMN "height_mode"',
-]
+   a migration added after 0074 that creates a table or an index on an older table lists it. */
+const LATER_TABLES = ['component_refs', 'actor_ticket_holders', 'cli_agent_preferences', 'property_edits']
+const LATER_INDEXES = ['canvases_owner_idx', 'canvases_workspace_idx', 'canvases_link_access_idx']
 
 const HOUR = 60 * 60 * 1000
 const DAY = 24 * HOUR
@@ -79,7 +54,14 @@ beforeAll(async () => {
   const pg = new PGlite(path.join(first.dataDir, 'data', 'pg'))
   try {
     for (const table of [...NEW_TABLES, ...LATER_TABLES]) await pg.exec(`DROP TABLE "${table}" CASCADE`)
-    for (const statement of LATER_UNDO) await pg.exec(statement)
+    await pg.exec(
+      'ALTER TABLE "frames" DROP COLUMN "height_mode", DROP COLUMN "asset_refs_pending", DROP COLUMN "outline_at", DROP COLUMN "html_length", DROP COLUMN "colors", DROP COLUMN "fonts", DROP COLUMN "sync_marker"',
+    )
+    await pg.exec('ALTER TABLE "workspaces" DROP COLUMN "frame_statuses"')
+    await pg.exec('ALTER TABLE "components" DROP COLUMN "community_origin"')
+    await pg.exec('ALTER TABLE "comments" DROP COLUMN "author_kind", DROP COLUMN "edited_at"')
+    await pg.exec('ALTER TABLE "canvases" DROP COLUMN "decision_capture_enabled", DROP COLUMN "pending_actor_revoke"')
+    for (const index of LATER_INDEXES) await pg.exec(`DROP INDEX "${index}"`)
     await pg.query('DELETE FROM drizzle.__drizzle_migrations WHERE created_at >= $1', [OAUTH_PROVIDER_MIGRATION.when])
     const application = `INSERT INTO oauth_application (id, name, client_id, client_secret, redirect_urls, type, user_id) VALUES ($1, $2, $3, $4, $5, $6, $7)`
     await pg.query(application, [

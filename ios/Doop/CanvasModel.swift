@@ -45,16 +45,141 @@ final class CanvasModel: ObservableObject {
     @Published var viewportCommand = 0
     /// Measured composer height, used when fitting frames above the floating controls.
     var composerHeight: CGFloat = 160
-    @Published private var undoStack: [UndoEntry] = []
+    @Published private var undoStack: [UndoStep] = []
     @Published private var pendingEdits = 0
     @Published private var undoing = false
     private var moveOrigins: [String: DesignFrame] = [:]
+    private enum UndoStep {
+        case frame(UndoEntry)
+        case pageMove(from: Int, to: Int, order: [String])
+
+        var frame: UndoEntry? {
+            get { if case .frame(let entry) = self { return entry }; return nil }
+            set { if let newValue { self = .frame(newValue) } }
+        }
+    }
     private struct UndoEntry {
         enum Kind { case update, create, delete }
         var kind: Kind
         var frameID: String
         var body: [String: Any]
+        var expected: Int64?
+        var previous: Int64? = nil
     }
+    @Published private(set) var previewError: String?
+    private var paged = false
+    private var viewport: (page: String, rect: CGRect)?
+    private var wanted = [String]()
+    private var viewTask: Task<Void, Never>?
+
+    /// The last page is first. Keep the same world point at the centre when reopening
+    /// in a different orientation or window size.
+    struct PageCamera: Codable, Equatable {
+        let pageID: String
+        let zoom: CGFloat
+        let offset: CGPoint
+        let size: CGSize
+
+        func offset(in bounds: CGSize) -> CGPoint {
+            CGPoint(x: offset.x + (bounds.width - size.width) / 2,
+                    y: offset.y + (bounds.height - size.height) / 2)
+        }
+
+        var valid: Bool {
+            !pageID.isEmpty && zoom.isFinite && zoom > 0 && offset.x.isFinite && offset.y.isFinite
+                && size.width.isFinite && size.height.isFinite && size.width > 0 && size.height > 0
+        }
+    }
+    private static let cameraLimit = 64
+    private let cameraKey: String?
+    private var cameras: [PageCamera]
+    private var pendingCamera: PageCamera?
+    var savedCamera: PageCamera? { cameras.first { $0.pageID == activePageID } }
+
+    /// A gesture only updates this snapshot. Write once it settles, or when leaving sooner.
+    func updateCamera(_ camera: PageCamera) {
+        guard camera.pageID == activePageID, camera.valid else { return }
+        pendingCamera = camera
+    }
+
+    func saveCamera() {
+        guard let camera = pendingCamera else { return }
+        pendingCamera = nil
+        guard camera != cameras.first else { return }
+        cameras.removeAll { $0.pageID == camera.pageID }
+        cameras.insert(camera, at: 0)
+        if cameras.count > Self.cameraLimit { cameras.removeLast() }
+        if let cameraKey, let data = try? JSONEncoder().encode(cameras) {
+            UserDefaults.standard.set(data, forKey: cameraKey)
+        }
+    }
+
+    func showViewport(page: String, rect: CGRect) {
+        guard activePageID == page, viewport?.page != page || viewport?.rect != rect else { return }
+        viewport = (page, rect)
+        refreshViews()
+    }
+
+    func retryViews() {
+        guard paged, var document = canvas else { return }
+        previewError = nil
+        for i in document.frames.indices where document.frames[i].unavailable {
+            document.frames[i].evictView()
+        }
+        canvas = document
+        refreshViews(force: true)
+    }
+
+    private func refreshViews(force: Bool = false) {
+        guard connected, paged else { return }
+        let priority = FrameViewPage.priority(pageFrames, selected: selectedID,
+            viewport: viewport?.page == activePageID ? viewport?.rect : nil)
+        guard force || priority != wanted else { return }
+        wanted = priority
+        viewTask?.cancel()
+        viewTask = Task { [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: 60_000_000)
+                var misses = 0
+                while let self, var document = self.canvas {
+                    try Task.checkCancellation()
+                    let ids = document.trimViews(priority)
+                    if document.frames != self.canvas?.frames { self.canvas = document }
+                    if ids.isEmpty { return }
+                    let path = FrameViewPage.path(canvas: self.id, ids: ids)
+                    let data = try await self.client.data(path, method: "GET")
+                    try Task.checkCancellation()
+                    let views = try await Task.detached(priority: .userInitiated) {
+                        try FrameViewPage.decode(data, requested: ids)
+                    }.value
+                    try Task.checkCancellation()
+                    // HTTP can lag an edit or race a newer socket snapshot. Apply only
+                    // to the still-matching metadata, never to the pre-request array.
+                    guard var current = self.canvas else { return }
+                    var advanced = false
+                    for view in views {
+                        guard let i = current.frames.firstIndex(where: { $0.id == view.frameId }),
+                              current.frames[i].accept(view) else { continue }
+                        advanced = true
+                        if current.frames[i].unavailable { self.previewError = "Some frame previews are unavailable." }
+                    }
+                    if advanced {
+                        misses = 0
+                        let pending = current.trimViews(priority)
+                        self.canvas = current
+                        if pending.isEmpty { return }
+                    } else {
+                        misses += 1
+                        if misses >= 3 { throw URLError(.badServerResponse) }
+                        try await Task.sleep(nanoseconds: 150_000_000)
+                    }
+                }
+            } catch {
+                if !Task.isCancelled { self?.previewError = "Couldn’t load frame previews." }
+            }
+        }
+    }
+
     private var connection: Task<Void, Never>?
     /// Wakes the canvas when a "Starting…" pill's window ends (`WorkingAgents.startingExpiry`).
     private var startingExpiry: Task<Void, Never>?
@@ -66,8 +191,16 @@ final class CanvasModel: ObservableObject {
     private var pendingMoves = PendingFrameMoves()
     private let connectionLog = Logger(subsystem: "design.doop.ios", category: "canvas.connection")
 
-    init(id: String, client: DoopClient) {
-        self.id = id; self.client = client; self.activePageID = "\(id):page1"
+    init(id: String, client: DoopClient, userID: String? = nil) {
+        self.id = id
+        self.client = client
+        let key = userID.map { "canvasViews:\(client.server.origin.absoluteString):\($0):\(id)" }
+        let saved = key.flatMap { UserDefaults.standard.data(forKey: $0) }
+            .flatMap { try? JSONDecoder().decode([PageCamera].self, from: $0) } ?? []
+        let views = saved.prefix(Self.cameraLimit).filter(\.valid)
+        self.cameraKey = key
+        self.cameras = views
+        self.activePageID = views.first?.pageID ?? "\(id):page1"
         self.editingDisabled = UserDefaults.standard.bool(forKey: Self.editingDisabledKey)
         // One setting for the device: another window turning it on or off reaches this canvas too.
         editingDisabledObserver = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
@@ -78,7 +211,10 @@ final class CanvasModel: ObservableObject {
                 if self.editingDisabled != stored { self.editingDisabled = stored }
             }
     }
-    var pages: [CanvasPage] { canvas?.effectivePages ?? [CanvasPage(id: "\(id):page1", name: "Page 1")] }
+    /// Show the drop immediately, leaving the document's first page in charge of legacy
+    /// frames until the server confirms the order. A room event supersedes the preview.
+    @Published private var pendingPageOrder: [CanvasPage]?
+    var pages: [CanvasPage] { pendingPageOrder ?? canvas?.effectivePages ?? [CanvasPage(id: "\(id):page1", name: "Page 1")] }
     var activePage: CanvasPage { pages.first { $0.id == activePageID } ?? pages[0] }
     var pageFrames: [DesignFrame] {
         guard let canvas else { return [] }
@@ -191,7 +327,8 @@ final class CanvasModel: ObservableObject {
                     attempt = ws
                     socket = ws
                     ws.resume()
-                    let join: [String: Any] = ["type": "join", "canvasId": id, "clientId": clientID, "name": "iOS", "kind": "user"]
+                    let join: [String: Any] = ["type": "join", "canvasId": id, "clientId": clientID, "name": "iOS", "kind": "user",
+                        "frameViews": ["mode": "composed", "version": 1, "ifEnabled": true]]
                     let joinData = try JSONSerialization.data(withJSONObject: join)
                     try await ws.send(.string(String(decoding: joinData, as: UTF8.self)))
                     while connectionID == generation && !Task.isCancelled {
@@ -212,6 +349,7 @@ final class CanvasModel: ObservableObject {
                     attempt?.cancel(with: .goingAway, reason: nil)
                     guard connectionID == generation, !Task.isCancelled else { return }
                     socket = nil
+                    viewTask?.cancel()
                     connected = false
                     let failure = CanvasSocket.failure(for: error, closeCode: code)
                     connecting = failure.shouldRetry
@@ -232,6 +370,8 @@ final class CanvasModel: ObservableObject {
     }
 
     func stop() {
+        saveCamera()
+        viewTask?.cancel()
         // Revoke ownership before cancellation wakes the old task's catch.
         connectionID = nil
         connection?.cancel()
@@ -261,20 +401,69 @@ final class CanvasModel: ObservableObject {
         // switches actions from its picked element to the whole frame.
         selectedElement = nil
         selectedID = id
+        refreshViews()
         Task { try? await send(["type": "editing", "frameId": id as Any? ?? NSNull()]) }
     }
 
     func selectPage(_ pageID: String) {
         guard pages.contains(where: { $0.id == pageID }), pageID != activePageID else { return }
+        saveCamera()
         activePageID = pageID
         select(nil)
         selectedElement = nil
         viewportCommand += 1
     }
 
+    /// Both indices are final row positions. Ignore a drag whose rows changed under the finger.
+    func movePage(from: Int, to: Int, in original: [CanvasPage]) async {
+        guard canEdit, pages == original, original.indices.contains(from), original.indices.contains(to), from != to else { return }
+        pendingEdits += 1
+        defer { pendingEdits -= 1 }
+        do {
+            let order = try await savePageMove(from: from, to: to)
+            if pages.map(\.id) == order { record(.pageMove(from: to, to: from, order: order)) }
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func savePageMove(from: Int, to: Int) async throws -> [String] {
+        let original = pages
+        var next = original
+        next.insert(next.remove(at: from), at: to)
+        pendingPageOrder = next
+        defer { pendingPageOrder = nil }
+        func fields(_ page: CanvasPage) -> [String: String] { ["id": page.id, "name": page.name] }
+        do {
+            let data = try await client.data("/api/canvases/\(id)/pages", method: "PUT",
+                body: ["pages": next.map(fields), "expectedPages": original.map(fields)])
+            // The socket can already have delivered this edit and a newer one.
+            if pendingPageOrder != nil { receivePages(try JSONDecoder().decode([CanvasPage].self, from: data)) }
+            return next.map(\.id)
+        } catch let error as APIError where error.status == 409 {
+            if pendingPageOrder != nil, let current = error.pages { receivePages(current) }
+            throw error
+        }
+    }
+
+    private func receivePages(_ pages: [CanvasPage]) {
+        pendingPageOrder = nil
+        guard var document = canvas else { return }
+        // Reordering pages must not move legacy frames to the new first page.
+        let firstPageID = document.effectivePages[0].id
+        for index in document.frames.indices where document.frames[index].pageId == nil {
+            document.frames[index].pageId = firstPageID
+        }
+        document.pages = pages
+        canvas = document
+        refreshViews()
+    }
+
     func apply(_ event: CanvasEvent) {
         switch event.type {
         case "init":
+            viewTask?.cancel()
+            previewError = nil
+            pendingPageOrder = nil
+            paged = event.frameViews.map { $0.version == 1 && ["composed", "fallback"].contains($0.mode) } ?? false
             canvas = event.canvas
             tasks = event.tasks ?? []
             comments = event.comments ?? []
@@ -284,12 +473,23 @@ final class CanvasModel: ObservableObject {
             connected = true
             connecting = false
             connectionError = nil
+            refreshViews(force: true)
+        case "views:invalidate":
+            if paged, var document = canvas {
+                for i in document.frames.indices { document.frames[i].evictView() }
+                canvas = document
+                refreshViews(force: true)
+            }
         case "frame:created", "frame:updated":
-            if let frame = event.frame, canvas != nil { upsert(frame, into: &canvas!.frames) }
+            if let frame = event.frame, canvas != nil {
+                upsert(frame, into: &canvas!.frames)
+                refreshViews(force: wanted.contains(frame.id))
+            }
         case "frame:deleted":
             canvas?.frames.removeAll { $0.id == event.frameId }
             if let frameID = event.frameId { streams[frameID] = nil }
             if selectedID == event.frameId { selectedID = nil; selectedElement = nil }
+            refreshViews()
         case "frame:drag":
             if let index = canvas?.frames.firstIndex(where: { $0.id == event.frameId }) {
                 if let x = event.x { canvas?.frames[index].x = x }
@@ -299,15 +499,7 @@ final class CanvasModel: ObservableObject {
             }
         case "canvas:renamed": if let name = event.name { canvas?.name = name }
         case "canvas:pages":
-            if let pages = event.pages, var document = canvas {
-                // Reordering pages must not move legacy frames to the new first page.
-                let firstPageID = document.effectivePages[0].id
-                for index in document.frames.indices where document.frames[index].pageId == nil {
-                    document.frames[index].pageId = firstPageID
-                }
-                document.pages = pages
-                canvas = document
-            }
+            if let pages = event.pages { receivePages(pages) }
         case "canvas:deleted":
             deleted = true; stop()
             Task { await AgentLiveActivities.shared.endCanvas(id: id, client: client) }
@@ -321,6 +513,10 @@ final class CanvasModel: ObservableObject {
             }
         case "frame:streaming":
             guard let frameID = event.frameId else { break }
+            if paged, let index = canvas?.frames.firstIndex(where: { $0.id == frameID }) {
+                canvas?.frames[index].evictView()
+                refreshViews(force: wanted.contains(frameID))
+            }
             if event.active == true, let actor = event.actor {
                 streams[frameID] = FrameStream(name: actor.name, color: actor.color, since: Date().timeIntervalSince1970 * 1000)
             } else {
@@ -360,23 +556,47 @@ final class CanvasModel: ObservableObject {
             let data = try await client.data("/api/canvases/\(id)/frames", method: "POST", body: body)
             let frame = try JSONDecoder().decode(DesignFrame.self, from: data)
             if canvas != nil { upsert(frame, into: &canvas!.frames) }
-            record(UndoEntry(kind: .create, frameID: frame.id, body: [:]))
+            record(UndoEntry(kind: .create, frameID: frame.id, body: [:], expected: frame.updatedAt))
             if activePageID == pageID { select(frame.id); viewportCommand += 1 }
         } catch { self.error = error.localizedDescription }
     }
 
-    func patchFrame(_ frameID: String, patch: [String: Any]) async throws {
+    private func guarded(_ body: [String: Any], _ version: Int64?) -> [String: Any] {
+        var result = body
+        result["expectedUpdatedAt"] = version
+        return result
+    }
+
+    private func editable(_ id: String, original: DesignFrame?) throws -> DesignFrame {
+        guard let frame = canvas?.frames.first(where: { $0.id == id }), frame.editableDocument,
+              original.map({ $0 == frame }) ?? true else { throw CanvasEditError.changed }
+        return frame
+    }
+
+    // A socket deletion or a newer remote edit can arrive before the HTTP response.
+    private func saved(_ frame: DesignFrame) {
+        guard let i = canvas?.frames.firstIndex(where: { $0.id == frame.id }),
+              let current = canvas?.frames[i] else { return }
+        let known = (current.updatedAt ?? 0, current.rendered ?? 0)
+        let received = (frame.updatedAt ?? 0, frame.rendered ?? 0)
+        guard received >= known else { return }
+        canvas?.frames[i] = frame
+        refreshViews(force: paged)
+    }
+
+    func patchFrame(_ frameID: String, patch: [String: Any], original: DesignFrame? = nil) async throws {
         guard canEdit else { throw editRefusal }
-        let before = canvas?.frames.first { $0.id == frameID }
+        let before = try editable(frameID, original: original)
         pendingEdits += 1
         defer { pendingEdits -= 1 }
-        let data = try await client.data("/api/frames/\(frameID)", method: "PATCH", body: patch)
+        let data = try await client.data("/api/frames/\(frameID)", method: "PATCH", body: guarded(patch, before.updatedAt))
         let frame = try JSONDecoder().decode(DesignFrame.self, from: data)
-        if canvas != nil { upsert(frame, into: &canvas!.frames) }
-        if let before { recordUpdate(before: before, after: frame, keys: Array(patch.keys)) }
+        saved(frame)
+        recordUpdate(before: before, after: frame, keys: Array(patch.keys))
     }
 
     func pasteFrame(_ source: DesignFrame) async throws {
+        guard source.editableDocument else { throw CanvasEditError.changed }
         guard canEdit else { throw editRefusal }
         pendingEdits += 1
         defer { pendingEdits -= 1 }
@@ -389,7 +609,7 @@ final class CanvasModel: ObservableObject {
         let data = try await client.data("/api/canvases/\(id)/frames", method: "POST", body: body)
         let frame = try JSONDecoder().decode(DesignFrame.self, from: data)
         if canvas != nil { upsert(frame, into: &canvas!.frames) }
-        record(UndoEntry(kind: .create, frameID: frame.id, body: [:]))
+        record(UndoEntry(kind: .create, frameID: frame.id, body: [:], expected: frame.updatedAt))
         if activePageID == pageID { select(frame.id); viewportCommand += 1 }
     }
 
@@ -397,7 +617,7 @@ final class CanvasModel: ObservableObject {
     /// canvas then puts the dragged frame back.
     @discardableResult func moveFrame(_ frameID: String, x: Double, y: Double) async -> Bool {
         guard connected, !undoing, !editingDisabled, x.isFinite, y.isFinite, abs(x) < 1_000_000, abs(y) < 1_000_000,
-              let before = pageFrames.first(where: { $0.id == frameID }) else { return false }
+              let before = pageFrames.first(where: { $0.id == frameID }), before.editableDocument else { return false }
         if moveOrigins[frameID] == nil { moveOrigins[frameID] = before }
         pendingEdits += 1
         defer { pendingEdits -= 1 }
@@ -409,19 +629,25 @@ final class CanvasModel: ObservableObject {
             canvas?.frames[index].y = y
         }
         do {
-            let data = try await client.data("/api/frames/\(frameID)", method: "PATCH", body: ["x": x, "y": y])
+            let data = try await client.data("/api/frames/\(frameID)", method: "PATCH", body: guarded(["x": x, "y": y], before.updatedAt))
             let frame = try JSONDecoder().decode(DesignFrame.self, from: data)
             guard pendingMoves.finish(frameID: frameID, token: token) else { return true }
             if let origin = moveOrigins.removeValue(forKey: frameID) {
                 recordUpdate(before: origin, after: frame, keys: ["x", "y"])
             }
             // A deletion received during the save must not resurrect the frame.
-            if canvas?.frames.contains(where: { $0.id == frameID }) == true { upsert(frame, into: &canvas!.frames) }
+            saved(frame)
         } catch {
             guard pendingMoves.finish(frameID: frameID, token: token) else { return true }
             moveOrigins.removeValue(forKey: frameID)
             self.error = error.localizedDescription
-            canvas = try? await client.get("/api/canvases/\(id)")
+            if paged {
+                if let i = canvas?.frames.firstIndex(where: { $0.id == frameID && $0.updatedAt == before.updatedAt }) {
+                    canvas?.frames[i].x = before.x
+                    canvas?.frames[i].y = before.y
+                }
+                if connected { stop(); start() }
+            } else { canvas = try? await client.get("/api/canvases/\(id)") }
         }
         return true
     }
@@ -507,33 +733,48 @@ final class CanvasModel: ObservableObject {
         if commentDraft == draft { commentDraft = nil }
     }
 
-    func deleteFrame(_ frameID: String) async throws {
+    func deleteFrame(_ frameID: String, original: DesignFrame? = nil) async throws {
         guard canEdit else { throw editRefusal }
-        let before = canvas?.frames.first { $0.id == frameID }
+        let before = try editable(frameID, original: original)
         pendingEdits += 1
         defer { pendingEdits -= 1 }
-        _ = try await client.data("/api/frames/\(frameID)", method: "DELETE")
-        if let before { record(UndoEntry(kind: .delete, frameID: frameID, body: frameBody(before))) }
+        _ = try await client.data("/api/frames/\(frameID)", method: "DELETE", body: guarded([:], before.updatedAt))
+        record(UndoEntry(kind: .delete, frameID: frameID, body: frameBody(before), expected: nil, previous: before.updatedAt))
         canvas?.frames.removeAll { $0.id == frameID }
         select(nil)
     }
 
-    /// Undo only this client's saved frame changes, through the same API used
+    /// Undo only this client's saved changes, through the same API used
     /// by editing so collaborators receive the inverse live as well.
     func undo() async {
         guard canUndo else { return }
         undoing = true
         defer { undoing = false }
-        while let entry = undoStack.last {
+        while let step = undoStack.last {
+            if case let .pageMove(from, to, order) = step {
+                // Keep collaborators' renames. Never apply old indices to a different order.
+                guard pages.map(\.id) == order else {
+                    undoStack.removeLast()
+                    error = "The pages changed. This move can no longer be undone."
+                    return
+                }
+                do {
+                    _ = try await savePageMove(from: from, to: to)
+                    undoStack.removeLast()
+                } catch { self.error = error.localizedDescription }
+                return
+            }
+            guard let entry = step.frame else { return }
             do {
                 switch entry.kind {
                 case .update:
-                    let data = try await client.data("/api/frames/\(entry.frameID)", method: "PATCH", body: entry.body)
+                    let data = try await client.data("/api/frames/\(entry.frameID)", method: "PATCH", body: guarded(entry.body, entry.expected))
                     let frame = try JSONDecoder().decode(DesignFrame.self, from: data)
-                    if canvas != nil { upsert(frame, into: &canvas!.frames) }
+                    saved(frame)
+                    advanceHistory(entry, to: frame)
                     select(frame.id)
                 case .create:
-                    _ = try await client.data("/api/frames/\(entry.frameID)", method: "DELETE")
+                    _ = try await client.data("/api/frames/\(entry.frameID)", method: "DELETE", body: guarded([:], entry.expected))
                     canvas?.frames.removeAll { $0.id == entry.frameID }
                     if selectedID == entry.frameID { select(nil) }
                 case .delete:
@@ -541,18 +782,23 @@ final class CanvasModel: ObservableObject {
                     if canvas != nil { upsert(frame, into: &canvas!.frames) }
                     // Recreating a deleted frame gives it a new server ID. Older
                     // edits and its original creation must follow the restored copy.
-                    for index in undoStack.indices where undoStack[index].frameID == entry.frameID {
-                        undoStack[index].frameID = frame.id
+                    advanceHistory(entry, to: frame)
+                    for index in undoStack.indices where undoStack[index].frame?.frameID == entry.frameID {
+                        undoStack[index].frame?.frameID = frame.id
                     }
                     select(frame.id)
                     viewportCommand += 1
                 }
                 undoStack.removeLast()
                 return
+            } catch let error as APIError where error.status == 409 && entry.kind != .delete {
+                undoStack.removeAll { $0.frame?.frameID == entry.frameID }
+                self.error = CanvasEditError.changed.localizedDescription
+                return
             } catch let error as APIError where error.status == 404 && entry.kind != .delete {
                 // A collaborator deleted this frame. Discard its obsolete edits
                 // and continue to the next undoable change in this same tap.
-                undoStack.removeAll { $0.frameID == entry.frameID && $0.kind != .delete }
+                undoStack.removeAll { $0.frame?.frameID == entry.frameID && $0.frame?.kind != .delete }
                 canvas?.frames.removeAll { $0.id == entry.frameID }
                 if selectedID == entry.frameID { select(nil) }
             } catch {
@@ -561,6 +807,14 @@ final class CanvasModel: ObservableObject {
                 return
             }
         }
+    }
+
+    private func advanceHistory(_ entry: UndoEntry, to frame: DesignFrame) {
+        // Only advance across consecutive local changes. An intervening remote
+        // version breaks the chain even when our most recent edit can be undone.
+        guard let i = undoStack.dropLast().lastIndex(where: { $0.frame?.frameID == entry.frameID }),
+              undoStack[i].frame?.expected == entry.previous else { return }
+        undoStack[i].frame?.expected = frame.updatedAt
     }
 
     private func restoreFrame(_ savedBody: [String: Any]) async throws -> DesignFrame {
@@ -596,19 +850,32 @@ final class CanvasModel: ObservableObject {
         for key in keys {
             if let value = old[key] as? NSObject, !value.isEqual(new[key]) { inverse[key] = value }
         }
-        if !inverse.isEmpty { record(UndoEntry(kind: .update, frameID: after.id, body: inverse)) }
+        if !inverse.isEmpty {
+            record(UndoEntry(kind: .update, frameID: after.id, body: inverse,
+                             expected: after.updatedAt, previous: before.updatedAt))
+        } else if let index = undoStack.lastIndex(where: { $0.frame?.frameID == before.id }),
+                  undoStack[index].frame?.expected == before.updatedAt {
+            // A move can snap back to its origin yet still advance the server
+            // version. Preserve the previous local undo step without adding one.
+            undoStack[index].frame?.expected = after.updatedAt
+        }
     }
 
     private func record(_ entry: UndoEntry) {
-        undoStack.append(entry)
+        record(.frame(entry))
+    }
+
+    private func record(_ step: UndoStep) {
+        undoStack.append(step)
         if undoStack.count > 100 { undoStack.removeFirst() }
     }
 }
 
 enum CanvasEditError: LocalizedError {
-    case busy, editingDisabled
+    case busy, editingDisabled, changed
     var errorDescription: String? {
         switch self {
+        case .changed: return "This frame changed or is still loading. Select it again before editing."
         case .busy: return "Connect to the canvas and wait for the current edit to finish, then try again."
         case .editingDisabled: return "Editing is disabled on this device. Turn it back on in Pages."
         }

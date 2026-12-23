@@ -37,6 +37,18 @@ describe('the HTTP edge, on the real server', () => {
     expect(((await res.json()) as { name: string }).name).toBe('Fine')
   })
 
+  /* A request with no JSON body (here no body and no content type, as `curl -X PUT` sends): body-parser
+     2 leaves `req.body` undefined where Express 4's left `{}`. The questionnaire takes `{}` as both
+     questions skipped and refuses anything that is not an object. */
+  it('reads a request sent without a JSON body as an empty one, as Express 4 did', async () => {
+    const res = await fetch(`${server.base}/api/me/onboarding`, { method: 'PUT', headers: { Cookie: owner.header() } })
+    expect(res.status).toBe(200)
+    expect(((await res.json()) as { profile: { role: unknown; intent: unknown } }).profile).toMatchObject({
+      role: null,
+      intent: null,
+    })
+  })
+
   it('answers malformed JSON and a body over the limit as JSON 400 and 413', async () => {
     const malformed = await owner.req('/api/agent-keys', { method: 'POST', body: '{"name":' })
     expect(malformed.status).toBe(400)

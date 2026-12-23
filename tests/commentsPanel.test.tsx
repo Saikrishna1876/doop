@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Canvas, ElementComment } from '../shared/types'
 
 vi.mock('../src/lib/posthog', () => ({ posthog: { capture: vi.fn() } }))
+vi.mock('../src/lib/auth', () => ({ authClient: { useSession: () => ({ data: { user: { id: 'me' } } }) } }))
 vi.mock('../src/components/TeamAllowance', () => ({ isResidentLimit: () => false }))
 
 const { CommentsPanel } = await import('../src/components/CommentsPanel')
@@ -183,4 +184,166 @@ it('sends only the latest pick of a shared name, and forgets picks once the repl
   key('Enter')
   expect(reply).toHaveBeenLastCalledWith('k', expect.any(String), [])
   await act(async () => {})
+})
+
+it('edits only my own messages, keeps rejected edits and cancels without losing my reply draft', async () => {
+  const { api, ApiError } = await import('../src/lib/api')
+  const { CommentThread } = await import('../src/components/CommentPopovers')
+  vi.spyOn(api, 'canvasPeople').mockResolvedValue([])
+  const note: ElementComment = {
+    id: 'note',
+    canvasId: 'edits',
+    from: 'Me',
+    fromUserId: 'me',
+    text: '24px',
+    at: 1,
+    snippet: '',
+  }
+  const reply: ElementComment = {
+    ...note,
+    id: 'reply',
+    parentId: note.id,
+    authorKind: 'user',
+    text: '@Ana hello',
+    at: 2,
+  }
+  const bot: ElementComment = { ...reply, id: 'bot', authorKind: 'agent', from: 'Agent' }
+  const other: ElementComment = { ...reply, id: 'other', fromUserId: 'them' }
+  const edit = vi
+    .spyOn(api, 'editComment')
+    .mockRejectedValueOnce(new ApiError(409, '{"error":"mentions_changed"}'))
+    .mockResolvedValue({ ...reply, text: '@Ana hi', editedAt: 5 })
+  const onReply = vi.fn()
+  useStore.setState({
+    canvas: { id: 'edits', role: 'comment' } as Canvas,
+    comments: [note, reply, bot, other],
+    commentReplyDrafts: {},
+  })
+  const render = (message: ElementComment) =>
+    root.render(
+      <CommentThread thread={[note, message, bot, other]} onReply={onReply} onResolve={() => {}} onRetry={() => {}} />,
+    )
+  await act(async () => render(reply))
+  const edits = () => container.querySelectorAll<HTMLButtonElement>('button[aria-label="Edit comment"]')
+  const field = () => container.querySelector('textarea')!
+  const type = (text: string) =>
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field(), text)
+      field().dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  expect(edits()).toHaveLength(2)
+  type('My draft')
+  act(() => edits()[0]!.click())
+  expect(field().value).toBe('24px')
+  await act(async () => {
+    field().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  })
+  expect(edit).not.toHaveBeenCalled()
+  expect(field().value).toBe('My draft')
+  act(() => edits()[1]!.click())
+  expect(field().value).toBe('@Ana hello')
+  const save = () => [...container.querySelectorAll('button')].find((b) => b.textContent === 'Save')!
+  expect(save().disabled).toBe(true)
+  type('  ')
+  expect(save().disabled).toBe(true)
+  type('hi')
+  await act(async () => save().click())
+  expect(container.querySelector('[role=alert]')?.textContent).toContain('mentions')
+  expect(field().value).toBe('hi')
+  type('@Ana hi')
+  await act(async () => save().click())
+  expect(edit).toHaveBeenLastCalledWith(reply, '@Ana hi')
+  expect(onReply).not.toHaveBeenCalled()
+  expect(field().value).toBe('My draft')
+  act(() => render({ ...reply, text: '@Ana hi', editedAt: 5 }))
+  expect(container.textContent).toContain('@Ana hi (edited)')
+  const links = () => container.querySelectorAll('button[aria-label="Copy link to comment"]')
+  expect(links()).toHaveLength(1)
+  expect(links()[0]!.previousElementSibling?.textContent).toBe('Resolve')
+  act(() => useStore.setState({ canvas: { id: 'edits', role: 'view' } as Canvas }))
+  expect(edits()).toHaveLength(0)
+  expect(links()).toHaveLength(1)
+  expect(container.querySelector('textarea')).toBeNull()
+})
+
+it('restores a pinned reply and its chosen mention after remounting without sending twice', async () => {
+  const { api } = await import('../src/lib/api')
+  const { CommentThread } = await import('../src/components/CommentPopovers')
+  const people = vi.spyOn(api, 'canvasPeople').mockResolvedValue([
+    { id: 'sam-one', name: 'Sam' },
+    { id: 'sam-two', name: 'Sam' },
+  ])
+  let finish!: () => void
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  const onReply = vi.fn(() => pending)
+  const scenario: ElementComment = { id: 'draft', canvasId: 'drafts', from: 'Ada', text: 'Draft', at: 1, snippet: '' }
+  useStore.setState({
+    canvas: { id: scenario.canvasId, role: 'comment' } as Canvas,
+    comments: [scenario],
+    commentReplyDrafts: {},
+  })
+  const thread = <CommentThread thread={[scenario]} onReply={onReply} onResolve={() => {}} onRetry={() => {}} />
+  await act(async () => root.render(thread))
+  const field = container.querySelector('textarea')!
+  act(() => {
+    field.focus()
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, '@sa')
+    field.setSelectionRange(3, 3)
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const options = [...container.querySelectorAll<HTMLElement>('[role="option"]')]
+  expect(options).toHaveLength(2)
+  act(() => options[1]!.click())
+  expect(field.value).toBe('@Sam ')
+  act(() => root.render(null))
+  await act(async () => root.render(thread))
+  expect(container.querySelector('textarea')?.value).toBe('@Sam ')
+  const button = (label: string) => [...container.querySelectorAll('button')].find((el) => el.textContent === label)!
+  await act(async () => button('Reply').click())
+  expect(onReply).toHaveBeenCalledWith('@Sam ', ['sam-two'])
+
+  act(() => root.render(null))
+  await act(async () => root.render(thread))
+  expect(button('Posting…').disabled).toBe(true)
+  await act(async () => finish())
+  expect(container.querySelector('textarea')?.value).toBe('')
+  expect(onReply).toHaveBeenCalledOnce()
+  people.mockRestore()
+})
+
+it('keeps a failed reply for retry and preserves edits made during the retry', async () => {
+  const { CommentThread } = await import('../src/components/CommentPopovers')
+  const { api } = await import('../src/lib/api')
+  vi.spyOn(api, 'canvasPeople').mockResolvedValue([])
+  const note: ElementComment = { id: 'note', canvasId: 'retry', from: 'Ada', text: 'Ready?', at: 1, snippet: '' }
+  useStore.setState({ canvas: { id: note.canvasId, role: 'comment' } as Canvas, comments: [note] })
+  let finish!: () => void
+  const retry = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  const post = vi.fn().mockRejectedValueOnce(new Error('offline')).mockReturnValueOnce(retry)
+  const thread = <CommentThread thread={[note]} onReply={post} onResolve={() => {}} onRetry={() => {}} />
+  const field = () => container.querySelector('textarea')!
+  const type = (text: string) =>
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field(), text)
+      field().dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  const send = () => [...container.querySelectorAll('button')].find((el) => el.textContent === 'Reply')!.click()
+  await act(async () => root.render(thread))
+  type('First')
+  await act(async () => send())
+  act(() => root.render(null))
+  await act(async () => root.render(thread))
+  expect(field().value).toBe('First')
+  expect(useStore.getState().commentReplyDrafts[note.id]?.failed).toBe(true)
+  act(send)
+  type('Another thought')
+  await act(async () => finish())
+  expect(field().value).toBe('Another thought')
+  expect(post).toHaveBeenCalledTimes(2)
+  act(() => useStore.getState().upsertComment({ ...note, resolvedAt: 2, resolvedBy: 'Ada' }))
+  expect(useStore.getState().commentReplyDrafts[note.id]).toBeUndefined()
 })

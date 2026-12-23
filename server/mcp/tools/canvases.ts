@@ -1,17 +1,20 @@
 import { MAX_CANVAS_NAME } from '../../../shared/pages.ts'
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
 import { store } from '../../store.ts'
 import { TOOL_SHAPES } from '../../agentToolShapes.ts'
 import { canvasesFor, folderAccess, folderRoleFor, mayFileIn } from '../../access.ts'
 import * as workspaces from '../../workspaces.ts'
 import * as folders from '../../folders.ts'
-import { canvasOverview } from '../../canvasOverview.ts'
-import { type ToolContext, agentName } from '../context.ts'
+import * as persist from '../../db/persist.ts'
+import { canvasOverview, isCompactCanvasView } from '../../canvasOverview.ts'
 import { text, err } from '../responses.ts'
-export function registerCanvasesTools(
-  server: McpServer,
-  {
+import { agentName, type ToolContext } from '../context.ts'
+
+export function registerCanvasTools(server: McpServer, ctx: ToolContext): void {
+  const {
+    owner,
+    ownerId,
     actorFrom,
     canvasFor,
     noCanvas,
@@ -20,33 +23,34 @@ export function registerCanvasesTools(
     sharedHandler,
     previewMeta,
     withPreview,
-    ownerId,
-    owner,
-  }: ToolContext,
-) {
+  } = ctx
+
   server.registerTool(
     'list_canvases',
     {
       title: 'List canvases',
       description:
-        "List the connected user's design canvases with their ids, names and frame counts — personal ones, ones shared with them, and every canvas in their workspaces (workspace_id / workspace_name set).",
+        "List the connected user's design canvases with their ids and names — personal ones, ones shared with them, and every canvas in their workspaces they may open (workspace_id / workspace_name set, and folder_id / folder_name for one filed in a folder).",
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {},
     },
     /* '' matches no ownerId: a session without a user sees nothing */
-    async () =>
-      text(
-        (await canvasesFor(ownerId ?? '')).map((m) => ({
+    async () => {
+      const listed = await canvasesFor(ownerId ?? '')
+      /* a canvas not in memory is counted from the table, never opened for a list */
+      const unloaded = listed.filter((m) => !store.canvasIfLoaded(m.id)).map((m) => m.id)
+      const stored = unloaded.length ? await persist.guidelineCounts(unloaded) : new Map<string, number>()
+      return text(
+        listed.map((m) => ({
           ...m,
           ...(m.workspaceId
             ? { workspace_id: m.workspaceId, workspace_name: workspaces.getWorkspace(m.workspaceId)?.name }
             : {}),
-          /* count what get_canvas will actually return — demo frames are hidden from agents */
-          frameCount: store.getCanvas(m.id)?.frames.filter((f) => !f.demo).length ?? m.frameCount,
           ...(m.folderId ? { folder_id: m.folderId, folder_name: folders.getFolder(m.folderId)?.name } : {}),
-          guidelinesCount: store.getGuidelines(m.id).length,
+          guidelinesCount: store.canvasIfLoaded(m.id)?.guidelines?.length ?? stored.get(m.id) ?? 0,
         })),
-      ),
+      )
+    },
   )
 
   server.registerTool(
@@ -178,7 +182,7 @@ export function registerCanvasesTools(
       title: 'Get a canvas and its frames',
       _meta: previewMeta('Reading the canvas…', 'Canvas loaded'),
       description:
-        "Get a canvas: its name, its pages (id, name, prototype start frame), the frame statuses its workspace uses (frameStatuses: id, name, category) and its frames with pageId, position, size, status (the status's name), statusCategory and who set it (not the HTML — use get_frame for that). Categories: draft, review, approved (signed off, OK to build) and done (implemented); only approved and done are sign-off. Pass page_id to see one page's frames only; filter status to a status name or a category (approved finds screens approved for implementation). Use this to see the current layout before adding or editing frames. Pass your agent_name so the result can tell you when human feedback is waiting (claim it with get_feedback).",
+        'For large canvases, use view="pages" for page IDs and counts or view="layout" for frame positions and sizes. Add query to find frames by name. The default full overview includes the design system, canvas name, pages (id, name, prototype start frame), the frame statuses its workspace uses (frameStatuses: id, name, category) and its frames with pageId, position, size, status (the status\'s name), statusCategory and who set it (not the HTML — use get_frame for that). Categories: draft, review, approved (signed off, OK to build) and done (implemented); only approved and done are sign-off. Pass page_id to see one page\'s frames only; filter status to a status name or a category (approved finds screens approved for implementation). Use this to see the current layout before adding or editing frames. Pass your agent_name so the result can tell you when human feedback is waiting (claim it with get_feedback).',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         canvas_id: z.string(),
@@ -186,17 +190,20 @@ export function registerCanvasesTools(
         agent_name: agentName.optional(),
       },
     },
-    async ({ canvas_id, agent_name, page_id, status, approval_status }) => {
+    async ({ canvas_id, agent_name, ...input }) => {
       const c = await canvasFor(canvas_id, 'view')
       if (!c) return noCanvas(canvas_id)
-      const overview = await canvasOverview(c, { page_id, status, approval_status }, 'mcp')
+      const overview = await canvasOverview(c, input, 'mcp')
       if (!overview.ok) return err(overview.error)
       arrive(canvas_id, agent_name)
-      return withPreview(
-        await withFeedbackNotice(text(overview.data), canvas_id, agent_name ? actorFrom(agent_name) : undefined),
+      // A preview duplicates the frame list and reads HTML to tell whether each frame is empty.
+      const compact = isCompactCanvasView(input.view)
+      const result = await withFeedbackNotice(
+        text(compact ? JSON.stringify(overview.data) : overview.data),
         canvas_id,
-        overview.shown,
+        agent_name ? actorFrom(agent_name) : undefined,
       )
+      return compact ? result : withPreview(result, canvas_id, overview.shown)
     },
   )
 }

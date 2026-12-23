@@ -13,7 +13,7 @@ import { FrameOverlays, SELECTION_CHROME_Z } from './frame/FrameOverlays'
 import { FrameSurface } from './frame/FrameSurface'
 import { FrameSizeBadge, FrameTitle } from './frame/FrameTitle'
 import { FrameComments } from './frame/FrameComments'
-import { useFrameComments, useFrameCommentState } from './frame/useFrameComments'
+import { useFrameComments } from './frame/useFrameComments'
 import { useFrameHover } from './frame/useFrameHover'
 import { useFrameSelection } from './frame/useFrameSelection'
 import { useFrameEditing, useFrameEditSession } from './frame/useFrameEditing'
@@ -50,7 +50,7 @@ export const FrameView = memo(function FrameView({
   const tool = useStore((s) => s.tool)
   /* a view or comment link: the frame can be selected and looked at, never
      moved, resized or edited — the server refuses those writes anyway */
-  const readOnly = useStore((s) => !canEditOpenCanvas(s))
+  const readOnly = useStore((s) => !canEditOpenCanvas(s) || !!s.pendingFrames[frame.id])
   const flash = useStore((s) => s.flashes[frame.id])
   const stream = useStore((s) => s.streams[frame.id])
   const editors = useFrameEditors(frame.id)
@@ -75,8 +75,7 @@ export const FrameView = memo(function FrameView({
     suspendPost,
   })
   const { runtimeReady, html, composed, runtimeDocument, isDocumentCurrent } = frameDocument
-  const commentState = useFrameCommentState()
-  const { composing, setComposing, openThread, setOpenThread } = commentState
+  const [composing, setComposing] = useState(false)
 
   const selection = useFrameSelection({
     frame,
@@ -86,11 +85,11 @@ export const FrameView = memo(function FrameView({
     selected,
     editing,
     setComposing,
-    setOpenThread,
   })
-  const { probe, setProbe, probeAt, closeElementPopovers, closePopovers, wantedSel, shellPicked, multiPick } = selection
+  const { probe, probeAt, closeElementPopovers, closePopovers, wantedSel, shellPicked, multiPick } = selection
 
-  const threads = useFrameComments({ frame, selected, state: commentState, selection })
+  const threads = useFrameComments({ frame, composing, setComposing, selection })
+  const { openThread } = threads
   const drag = useFrameDrag({
     frame,
     surfaceRef,
@@ -169,13 +168,13 @@ export const FrameView = memo(function FrameView({
         : stack
   /* Esc dismisses popovers (edit mode has its own Esc path inside the iframe) */
   useEffect(() => {
-    if (!probe && !openThread) return
+    if (!probe) return
     function onKey(e: KeyboardEvent) {
       if (e.key === 'Escape') closePopovers()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [probe, openThread, closePopovers])
+  }, [probe, closePopovers])
 
   useEffect(() => {
     if (!selected) {
@@ -213,8 +212,9 @@ export const FrameView = memo(function FrameView({
     <div
       /* the Stage reads this: a press on a locked frame is a press on the canvas */
       data-frame-locked={frame.locked ? '' : undefined}
-      /* switched off while the frame is parked (useParkedFrames) */
+      /* switched off when more than a stage away (useParkedFrames) */
       data-frame-box=""
+      data-frame-read-only={readOnly ? '' : undefined}
       className={cn(
         'group absolute',
         stream &&
@@ -302,7 +302,6 @@ export const FrameView = memo(function FrameView({
           editing={editing}
           textFormat={textFormat}
           anchor={showPopover ? anchor : null}
-          setProbe={setProbe}
           closePopovers={closePopovers}
         />
       </FrameOverlays>

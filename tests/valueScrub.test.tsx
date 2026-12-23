@@ -14,24 +14,29 @@ afterEach(() => {
   host = null
 })
 
-function Scrubber({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  const scrub = useValueScrub({ value, onChange })
+function Scrubber({ value, onChange, onClick }: { value: string; onChange: (v: string) => void; onClick: () => void }) {
+  const scrub = useValueScrub({ value, onChange, onClick })
   return createElement('span', { 'data-unit': true, onPointerDown: scrub.onPointerDown })
 }
 
 function mount(value: string) {
   const changes: string[] = []
+  const clicks: number[] = []
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
-  act(() => root!.render(createElement(Scrubber, { value, onChange: (v) => changes.push(v) })))
+  act(() =>
+    root!.render(
+      createElement(Scrubber, { value, onChange: (v) => changes.push(v), onClick: () => clicks.push(clicks.length) }),
+    ),
+  )
   const unit = host.querySelector('[data-unit]') as HTMLElement
   Object.assign(unit, {
     setPointerCapture: () => {},
     releasePointerCapture: () => {},
     hasPointerCapture: () => false,
   })
-  return { unit, changes }
+  return { unit, changes, clicks }
 }
 
 function pointer(type: string, clientX: number, init: PointerEventInit = {}) {
@@ -79,5 +84,20 @@ describe('useValueScrub', () => {
     const { unit, changes } = mount('12')
     drag(unit, 2)
     expect(changes).toEqual([])
+  })
+
+  it('hands a press released without moving over as a click, and never a drag or a cancelled press', () => {
+    const { unit, changes, clicks } = mount('12')
+    drag(unit, 2)
+    expect(clicks).toHaveLength(1)
+    drag(unit, 5)
+    expect(changes).toEqual(['17'])
+    expect(clicks).toHaveLength(1)
+    act(() => {
+      unit.dispatchEvent(pointer('pointerdown', 100))
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      unit.dispatchEvent(pointer('pointerup', 100))
+    })
+    expect(clicks).toHaveLength(1)
   })
 })

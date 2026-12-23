@@ -16,7 +16,7 @@ The server supplies its current design instructions on connection. Changes appea
 
 This source package is ready for review; it is **not yet listed in the public Cursor Marketplace**. After Cursor approves the listing, users can find Doop in Cursor's **Customize** panel and install it at user or project scope. They then enable the `doop` server and complete its OAuth sign-in. There is no manual file download.
 
-Teams can import `https://github.com/kgoedecke/doop` from **Dashboard → Plugins & MCPs → Team Marketplaces** after the plugin change has been synced to that public repository. The repository's `.cursor-plugin/marketplace.json` points to this `cursor-plugin/` directory. Availability and install policy depend on the team's Cursor plan and settings.
+Teams can import `https://github.com/doop-design/doop` from **Dashboard → Plugins & MCPs → Team Marketplaces**. The repository's `.cursor-plugin/marketplace.json` points to this `cursor-plugin/` directory. Availability and install policy depend on the team's Cursor plan and settings.
 
 If you previously added Doop through an MCP install link or a manual config, keep only one active connection to that endpoint when installing the plugin.
 
@@ -51,9 +51,9 @@ Before submission, test in Cursor with a test account and canvas:
 
 ## Marketplace submission
 
-Development happens in the private `design-multiplayer` repository. Before submission, a maintainer must sync this change to the public `https://github.com/kgoedecke/doop` repository through the existing cherry-pick workflow. Confirm both `.cursor-plugin/marketplace.json` and `cursor-plugin/` are present at the same paths on its published branch. There is no OSS export script or automatic public sync. Do not submit the private development repository.
+Confirm that `.cursor-plugin/marketplace.json` points to `cursor-plugin/` and that both are present on the published branch.
 
-A maintainer then submits the public repository URL at [Cursor's publishing page](https://cursor.com/marketplace/publish). Cursor reviews plugins before listing them and reviews updates. Do not advertise a marketplace URL or install command until Cursor has approved the listing and assigned its identifier.
+A maintainer then submits `https://github.com/doop-design/doop` at [Cursor's publishing page](https://cursor.com/marketplace/publish). Cursor reviews plugins before listing them and reviews updates. Do not advertise a marketplace URL or install command until Cursor has approved the listing and assigned its identifier.
 
 Use the root marketplace manifest to select **doop** from `cursor-plugin/`. Confirm the plugin name is available, provide any publisher details requested by Cursor, and include a working reviewer sign-in path to a test canvas. Increment the plugin's version when shipping updates.
 

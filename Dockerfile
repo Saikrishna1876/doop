@@ -4,6 +4,7 @@ WORKDIR /app
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile
 COPY . .
+RUN bun scripts/register-addons.mjs
 
 # Vite inlines these at build time, so they must be present *here*, not at
 # runtime — without them the bundle ships with analytics silently disabled.
@@ -32,7 +33,7 @@ RUN bun install --frozen-lockfile --production
 # ---- runtime ----
 # Node, not bun: the server runs on Node, and puppeteer-core, PGlite and ws
 # are exercised on Node in CI and in every dev session.
-FROM node:26.13.1-slim
+FROM node:26.15.1-slim
 WORKDIR /app
 
 # Chromium for get_frame_screenshot (puppeteer-core drives the system browser).
@@ -42,7 +43,7 @@ WORKDIR /app
 # as empty boxes and ↗ as an emoji), Noto Color Emoji for emoji.
 RUN apt-get update \
   && apt-get install -y --no-install-recommends chromium \
-    fonts-liberation fonts-dejavu-core fonts-noto-color-emoji \
+    fonts-liberation fonts-dejavu-core fonts-noto-color-emoji ghostscript \
   && rm -rf /var/lib/apt/lists/*
 
 ENV NODE_ENV=production \
@@ -53,8 +54,9 @@ ENV NODE_ENV=production \
 COPY package.json ./
 COPY --from=deps /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
-COPY server ./server
-COPY shared ./shared
+COPY --from=build /app/server ./server
+COPY --from=build /app/shared ./shared
+COPY generated ./generated
 
 EXPOSE 4400
 HEALTHCHECK --interval=30s --timeout=5s CMD node -e "fetch('http://localhost:'+process.env.PORT+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"

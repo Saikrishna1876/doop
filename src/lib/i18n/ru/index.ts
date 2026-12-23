@@ -23,9 +23,25 @@ import { community } from './community'
 import { admin } from './admin'
 import { ui } from './ui'
 import { components } from './components'
+import { onboarding } from './onboarding'
 import { actions } from './actions'
 import { plans } from './plans'
 import { folders } from './folders'
+import { ru as extra } from '../../../integrations/optionalMessages'
+
+const defaults = {
+  exportTitle: 'Экспорт из Doop',
+  exportPdfSource: 'Документ PDF',
+  exportPdfSourceBlurb: 'По одной векторной странице на фрейм. Текст можно выделять.',
+  exportLede: 'Выберите тип документа, а затем фреймы для экспорта.',
+  exportWait: 'Повторный экспорт {label} через {seconds} с…',
+  exportSaved: 'Сохранено файлов {label}: {saved}/{total}',
+  frameExportLede: panels.frameExportLede,
+  planImport: plans.rowImportWeb,
+  planExport: plans.rowExportFiles,
+  planRowImportTools: '',
+  planRowExportTools: '',
+}
 
 export const ru: Catalog = {
   common,
@@ -52,6 +68,8 @@ export const ru: Catalog = {
   admin,
   ui,
   components,
+  tools: { ...defaults, ...extra },
+  onboarding,
   actions,
   plans,
   folders,

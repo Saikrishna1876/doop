@@ -48,8 +48,8 @@ describe('desktop connect links', () => {
   })
 
   it('reads the relay page query without its provider field', () => {
-    expect(parseDesktopConnectQuery('?state=s&code=c&provider=meta')).toEqual({
-      provider: 'meta',
+    expect(parseDesktopConnectQuery('?state=s&code=c&provider=linear')).toEqual({
+      provider: 'linear',
       query: { state: 's', code: 'c' },
     })
     expect(parseDesktopConnectQuery('?state=s&code=c')).toBeNull()
@@ -87,25 +87,25 @@ describe('pending desktop connection', () => {
   it('recognises only the remembered provider, until forgotten', () => {
     expect(rememberPendingConnect('slack')).toBe(true)
     expect(isPendingConnect('slack')).toBe(true)
-    expect(isPendingConnect('meta')).toBe(false)
+    expect(isPendingConnect('linear')).toBe(false)
     forgetPendingConnect('slack')
     expect(isPendingConnect('slack')).toBe(false)
   })
 
   it('keeps one connection waiting while another starts', () => {
     rememberPendingConnect('slack')
-    rememberPendingConnect('meta')
+    rememberPendingConnect('linear')
     expect(isPendingConnect('slack')).toBe(true)
-    expect(isPendingConnect('meta')).toBe(true)
-    forgetPendingConnect('meta')
+    expect(isPendingConnect('linear')).toBe(true)
+    forgetPendingConnect('linear')
     expect(isPendingConnect('slack')).toBe(true)
-    expect(isPendingConnect('meta')).toBe(false)
+    expect(isPendingConnect('linear')).toBe(false)
   })
 
   it('drops expired entries when a new connection starts', () => {
     rememberPendingConnect('slack', 1_000)
-    rememberPendingConnect('meta', 2_000 + PENDING_CONNECT_TTL_MS)
-    expect(JSON.parse(shim.get('doop-desktop-connect') ?? '{}')).toEqual({ meta: 2_000 + PENDING_CONNECT_TTL_MS })
+    rememberPendingConnect('linear', 2_000 + PENDING_CONNECT_TTL_MS)
+    expect(JSON.parse(shim.get('doop-desktop-connect') ?? '{}')).toEqual({ linear: 2_000 + PENDING_CONNECT_TTL_MS })
   })
 
   it('ignores a corrupt record', () => {

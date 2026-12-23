@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { Client, startServer, type Server } from './harness.ts'
+import { Client, sharedServer, type Server } from './harness.ts'
 import type { Skill } from '../shared/skills.ts'
 
 /**
@@ -24,7 +24,7 @@ const handles = async (client: Client, query = '') =>
   ((await (await client.get(`/api/skills${query}`)).json()) as Skill[]).map((s) => s.handle)
 
 beforeAll(async () => {
-  server = await startServer()
+  server = await sharedServer()
   owner = await new Client(server).signUp('skills-owner@test.dev', 'Owner')
   mate = await new Client(server).signUp('skills-mate@test.dev', 'Mate')
   stranger = await new Client(server).signUp('skills-stranger@test.dev', 'Stranger')

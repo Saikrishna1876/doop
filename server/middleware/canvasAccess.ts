@@ -1,5 +1,5 @@
-import express from 'express'
-import { store } from '../store.ts'
+import type express from 'express'
+import { NO_PAGES, store } from '../store.ts'
 import * as actions from '../actions.ts'
 import { canEditCanvas, canvasRole, hasDurableCanvasAccess } from '../access.ts'
 import { roleAllows, type CanvasRole } from '../../shared/canvasRole.ts'
@@ -7,6 +7,7 @@ import { mentionedRole } from '../../shared/agents.ts'
 import { rosterFor } from '../customAgents.ts'
 import { FRAME_CHANGED } from '../canvasWrites.ts'
 import type { Canvas } from '../../shared/types.ts'
+import { holdForResponse } from './canvasLoading.ts'
 
 /* Canvas access on the REST surface: resolve the canvas (or the frame's
    canvas) and check the caller's role against what the route needs before
@@ -28,9 +29,10 @@ export function userActor(req: express.Request) {
 }
 
 /** The canvas, once the caller's role on it (read from the database) allows `need`; otherwise
- *  null, with the refusal answered. */
+ *  null, with the refusal answered. Opened, and held until the response is done (a route outside
+ *  the load middleware's paths may await something slow after it). */
 export async function requireCanvas(req: express.Request, res: express.Response, canvasId: string, need: CanvasRole) {
-  const c = store.getCanvas(canvasId)
+  const c = await openForResponse(res, canvasId)
   if (!c) {
     res.status(404).json({ error: 'not found' })
     return null
@@ -40,6 +42,13 @@ export async function requireCanvas(req: express.Request, res: express.Response,
   const current = store.getCanvas(canvasId)
   if (!current) res.status(404).json({ error: 'not found' })
   return current ?? null
+}
+
+/** The canvas opened (store.open) and kept in memory until the response is done. */
+async function openForResponse(res: express.Response, canvasId: string): Promise<Canvas | undefined> {
+  const canvas = await store.open(canvasId)
+  if (canvas) holdForResponse(res, canvasId, NO_PAGES)
+  return canvas
 }
 
 async function checkRole(req: express.Request, res: express.Response, canvas: Canvas, need: CanvasRole) {
@@ -78,8 +87,8 @@ export async function requireFrame(
   need: CanvasRole,
   expectedUpdatedAt?: unknown,
 ) {
-  const found = store.getFrame(frameId)
-  const c = found && store.getCanvas(found.canvasId)
+  const found = await store.openFrame(frameId)
+  const c = found && (await openForResponse(res, found.canvasId))
   if (!found) {
     res.status(404).json({ error: 'frame not found' })
     return null
@@ -123,4 +132,11 @@ export async function requireDurableCanvas(req: express.Request, res: express.Re
     return null
   }
   return c
+}
+
+/** The version a request said it edited (`expectedUpdatedAt`, which `requireFrame` has checked
+ *  is a nonnegative integer), as the command's `ifUpdatedAt`: the host checks it again as it
+ *  writes, which is the check that counts. */
+export function versionCheck(expectedUpdatedAt: unknown): { ifUpdatedAt?: number } {
+  return typeof expectedUpdatedAt === 'number' ? { ifUpdatedAt: expectedUpdatedAt } : {}
 }

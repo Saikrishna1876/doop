@@ -1,4 +1,5 @@
 import { PDFDocument } from 'pdf-lib'
+import type { Frame as PuppeteerFrame } from 'puppeteer-core'
 import type { Canvas, Frame } from '../shared/types.ts'
 import { readingOrder } from '../shared/frameOrder.ts'
 import { canvasPages, pageFrames } from '../shared/pages.ts'
@@ -68,11 +69,12 @@ function escapeAttribute(value: string): string {
  * units at the frame's size. Relative URLs resolve against the shell's
  * `<base>`, which a srcdoc document inherits.
  */
-export function printShell(frame: Pick<Frame, 'width' | 'height' | 'html' | 'canvasId'>): string {
+export function printShell(frame: Pick<Frame, 'width' | 'height' | 'html' | 'canvasId'>, document?: string): string {
   const width = designPx(frame.width)
   const height = designPx(frame.height)
   /* composed here: the shell is loaded as written, and the design is inside its iframe */
-  const html = frame.html ? composedHtml(frame.canvasId, frame.html) : '<!doctype html><html><body></body></html>'
+  const html =
+    document ?? (frame.html ? composedHtml(frame.canvasId, frame.html) : '<!doctype html><html><body></body></html>')
   return (
     '<!doctype html><html><head><style>html,body{margin:0;overflow:hidden}' +
     `iframe{display:block;border:0;width:${width}px;height:${height}px}</style></head>` +
@@ -82,15 +84,29 @@ export function printShell(frame: Pick<Frame, 'width' | 'height' | 'html' | 'can
 
 /** One frame as a single-page PDF. */
 export async function renderFramePdfPage(frame: Frame): Promise<Uint8Array> {
+  return (await printFramePage(frame)).pdf
+}
+
+/**
+ * One frame printed onto a page of its size: `document` in place of the
+ * frame's composed HTML when given (the print export's), and `probe` run in
+ * the design's document once its fonts have settled, before it prints.
+ */
+export async function printFramePage<T = undefined>(
+  frame: Frame,
+  options: { document?: string; probe?: (design: PuppeteerFrame) => Promise<T> } = {},
+): Promise<{ pdf: Uint8Array; probed: T | undefined }> {
   if (!pdfRendererAvailable()) throw new PdfRendererUnavailableError()
-  const loaded = await loadFramePage(wholeDocument({ ...frame, html: printShell(frame) }))
+  const loaded = await loadFramePage(wholeDocument({ ...frame, html: printShell(frame, options.document) }))
   const { page } = loaded
   try {
     const size = pageSizeFor(frame)
     await page.setViewport(frameViewport(frame.width, frame.height))
     await page.emulateMediaType('screen')
-    await settleFonts(page.mainFrame().childFrames()[0] ?? page.mainFrame())
-    return await page.pdf({
+    const design = page.mainFrame().childFrames()[0] ?? page.mainFrame()
+    await settleFonts(design)
+    const probed = options.probe ? await options.probe(design) : undefined
+    const pdf = await page.pdf({
       width: `${size.width}px`,
       height: `${size.height}px`,
       scale: size.scale,
@@ -101,6 +117,7 @@ export async function renderFramePdfPage(frame: Frame): Promise<Uint8Array> {
       pageRanges: '1',
       timeout: 30_000,
     })
+    return { pdf, probed }
   } finally {
     await loaded.close()
   }

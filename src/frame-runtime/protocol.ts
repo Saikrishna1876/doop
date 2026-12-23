@@ -57,6 +57,15 @@ export interface FrameRequests {
   }
   /** every pending save sent; answered over the private port, after those saves */
   'doop:settle': { send: NoFields; reply: NoFields }
+  /** Read the cascade without modifying the live layer or scheduling a save. */
+  'doop:style-priority': {
+    send: { selector: string; instanceId: string; part: string; name: string; value: string }
+    reply: { important: boolean | null }
+  }
+  'doop:part-preview': {
+    send: { targets: PickedLayerEdit[]; phase: Exclude<PanelEditPhase, 'read'> }
+    reply: { info?: ElementInfo | null; patches?: StylePatch[] }
+  }
   'doop:style': {
     send: { selector: string; styles: StylePatch; uniformText: boolean }
     reply: { ok: boolean; info: ElementInfo | null }
@@ -157,7 +166,7 @@ interface FrameCommands {
   'doop:cursor': { cursor: string }
   /** text editing on or off; on at a point starts there with its text selected */
   /** `caret`: put the caret at the point rather than select the whole text */
-  'doop:edit': { on: boolean; x?: number; y?: number; caret?: boolean }
+  'doop:edit': { on: boolean; x?: number; y?: number; caret?: boolean; protectInstances?: boolean }
   /** a ⌘-clicked #link: scroll to the element it names */
   'doop:anchor': { id: string }
   /** the player's missed click: flash where the hotspots are */
@@ -248,6 +257,7 @@ interface WheelRelay {
 export type RuntimePortMessage =
   | KeyRelay
   | WheelRelay
+  | { event: 'edit-click' }
   /** the edited document; `edit` counts the runtime's edits, `discrete` keeps it out of a typing run */
   | { event: 'edited'; html: string; discrete?: boolean; edit?: number }
   /** a mouse's Back or Forward button let go over a playing screen: the player's step, not the browser's */

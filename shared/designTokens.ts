@@ -16,6 +16,7 @@ import { placeInHead } from './htmlSlots.ts'
  * value changes without a frame being written.
  */
 
+import { DependencyIndex } from './dependencyIndex.ts'
 import { DOOP_ATTR } from './doopAttrs.ts'
 
 export const TOKEN_TYPES = [
@@ -157,7 +158,7 @@ export function normalizeTokenValue(value: unknown): string | null {
   const trimmed = text.trim()
   if (!trimmed || trimmed.length > MAX_TOKEN_VALUE) return null
   if (/[;{}<>\n\r\\]/.test(trimmed)) return null
-  return trimmed
+  return /\bdevice-cmyk\s*\(/i.test(trimmed) ? null : trimmed
 }
 
 /** A token's value under a theme: its override there, else its default. */
@@ -210,29 +211,77 @@ export function usesToken(html: string, name: string): boolean {
   return new RegExp(`var\\(\\s*${escapeRegExp(name)}\\s*[,)]`).test(html)
 }
 
-/** The tokens a design names, directly or through an alias chain. */
+// Token arrays belong to one resource set. The editor and the stores can
+// mutate them in place. Recheck the actual values, even if an edit, undo
+// or rollback reused the timestamp. Never keep the token objects here.
+const aliases = new WeakMap<readonly DesignToken[], DependencyIndex>()
+
+function tokenIndex(tokens: readonly DesignToken[]) {
+  let index = aliases.get(tokens)
+  if (!index) aliases.set(tokens, (index = new DependencyIndex()))
+  return index
+}
+
+function reads(index: DependencyIndex, token: DesignToken) {
+  const values = [token.value, ...Object.values(token.themes ?? {})]
+  const stamp = JSON.stringify(values)
+  const known = index.dependencies(token.name, stamp)
+  if (known) return known
+  const counts = new Map<string, number>()
+  for (const value of values) {
+    for (const ref of referencedTokens(value)) counts.set(ref, (counts.get(ref) ?? 0) + 1)
+  }
+  index.replace(token.name, stamp, counts)
+  return counts
+}
+
+/** Direct consumers only. A rename edits the token containing the var(),
+ * leaving further aliases untouched. Refresh every source before using
+ * the reverse map, including tokens never reached by a rendered frame. */
+export function tokenReaders(tokens: readonly DesignToken[], name: string): DesignToken[] {
+  const index = tokenIndex(tokens)
+  const present = new Set<string>()
+  for (const token of tokens) {
+    present.add(token.name)
+    reads(index, token)
+  }
+  for (const source of index.sources()) if (!present.has(source)) index.delete(source)
+  const readers = index.consumers(name)
+  // Dependency extraction is conservative. Match only a complete var()
+  // name before changing a value, preserving the token command's rules.
+  return readers
+    ? tokens.filter(
+        (token) =>
+          readers.has(token.name) &&
+          [token.value, ...Object.values(token.themes ?? {})].some((value) => usesToken(value, name)),
+      )
+    : []
+}
+
+/** All names a design reads, including missing targets. A later definition
+ * of one of those targets must expire the previous render. */
+export function tokenDependencyNames(html: string, tokens: readonly DesignToken[]): Set<string> {
+  const names = new Set<string>()
+  if (!html.includes('var(')) return names
+  const design = html.replace(BLOCK_RE, '')
+  for (const match of design.matchAll(/var\(\s*(--[a-zA-Z0-9_-]+)\s*[,)]/g)) names.add(match[1]!)
+  if (!names.size || !tokens.length) return names
+  const index = tokenIndex(tokens)
+  const byName = new Map(tokens.map((token) => [token.name, token]))
+  for (const source of index.sources()) if (!byName.has(source)) index.delete(source)
+  // Set iteration visits each newly discovered name once, even in cycles.
+  for (const name of names) {
+    const token = byName.get(name)
+    if (token) for (const ref of reads(index, token).keys()) names.add(ref)
+  }
+  return names
+}
+
+/** Compose only the defined tokens in the closure, in their usual CSS order. */
 export function tokensUsedBy(html: string, tokens: readonly DesignToken[]): DesignToken[] {
   if (!tokens.length || !html.includes('var(')) return []
-  const design = html.replace(BLOCK_RE, '')
-  /* one pass over the document, however many tokens the canvas has: a token's
-     name is all of `--[a-zA-Z0-9_-]+` (isTokenName), so this reads what
-     `usesToken` would find for each */
-  const named = new Set<string>()
-  for (const match of design.matchAll(/var\(\s*(--[a-zA-Z0-9_-]+)\s*[,)]/g)) named.add(match[1]!)
-  const wanted = new Set<string>()
-  const queue = tokens.filter((t) => named.has(t.name)).map((t) => t.name)
-  while (queue.length) {
-    const name = queue.pop()!
-    if (wanted.has(name)) continue
-    wanted.add(name)
-    const token = tokens.find((t) => t.name === name)
-    /* every var() inside a value counts, not only a whole-value alias: a
-       color such as color-mix(in srgb, var(--ink) 50%, white) needs --ink */
-    for (const value of [token?.value ?? '', ...Object.values(token?.themes ?? {})]) {
-      for (const ref of referencedTokens(value)) queue.push(ref)
-    }
-  }
-  return sortTokens(tokens.filter((t) => wanted.has(t.name)))
+  const names = tokenDependencyNames(html, tokens)
+  return sortTokens(tokens.filter((token) => names.has(token.name)))
 }
 
 /** The custom properties a value reads through `var()`, anywhere in it. */

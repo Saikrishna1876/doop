@@ -2,25 +2,75 @@ import { nanoid } from 'nanoid'
 import { afterCommit, atomic, detached } from '../journal.ts'
 import { MAX_DECISION_CHARS } from '../../shared/designDecisions.ts'
 import { store } from '../store.ts'
-import type { Actor, DesignDecision, MemoryProposal, MemoryReference } from '../../shared/types.ts'
-import { prepend, stored, broadcast, edit, logActivity } from './effects.ts'
+import * as persist from '../db/persist.ts'
+import type { Actor, DesignDecision, MemoryProposal } from '../../shared/types.ts'
+import { broadcast, stored, edit, prepend, setKey, dropKey, logActivity } from './effects.ts'
 import { guidelineTitle, setGuideline } from './guidelines.ts'
 
-/* ------------------------------------------------------------------ */
-/* Design memory: pinned reference frames (exemplars), captured        */
-/* decisions (addressed feedback), and distiller proposals (rule edits */
-/* a human accepts into a guide or dismisses). The guides above are    */
-/* the distilled layer; this is everything upstream of them.           */
-/* ------------------------------------------------------------------ */
+/* Design memory captures decisions from feedback and proposes rules for the style guides. */
+const decisionLog = new Map<string, DesignDecision[]>() // canvasId -> newest first
+const proposalLog = new Map<string, MemoryProposal[]>() // canvasId -> newest first
 
-const MAX_REFERENCES = 12
+/* A canvas's decisions and proposals are in memory while it is open, as its tasks are: read when
+   something opens it (`memoryLogsGate`, through store.loadContent), changed there and written
+   through, and dropped once it has been left alone (`evictMemoryLogs`). Their readers below run
+   on a canvas that is open. */
 
-export const decisionLog = new Map<string, DesignDecision[]>()
+/** canvases whose decisions and proposals are in memory -> when something last asked for them */
+const memoryLogsUsed = new Map<string, number>()
+const memoryLogsReading = new Map<string, Promise<void>>()
 
-// canvasId -> newest first
-export const proposalLog = new Map<string, MemoryProposal[]>()
+/** Undefined when the canvas's decisions and proposals are in memory (which counts as asking for
+ *  them) or the canvas is not, else their read, shared by concurrent calls. */
+export function memoryLogsGate(canvasId: string): Promise<void> | undefined {
+  if (memoryLogsUsed.has(canvasId)) {
+    memoryLogsUsed.set(canvasId, Date.now())
+    return undefined
+  }
+  if (!store.canvasIfLoaded(canvasId)) return undefined
+  let reading = memoryLogsReading.get(canvasId)
+  if (!reading) {
+    reading = persist
+      .readMemoryLogs(canvasId)
+      .then((read) => {
+        if (memoryLogsUsed.has(canvasId) || !store.canvasIfLoaded(canvasId)) return
+        /* joined to what was recorded while the read was out: same records, same lists */
+        const join = <T extends { id: string; at: number }>(log: Map<string, T[]>, stored: T[]) => {
+          const list = log.get(canvasId) ?? []
+          const ids = new Set(list.map((record) => record.id))
+          const joined = [...list, ...stored.filter((record) => !ids.has(record.id))].sort((a, b) => b.at - a.at)
+          list.length = 0
+          list.push(...joined)
+          if (list.length) log.set(canvasId, list)
+        }
+        join(decisionLog, read.decisions)
+        join(proposalLog, read.proposals)
+        memoryLogsUsed.set(canvasId, Date.now())
+      })
+      .finally(() => memoryLogsReading.delete(canvasId))
+    memoryLogsReading.set(canvasId, reading)
+  }
+  return reading
+}
 
-// canvasId -> newest first
+/** Drop the decisions and proposals of canvases `idle` passes, or that left memory, unless one of
+ *  their writes has not landed: one given up is saved again from memory, its only copy. */
+export function evictMemoryLogs(idle: (canvasId: string, usedAt: number) => boolean) {
+  for (const [canvasId, usedAt] of memoryLogsUsed) {
+    if (store.canvasIfLoaded(canvasId) && !idle(canvasId, usedAt)) continue
+    const writes = persist.memoryLogWrites(canvasId)
+    if (writes.pending) {
+      for (const decision of getDecisions(canvasId))
+        if (writes.lost.decisions.includes(decision.id)) persist.saveDecision(canvasId, decision)
+      for (const proposal of getProposals(canvasId))
+        if (writes.lost.proposals.includes(proposal.id)) persist.saveProposal(canvasId, proposal)
+      continue
+    }
+    decisionLog.delete(canvasId)
+    proposalLog.delete(canvasId)
+    memoryLogsUsed.delete(canvasId)
+  }
+}
 
 export function getDecisions(canvasId: string): DesignDecision[] {
   return decisionLog.get(canvasId) ?? []
@@ -30,12 +80,44 @@ export function getProposals(canvasId: string): MemoryProposal[] {
   return proposalLog.get(canvasId) ?? []
 }
 
+export const setDecisionCapture = atomic(function setDecisionCapture(canvasId: string, enabled: boolean) {
+  if (!store.setDecisionCapture(canvasId, enabled)) return false
+  broadcast(canvasId, { type: 'decision:capture', enabled })
+  return true
+})
+
+/** Wait for the delete before changing the room. A failed write leaves the decision and its
+ *  pending suggestions available, so the editor can try again. */
+export const deleteDecision = atomic(async function deleteDecision(canvasId: string, id: string, actor: Actor) {
+  const decision = getDecisions(canvasId).find((d) => d.id === id)
+  if (!decision) return false
+  await persist.deleteDecision(canvasId, decision)
+  /* Another editor may have deleted it, or added more decisions, during the write. */
+  const decisions = getDecisions(canvasId)
+  if (!decisions.includes(decision)) return true
+  setKey(
+    decisionLog,
+    canvasId,
+    decisions.filter((d) => d.id !== id),
+  )
+  broadcast(canvasId, { type: 'decision:deleted', id })
+  /* A pending suggestion can still quote the deleted decision. Leave approved guides alone. */
+  for (const proposal of getProposals(canvasId)) {
+    if (proposal.status === 'pending' && proposal.basedOn.includes(id))
+      resolveProposal(canvasId, proposal.id, false, actor)
+  }
+  return true
+})
+
 /** Record a settled design decision and poke the distiller. Deterministic and
  *  silent in the activity feed — the client toasts "Saved to Memory" instead. */
 export function captureDecision(
   canvasId: string,
   input: { text: string; source: DesignDecision['source']; frameId?: string; from: string; agentName?: string },
-): DesignDecision {
+): DesignDecision | 'disabled' | null {
+  if (store.getCanvas(canvasId)?.decisionCaptureEnabled === false) return 'disabled'
+  /* Agents can report the same decision again. */
+  if (input.source === 'chat' && getDecisions(canvasId).some((d) => d.text === input.text)) return null
   const decision: DesignDecision = {
     id: nanoid(8),
     text: input.text,
@@ -72,8 +154,12 @@ export function setDecisionSummary(canvasId: string, id: string, summary: string
 /** A connected agent reports a design decision its human made in conversation
  *  (the save_decision MCP tool) — the only party that hears that channel is
  *  the agent, so it is the reporter. Throws on bad input; returns undefined
- *  when the canvas is missing, null when it was a duplicate re-report. */
-export function recordChatDecision(canvasId: string, text: string, actor: Actor): DesignDecision | null | undefined {
+ *  when the canvas is missing, null for a duplicate, or disabled for an opted-out canvas. */
+export function recordChatDecision(
+  canvasId: string,
+  text: string,
+  actor: Actor,
+): DesignDecision | 'disabled' | null | undefined {
   if (!store.getCanvas(canvasId)) return undefined
   const clean = text.replace(/\s+/g, ' ').trim()
   if (!clean) throw new Error('decision text is empty')
@@ -81,40 +167,12 @@ export function recordChatDecision(canvasId: string, text: string, actor: Actor)
     throw new Error(
       `decision is ${clean.length} chars — save one decision and its rationale per call, at most ${MAX_DECISION_CHARS} characters; split longer feedback into separate calls by topic`,
     )
-  /* agents re-tell things; the same words land in Memory once */
-  if (getDecisions(canvasId).some((d) => d.text === clean)) return null
   return captureDecision(canvasId, {
     text: clean,
     source: 'chat',
     from: actor.owner ?? actor.name,
     agentName: actor.name,
   })
-}
-
-/** Pin a frame to Memory as a style reference. Throws with a caller-facing
- *  message on limits; returns undefined when canvas/frame are missing. */
-export function pinReference(canvasId: string, frameId: string, actor: Actor): MemoryReference | undefined {
-  const frame = store.getFrame(frameId)
-  if (!frame || frame.canvasId !== canvasId) return undefined
-  const existing = store.getReferences(canvasId)
-  if (existing.some((r) => r.frameId === frameId && r.html === frame.html)) {
-    throw new Error('this frame is already pinned to Memory in its current state')
-  }
-  if (existing.length >= MAX_REFERENCES)
-    throw new Error(`Memory already holds ${MAX_REFERENCES} references — unpin one first`)
-  const ref = store.addReference(canvasId, frame, actor.name)
-  if (!ref) return undefined
-  broadcast(canvasId, { type: 'reference', id: ref.id, reference: ref, actor })
-  logActivity(canvasId, actor, `pinned “${frame.name}” to Memory as a style reference`, frameId)
-  return ref
-}
-
-export function unpinReference(canvasId: string, id: string, actor: Actor): boolean {
-  const ref = store.deleteReference(canvasId, id)
-  if (!ref) return false
-  broadcast(canvasId, { type: 'reference', id, reference: null, actor })
-  logActivity(canvasId, actor, `unpinned the reference “${ref.title}” from Memory`)
-  return true
 }
 
 /** Decisions the distiller has not consumed yet. */
@@ -180,3 +238,25 @@ export const resolveProposal = atomic(function resolveProposal(
   if (accept) logActivity(canvasId, actor, `accepted a Memory rule into “${proposal.guideName}”`)
   return proposal
 })
+
+export function hydrateMemoryLogs(
+  data: {
+    decisions?: Map<string, DesignDecision[]>
+    proposals?: Map<string, MemoryProposal[]>
+  },
+  now: number,
+) {
+  for (const [canvasId, list] of data.decisions ?? []) {
+    decisionLog.set(canvasId, list)
+    memoryLogsUsed.set(canvasId, now)
+  }
+  for (const [canvasId, list] of data.proposals ?? []) {
+    proposalLog.set(canvasId, list)
+    memoryLogsUsed.set(canvasId, now)
+  }
+}
+
+export function dropMemoryLogs(canvasId: string) {
+  dropKey(decisionLog, canvasId)
+  dropKey(proposalLog, canvasId)
+}

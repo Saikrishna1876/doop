@@ -31,10 +31,12 @@ export function SeatStepper({
     setDraft(null)
   }
 
+  // Repeated clicks on either step button are intentional. Keep the input measurable.
   return (
     <span className="inline-flex items-center gap-1">
       <IconButton
         size="sm"
+        className="ph-no-rageclick"
         aria-label={t('plans.fewerSeats')}
         disabled={disabled || value <= min}
         onClick={() => onChange(clamp(value - 1))}
@@ -53,6 +55,7 @@ export function SeatStepper({
       />
       <IconButton
         size="sm"
+        className="ph-no-rageclick"
         aria-label={t('plans.moreSeats')}
         disabled={disabled || value >= MAX_SEATS}
         onClick={() => onChange(clamp(value + 1))}

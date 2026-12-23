@@ -1,25 +1,27 @@
-/* The bench's database: a synthetic copy of production's shape, built once per scale and kept in the
+/* The bench's database: a synthetic data set, built once per scale and kept in the
    temp directory (`doop-bench-seed-*`), so a run only copies it.
 
    Two steps. First a real server on an empty database: the bench account signs up, takes an agent
    key, and an agent builds the "model" canvas over MCP (tokens, 20 components, 60 frames that use
-   them), so its rows are exactly what the server writes. Then, with the server stopped, plain SQL
-   on the same PGlite directory fans the model out: probe canvases (exact copies, opened by the
-   scenarios), a few very large ones, and thousands of background canvases whose counts of frames,
-   components, revisions, tokens, guidelines, activity, tasks, comments and decisions follow
-   production's distributions (findings/production.json, 2026-12-01: 18,652 canvases). Scale 1 is
-   production's canvas count; the per-canvas shape is the same at every scale. */
+   them), so its rows are exactly what the server writes, and the component-heavy canvas
+   (componentCanvas.ts) the same way. Then, with the server stopped, plain SQL on the same PGlite
+   directory fans the model out: probe canvases (exact copies, opened by the scenarios), a few very
+   large ones, and thousands of background canvases whose counts of frames, components, revisions,
+   tokens, guidelines, activity, tasks, comments and decisions follow the distributions below.
+   Each round that opens or changes a component-heavy canvas gets a separate copy. Scale changes the count but
+   the per-canvas shape is the same at every scale. */
 import { PGlite } from '@electric-sql/pglite'
 import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { boot, type Server } from '../../tests/harness.ts'
+import { buildComponentCanvas } from './componentCanvas.ts'
 import { benchEnv, mcpCall, signedIn } from './server.ts'
 
 /** Bump when the seed's shape changes, so cached seeds are rebuilt. */
-const SEED_VERSION = 5
-const PRODUCTION_CANVASES = 18_652
-const PRODUCTION_LARGEST = 18_011
+const SEED_VERSION = 6
+const BASE_CANVASES = 18_652
+const BASE_LARGEST = 18_011
 /** a few very large canvases, each opened cold once */
 const LARGE_CANVASES = 5
 const AGENT = 'Bench Agent'
@@ -34,12 +36,25 @@ export interface Seed {
   /** a few very large canvases, opened cold once each */
   large: string[]
   largeFrames: number
+  /** exact copies of the component-heavy canvas (componentCanvas.ts), one used up per round */
+  componentCanvases: string[]
+  /** the account that owns them, and its agent key */
+  componentAccount: { email: string; agentKey: string }
   counts: Record<string, number>
 }
 
 /** The cached seed for `scale`, built when missing (or when `fresh`). */
-export async function ensureSeed(scale: number, probes: number, compileCache: string, fresh: boolean): Promise<Seed> {
-  const dir = path.join(tmpdir(), `doop-bench-seed-v${SEED_VERSION}-${lastMigration()}-s${scale}-p${probes}`)
+export async function ensureSeed(
+  scale: number,
+  probes: number,
+  componentCopies: number,
+  compileCache: string,
+  fresh: boolean,
+): Promise<Seed> {
+  const dir = path.join(
+    tmpdir(),
+    `doop-bench-seed-v${SEED_VERSION}-${lastMigration()}-s${scale}-p${probes}-c${componentCopies}`,
+  )
   const manifest = path.join(dir, 'bench.json')
   if (fresh) rmSync(dir, { recursive: true, force: true })
   const cached = () => ({ ...(JSON.parse(readFileSync(manifest, 'utf8')) as Seed), dir })
@@ -52,9 +67,9 @@ export async function ensureSeed(scale: number, probes: number, compileCache: st
   console.log(`[bench] building the seed at scale ${scale} in ${building} (kept for later runs)`)
   try {
     const model = await buildModel(building, compileCache)
-    const seed = await fanOut(building, model, scale, probes)
+    const seed = await fanOut(building, model, scale, probes, componentCopies)
     /* the first boot on a database the server did not write last costs it about three times the CPU
-       of the next ones; production's has been booted before, so the seed has too */
+       of the next ones. Boot the seed once before measuring */
     await (await boot(await benchEnv(), building, undefined, compileCache)).stop({ keepData: true })
     writeFileSync(path.join(building, 'bench.json'), JSON.stringify(seed, null, 2))
     if (!existsSync(manifest)) renameSync(building, dir)
@@ -86,6 +101,14 @@ interface Model {
   userId: string
   email: string
   agentKey: string
+  components: Account & { canvasId: string }
+}
+
+/** A signed-up account and its agent key. */
+interface Account {
+  userId: string
+  email: string
+  agentKey: string
 }
 
 /* ------------------------------------------------------------ the model canvas, over the API */
@@ -93,15 +116,21 @@ interface Model {
 async function buildModel(dir: string, compileCache: string): Promise<Model> {
   const server = await boot(await benchEnv(), dir, undefined, compileCache)
   try {
-    const email = 'bench@doop.test'
-    const user = await signedIn(server, 'sign-up', { email, password: BENCH_PASSWORD, name: 'Bench User' })
-    const userId = ((await (await user.get('/api/me')).json()) as { id: string }).id
-    const agentKey = ((await (await user.post('/api/agent-keys', { name: 'bench' })).json()) as { secret: string })
-      .secret
-    const canvasId = ((await (await user.post('/api/canvases', { name: 'Bench model' })).json()) as { id: string }).id
-    await designModel(server, agentKey, canvasId)
+    const account = async (email: string, name: string, canvas: string) => {
+      const user = await signedIn(server, 'sign-up', { email, password: BENCH_PASSWORD, name })
+      const userId = ((await (await user.get('/api/me')).json()) as { id: string }).id
+      const agentKey = ((await (await user.post('/api/agent-keys', { name: 'bench' })).json()) as { secret: string })
+        .secret
+      const canvasId = ((await (await user.post('/api/canvases', { name: canvas })).json()) as { id: string }).id
+      return { userId, email, agentKey, canvasId }
+    }
+    const model = await account('bench@doop.test', 'Bench User', 'Bench model')
+    await designModel(server, model.agentKey, model.canvasId)
+    /* an account of its own, so the bench account's lists (Home, its activity) stay as they were */
+    const components = await account('bench-components@doop.test', 'Bench Components', 'Bench components')
+    await buildComponentCanvas(server, components.agentKey, components.canvasId)
     await server.settleWrites()
-    return { canvasId, userId, email, agentKey }
+    return { ...model, components }
   } finally {
     await server.stop({ keepData: true })
   }
@@ -156,7 +185,7 @@ function modelTokens() {
   return tokens
 }
 
-/** Twenty components of about 6 KB each (template plus CSS), production's average. */
+/** Twenty components of about 6 KB each (template plus CSS). */
 function modelComponents() {
   const names =
     'Button Badge Input Avatar Tag NavItem Navbar Footer PricingCard FeatureCard Testimonial StatTile Hero CallToAction FaqItem DataTable Tabs Dialog Toast Sidebar'
@@ -183,7 +212,7 @@ function modelComponents() {
   })
 }
 
-/** HTML sizes for `count` frames, spread over production's distribution (p50 5.8 KB, p95 134 KB). */
+/** HTML sizes for `count` frames, drawn from a fixed distribution (p50 5.8 KB, p95 134 KB). */
 function frameSizes(count: number): number[] {
   const size = quantiles([
     [0, 1_500],
@@ -240,7 +269,7 @@ function random(seed: number): () => number {
   }
 }
 
-/* production's per-canvas distributions (findings/production.json): the share of canvases that
+/* Synthetic per-canvas distributions: the share of canvases that
    have any, then the count among those */
 const FRAMES = quantiles([
   [0, 1],
@@ -309,7 +338,7 @@ function plan(scale: number, probes: number, userId: string): { rows: PlanRow[];
   const full = { activity: 140, tasks: 30, tokens: 40, guidelines: 2, comments: 25, decisions: 20 }
   for (let i = 0; i < probes; i++)
     rows.push({ ...base(`bench-open-${i}`, `Probe ${i}`, userId, 'probe'), frames: 0, components: 0, ...full })
-  const largeFrames = Math.max(1_000, Math.round(PRODUCTION_LARGEST * scale))
+  const largeFrames = Math.max(1_000, Math.round(BASE_LARGEST * scale))
   for (let i = 0; i < LARGE_CANVASES; i++)
     rows.push({
       ...base(`bench-large-${i}`, `Large ${i}`, userId, 'large'),
@@ -317,7 +346,7 @@ function plan(scale: number, probes: number, userId: string): { rows: PlanRow[];
       components: 0,
       ...full,
     })
-  const background = Math.round(PRODUCTION_CANVASES * scale)
+  const background = Math.round(BASE_CANVASES * scale)
   for (let i = 0; i < background; i++) {
     /* the bench account owns 200 of them, a heavy user's home list */
     const owner = i < 200 ? userId : `bench-owner-${i % 1_500}`
@@ -336,7 +365,13 @@ function plan(scale: number, probes: number, userId: string): { rows: PlanRow[];
   return { rows, largeFrames }
 }
 
-async function fanOut(dir: string, model: Model, scale: number, probeCount: number): Promise<Seed> {
+async function fanOut(
+  dir: string,
+  model: Model,
+  scale: number,
+  probeCount: number,
+  componentCopies: number,
+): Promise<Seed> {
   const pg = new PGlite(path.join(dir, 'data', 'pg'))
   try {
     const { rows, largeFrames } = plan(scale, probeCount, model.userId)
@@ -369,8 +404,12 @@ async function fanOut(dir: string, model: Model, scale: number, probeCount: numb
     await pg.exec('CREATE TABLE bench_pages (pages jsonb)')
     await pg.query('INSERT INTO bench_pages VALUES ($1)', [await largePages(pg, model.canvasId, largeFrames)])
     await pg.exec(FAN_OUT_SQL.replaceAll('$model', `'${model.canvasId}'`))
+    const componentCanvases = Array.from({ length: componentCopies }, (_, i) => `bench-components-${i}`)
+    await pg.query('CREATE TABLE component_copies AS SELECT unnest($1::text[]) AS id', [componentCanvases])
+    await pg.exec(COMPONENT_COPIES_SQL.replaceAll('$components', `'${model.components.canvasId}'`))
+    await pg.exec('DROP TABLE component_copies')
     await pg.exec('DROP TABLE bench_plan; DROP TABLE bench_pages')
-    /* rows as production's are, long vacuumed; and a checkpoint, so that a copy opens without
+    /* Vacuum and take a checkpoint, so that a copy opens without
        replaying the whole seed from the write-ahead log */
     await pg.exec('VACUUM (FREEZE, ANALYZE)')
     await pg.exec('CHECKPOINT')
@@ -392,6 +431,8 @@ async function fanOut(dir: string, model: Model, scale: number, probeCount: numb
       probes: rows.filter((r) => r.kind === 'probe').map((r) => r.id),
       large: rows.filter((r) => r.kind === 'large').map((r) => r.id),
       largeFrames,
+      componentCanvases,
+      componentAccount: { email: model.components.email, agentKey: model.components.agentKey },
       counts,
     }
   } finally {
@@ -528,4 +569,28 @@ INSERT INTO decisions (id, canvas_id, text, source, from_name, at)
     'Headings use the display face at the largest step; body copy stays on the body face at the base step ' || g,
     'comment', 'Bench User', p.updated_at - g::bigint * 3600000
   FROM bench_plan p, generate_series(1, p.decisions) g;
+`
+
+/* $components is the component-heavy canvas's id; component_copies holds its copies' ids. Exact
+   copies, as the probe canvases are of the model: its pages, its frames (their ids prefixed with
+   the copy's), its components with their mains, and their revisions. */
+const COMPONENT_COPIES_SQL = `
+INSERT INTO canvases (id, name, owner_id, pages, created_at, updated_at)
+  SELECT c.id, m.name || ' ' || c.id, m.owner_id, m.pages, m.created_at, m.updated_at
+  FROM component_copies c, canvases m WHERE m.id = $components;
+
+INSERT INTO frames (page_id, id, canvas_id, name, x, y, width, height, html, created_at, updated_at, updated_by)
+  SELECT f.page_id, c.id || '_' || f.id, c.id, f.name, f.x, f.y, f.width, f.height, f.html,
+    f.created_at, f.updated_at, f.updated_by
+  FROM component_copies c, frames f WHERE f.canvas_id = $components;
+
+INSERT INTO components (canvas_id, id, name, description, template, css, raw_css, head, props, slots, rev, render_rev,
+    main_frame_id, code, source, created_at, updated_at, updated_by)
+  SELECT c.id, d.id, d.name, d.description, d.template, d.css, d.raw_css, d.head, d.props, d.slots, d.rev,
+    d.render_rev, c.id || '_' || d.main_frame_id, d.code, d.source, d.created_at, d.updated_at, d.updated_by
+  FROM component_copies c, components d WHERE d.canvas_id = $components;
+
+INSERT INTO component_revisions (canvas_id, component_id, rev, template, raw_css, head, props, saved_at, saved_by)
+  SELECT c.id, r.component_id, r.rev, r.template, r.raw_css, r.head, r.props, r.saved_at, r.saved_by
+  FROM component_copies c, component_revisions r WHERE r.canvas_id = $components;
 `

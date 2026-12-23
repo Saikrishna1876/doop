@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { elementIdAt, hasElementId, stampElementId } from '../server/elementIds.ts'
+import { elementIdAt, hasElementId, stampElementId } from '../shared/elementIds.ts'
 import { elementIdOf, elementIdSelector, isElementId, newElementId } from '../shared/elementId.ts'
 
 /**

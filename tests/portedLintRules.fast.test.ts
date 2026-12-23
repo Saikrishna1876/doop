@@ -4,7 +4,7 @@ import { type Diagnostic, lint, reportsIn, scratchRepo } from './lintHarness.ts'
 import { ISOLATED_PROBES, NO_UNDEF_PROBES, PROCESS_ENV_PROBES } from './lintProbes.ts'
 
 /**
- * The rules ESLint ran until it was removed, now oxlint's (.context/CODESTYLE.md#linting), run the way
+ * The rules ESLint ran until it was removed, now oxlint's (.context/LINT.md), run the way
  * `bun run lint` runs them over the probes in tests/lintProbes.ts:
  *
  * - `no-undef` on plain JavaScript: oxlint's own rule, still in its nursery, so nothing but this repo's config
@@ -13,7 +13,7 @@ import { ISOLATED_PROBES, NO_UNDEF_PROBES, PROCESS_ENV_PROBES } from './lintProb
  *   a JS plugin
  * - `doop/isolated-functions` (scripts/lint-isolated-functions.mjs), a JS plugin of this repo
  *
- * The component layer, the other `no-restricted-syntax` list, is in componentLayerLint.test.ts. Every report is
+ * The component layer, the other `no-restricted-syntax` list, is in componentLayerLint.fast.test.ts. Every report is
  * checked by file, line and message, and so is every file that must stay quiet.
  */
 

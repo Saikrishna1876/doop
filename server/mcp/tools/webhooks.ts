@@ -2,23 +2,11 @@ import { z } from 'zod'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { MAX_AGENT_WEBHOOKS_PER_CANVAS, WEBHOOK_EVENTS } from '../../../shared/webhooks.ts'
 import type { Canvas } from '../../../shared/types.ts'
-import type { CanvasRole } from '../../../shared/canvasRole.ts'
 import { hasDurableCanvasAccess } from '../../access.ts'
 import { captureFeature } from '../../featureEvents.ts'
 import { WebhookInputError, createWebhook, deleteWebhook, listCanvasWebhooks, testWebhook } from '../../webhooks.ts'
-
-type ToolResult = { content: { type: 'text'; text: string }[]; isError?: boolean }
-
-/** What the MCP server lends these tools: the connecting account, its canvas
- *  gate and the result shapes every other tool answers with. */
-export interface WebhookToolContext {
-  ownerId: string | undefined
-  canvasFor: (canvasId: string, need: CanvasRole) => Promise<Canvas | undefined>
-  noCanvas: (canvasId: string) => ToolResult
-  arrive: (canvasId: string, agentName?: string) => void
-  text: (data: unknown) => ToolResult
-  err: (message: string) => ToolResult
-}
+import type { ToolContext } from '../context.ts'
+import { err, text } from '../responses.ts'
 
 /** Said in every webhook tool's description: an agent reads comments, frames
  *  and pages other people wrote, and a hook it was talked into keeps sending
@@ -36,8 +24,8 @@ const NOT_DURABLE =
  *  outbound webhooks an agent sets up for the person it works for, scoped to
  *  one canvas (server/webhooks.ts has the rules). Account-wide hooks, turning
  *  a hook off and rotating its secret stay in Settings → Webhooks. */
-export function registerWebhookTools(server: McpServer, ctx: WebhookToolContext): void {
-  const { ownerId, canvasFor, noCanvas, arrive, text, err } = ctx
+export function registerWebhookTools(server: McpServer, ctx: ToolContext): void {
+  const { ownerId, canvasFor, noCanvas, arrive } = ctx
   /* never blank: the name is what tells the owner an agent, not they, added the hook */
   const agentName = z
     .string()
@@ -47,7 +35,7 @@ export function registerWebhookTools(server: McpServer, ctx: WebhookToolContext)
     .describe('Your display name; the hook is labelled with it in Settings → Webhooks')
 
   /** The canvas a hook may be scoped to: one the account edits and keeps. */
-  const hookCanvas = async (canvasId: string): Promise<{ canvas: Canvas; userId: string } | ToolResult> => {
+  const hookCanvas = async (canvasId: string): Promise<{ canvas: Canvas; userId: string } | ReturnType<typeof err>> => {
     const canvas = await canvasFor(canvasId, 'edit')
     if (!canvas || !ownerId) return noCanvas(canvasId)
     if (!(await hasDurableCanvasAccess(ownerId, canvas))) return err(NOT_DURABLE)

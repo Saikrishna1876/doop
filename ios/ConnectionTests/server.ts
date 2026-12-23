@@ -23,6 +23,31 @@ const server = Bun.serve({
       if (id === 'missing') return socket.close(4404, 'not found')
       if (id === 'malformed') return socket.send(JSON.stringify({ type: 'init', canvas: 'invalid' }))
       if (id === 'retry' && count === 1) return socket.close(1011, 'transient fixture failure')
+      if (id === 'paged') {
+        const format = message.frameViews
+        if (format?.mode !== 'composed' || format.version !== 1 || format.ifEnabled !== true) return socket.close(4400)
+        const frames = Array.from({ length: 1000 }, (_, i) => ({
+          id: 'f' + i,
+          canvasId: id,
+          name: 'Frame',
+          x: 240 * i,
+          y: 0,
+          width: 200,
+          height: 300,
+          updatedAt: 1,
+        }))
+        const pages = [
+          { id: 'main', name: 'Main' },
+          { id: 'other', name: 'Other' },
+        ]
+        return socket.send(
+          JSON.stringify({
+            type: 'init',
+            frameViews: format,
+            canvas: { id, name: 'Paged', frames, pages },
+          }),
+        )
+      }
       if (id === 'comments') {
         const comment = {
           id: 'canvas-comment',

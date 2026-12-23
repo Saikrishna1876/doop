@@ -7,6 +7,7 @@ import {
   mentionSegments,
   nameMatches,
   resolvePersonMentions,
+  type Mentionable,
 } from '../../shared/personMentions'
 import type { CanvasPerson } from '../lib/api'
 import { useMentionPeople } from '../hooks/use-mention-people'
@@ -66,14 +67,21 @@ export interface MentionPicker {
   picked: (text: string) => string[]
 }
 
+interface MentionPicks {
+  mentions: readonly Mentionable[]
+  onPick: (mentions: readonly Mentionable[]) => void
+}
+
 export function useMentionPicker({
   value,
   onChange,
   fieldRef,
+  persistedPicks,
 }: {
   value: string
   onChange: (text: string) => void
   fieldRef: RefObject<Field | null>
+  persistedPicks?: MentionPicks
 }): MentionPicker {
   const t = useT()
   const id = useId()
@@ -89,8 +97,9 @@ export function useMentionPicker({
   const [closed, setClosed] = useState<{ start: number; query: string } | null>(null)
   /* what the list picked in this draft: the latest pick of a name stands for
      it, and an emptied field (a sent comment) starts again */
-  const [chosen, setChosen] = useState<MentionOption[]>([])
-  if (!value && chosen.length) setChosen([])
+  const [localPicks, setLocalPicks] = useState<readonly Mentionable[]>([])
+  if (!value && localPicks.length) setLocalPicks([])
+  const chosen = persistedPicks?.mentions ?? localPicks
   /* where a pick puts the caret: until the field reports it there, its
      select events still carry the caret from before the pick (React fires
      one on the very keydown that picked) and would reopen the list */
@@ -117,8 +126,10 @@ export function useMentionPicker({
     setCaret(at)
     setHighlight(0)
     setClosed({ start: active.start, query: `${handle} ` })
-    const name = handle.toLowerCase()
-    setChosen((list) => [...list.filter((o) => handleOf(o).toLowerCase() !== name), option])
+    const choice = { name: handle, id: option.kind === 'person' ? option.person.id : `${AGENT_PICK}${option.role.id}` }
+    const picks = [...chosen.filter((o) => o.name.toLowerCase() !== handle.toLowerCase()), choice]
+    if (persistedPicks) persistedPicks.onPick(picks)
+    else setLocalPicks(picks)
     placing.current = at
     requestAnimationFrame(() => {
       placing.current = null
@@ -224,10 +235,7 @@ export function useMentionPicker({
       ...(open ? { 'aria-controls': `${id}-list`, 'aria-activedescendant': optionId(index) } : {}),
     },
     list,
-    picked: (text) =>
-      chosen
-        .filter((o) => mentionedPeople(text, [{ id: keyOf(o), name: handleOf(o) }]).length > 0)
-        .map((o) => (o.kind === 'person' ? o.person.id : `${AGENT_PICK}${o.role.id}`)),
+    picked: (text) => chosen.filter((o) => mentionedPeople(text, [o]).length > 0).map((o) => o.id),
   }
 }
 

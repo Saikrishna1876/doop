@@ -1,6 +1,25 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Frame } from '../shared/types'
+import type { FileFormat } from '../src/integrations/formats'
+
+const documentFormat: FileFormat = {
+  id: 'example',
+  label: 'Example',
+  url: (id) => '/files/' + id,
+  clipboard: {
+    accepts: (file) => file.name.endsWith('.example'),
+    validate(file) {
+      if (!file.size) throw new Error('Empty document')
+    },
+    read: async (_bytes, name) => [
+      { name, width: 120, height: 80, html: '<p>Page</p>', texts: 1, layers: 0, fonts: { embedded: [], fallback: [] } },
+    ],
+    failure: 'Cannot read this document',
+  },
+}
+vi.mock('../src/integrations/optionalFormats', () => ({ optionalFormats: [documentFormat] }))
 
 /* a pasted image goes up as an asset and comes back as a canvas element:
    stub the network, and give every image the natural size its file name
@@ -30,7 +49,8 @@ vi.stubGlobal(
   },
 )
 
-const { uploadImageFrames, pasteFilesCentered, splitIncoming } = await import('../src/lib/frameClipboard')
+const { uploadImageFrames, pasteFilesCentered, dropFiles, splitIncoming, importDocumentFile, hasIncoming } =
+  await import('../src/lib/frameClipboard')
 const { useStore } = await import('../src/lib/store')
 const { isCanvasElement } = await import('../src/lib/drawing')
 const { buildLayerTree } = await import('../src/lib/layers')
@@ -41,6 +61,59 @@ function image(name: string, width: number, height: number): File {
 }
 
 beforeEach(() => vi.clearAllMocks())
+
+describe('optional document formats', () => {
+  it.each(['application/pdf', 'image/svg+xml'])('recognizes a custom file even with the %s type', async (type) => {
+    const file = new File(['page'], 'Poster.example', { type })
+    const incoming = splitIncoming([file])
+    expect(incoming).toEqual({ documents: [file], images: [], pdfs: [], vectors: [], markup: null })
+    expect(hasIncoming(incoming)).toBe(true)
+    await expect(importDocumentFile('c1', file)).resolves.toEqual(['f1'])
+    expect(api.createFrame).toHaveBeenCalledWith(
+      'c1',
+      expect.objectContaining({ name: 'Poster', width: 120, height: 80, html: '<p>Page</p>' }),
+    )
+  })
+
+  it('counts only PDF pages in a mixed drop and none for an optional document alone', async () => {
+    const document = new File(['page'], 'Poster.example', { type: 'application/pdf' })
+    await pasteFilesCentered('c1', splitIncoming([document]))
+    expect(posthog.capture).toHaveBeenCalledWith('files_pasted', { images: 0, vectors: 0, pages: 1 })
+    expect(posthog.capture).not.toHaveBeenCalledWith('pdf_imported', expect.anything())
+    const bytes = readFileSync(import.meta.dirname + '/fixtures/pdf/report.pdf')
+    const pdf = new File([new Uint8Array(bytes)], 'Report.pdf', { type: 'application/pdf' })
+    await dropFiles('c1', splitIncoming([pdf, document]), { x: 40, y: 80 })
+    expect(posthog.capture).toHaveBeenCalledWith('files_dropped', { images: 0, vectors: 0, pages: 2 })
+    expect(posthog.capture).toHaveBeenCalledWith('pdf_imported', { page_count: 1, via: 'drop' })
+  })
+
+  it('reports both failures when a bad PDF precedes a bad optional document', async () => {
+    const invalid = [new File(['bad'], 'Invalid.pdf'), new File([], 'Empty.example')]
+    const message = 'The PDF could not be read. Empty document'
+    await expect(pasteFilesCentered('c1', splitIncoming(invalid))).rejects.toThrow(message)
+    await pasteFilesCentered('c1', splitIncoming([...invalid, image('photo.png', 100, 50)]))
+    expect(useStore.getState().notice?.text).toBe(message)
+    expect(api.createFrame).toHaveBeenCalledTimes(1)
+    expect(posthog.capture).not.toHaveBeenCalledWith('pdf_imported', expect.anything())
+  })
+
+  it('still imports a document beside a blank vector', async () => {
+    const file = new File(['page'], 'Poster.example')
+    const blank = new File(['<svg/>'], 'empty.svg', { type: 'image/svg+xml' })
+    await pasteFilesCentered('c1', splitIncoming([file, blank]))
+    expect(api.createFrame).toHaveBeenCalledTimes(1)
+    expect(api.createFrame).toHaveBeenCalledWith('c1', expect.objectContaining({ name: 'Poster' }))
+  })
+
+  it('rejects invalid files before reading them and still pastes valid siblings', async () => {
+    const invalid = new File([], 'Empty.example')
+    await expect(importDocumentFile('c1', invalid)).rejects.toThrow('Empty document')
+    expect(api.createFrame).not.toHaveBeenCalled()
+    await pasteFilesCentered('c1', splitIncoming([image('photo.png', 100, 50), invalid]))
+    expect(api.createFrame).toHaveBeenCalledTimes(1)
+    expect(useStore.getState().notice?.text).toBe('Empty document')
+  })
+})
 
 describe('pasted images', () => {
   it('land as a top-level canvas element, not a frame', async () => {

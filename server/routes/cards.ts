@@ -1,12 +1,67 @@
-import { loadCanvas } from '../middleware/canvasLoading.ts'
-import express from 'express'
+import type express from 'express'
 import * as actions from '../actions.ts'
 import * as persist from '../db/persist.ts'
 import * as allowance from '../allowance.ts'
 import { exceedsCardTargetLimit, MAX_CARD_TARGETS } from '../../shared/cardScope.ts'
 import { requireCanvas } from '../middleware/canvasAccess.ts'
+import { loadCanvas } from '../middleware/canvasLoading.ts'
 
-export function mountCardsRoutes(app: express.Express) {
+/** A new press gets a new id. Keep just the card ids for recent HTTP replays, including
+ *  replays arriving after the work has already failed or finished. */
+const recentSends = new Map<string, string>()
+const MAX_RECENT_SENDS = 10_000
+const pendingSends = new Map<string, ReturnType<typeof runSubmission>>()
+
+async function submit(req: express.Request, res: express.Response, canvasId: string, input: actions.CardSubmission) {
+  const { id, name } = req.user!
+  const requestId = req.body?.requestId
+  const key =
+    typeof requestId === 'string' && requestId.length > 0 && requestId.length <= 100
+      ? JSON.stringify([canvasId, id, 'retry' in input ? input.retry : null, requestId])
+      : undefined
+  const replay = key && recentSends.get(key)
+  if (replay) {
+    const card = await actions.task(canvasId, replay)
+    if (!card) return res.status(409).json({ error: 'This submission was already processed' })
+    return res.json({ ...card, submission: 'existing' })
+  }
+  /* Join before either the task load or the allowance check can yield. A card
+     can already be finished by the time a second allowance check returns. */
+  const pending = key ? pendingSends.get(key) : undefined
+  const submission = pending ?? runSubmission(canvasId, name, id, input)
+  if (key && !pending) pendingSends.set(key, submission)
+  try {
+    const result = await submission
+    if (!result)
+      return res
+        .status(404)
+        .json({ error: 'retry' in input ? 'card not found' : 'Canvas or selected targets no longer available' })
+    if ('error' in result) return res.status(403).json(result)
+    if (key && !pending) {
+      recentSends.set(key, result.card.id)
+      if (recentSends.size > MAX_RECENT_SENDS) recentSends.delete(recentSends.keys().next().value!)
+    }
+    return res.json({ ...result.card, submission: result.action })
+  } finally {
+    if (key && !pending) pendingSends.delete(key)
+  }
+}
+
+async function runSubmission(canvasId: string, name: string, id: string, input: actions.CardSubmission) {
+  let plan = await actions.planSubmission(canvasId, name, input)
+  if (!plan || plan.action === 'existing') return plan
+  const gate = await allowance.consumeResidentTask(id)
+  if (!gate.ok) {
+    /* The other send may have spent the last task starting this very card. */
+    plan = await actions.planSubmission(canvasId, name, input)
+    return plan?.action === 'existing' ? plan : { error: 'resident_limit', used: gate.used, limit: gate.limit }
+  }
+  plan = await actions.startSubmission(canvasId, name, input, plan)
+  if (!plan || plan.action === 'existing') await allowance.refundResidentTask(gate, id)
+  return plan
+}
+
+export function mountCardRoutes(app: express.Express): void {
   app.post('/api/canvases/:id/cards', loadCanvas, async (req, res) => {
     if (!(await requireCanvas(req, res, req.params.id, 'edit'))) return
     const title = String(req.body?.title ?? '').trim()
@@ -14,46 +69,29 @@ export function mountCardsRoutes(app: express.Express) {
     if (exceedsCardTargetLimit(req.body?.scope)) {
       return res.status(400).json({ error: `Select up to ${MAX_CARD_TARGETS} targets per prompt` })
     }
-    const gate = await allowance.consumeResidentTask(req.user!.id)
-    if (!gate.ok) {
-      return res.status(403).json({ error: 'resident_limit', used: gate.used, limit: gate.limit })
-    }
-    const card = await actions.addQueuedCard(
-      req.params.id,
+    return submit(req, res, req.params.id, {
       title,
-      req.user!.name,
-      req.body?.agents,
-      req.body?.attachments,
-      req.user!.id,
-      req.body?.scope,
-      req.body?.runner,
-    )
-    if (!card) {
-      await allowance.refundResidentTask(gate, req.user!.id)
-      return res.status(404).json({ error: 'Canvas or selected targets no longer available' })
-    }
-    res.json(card)
+      agents: req.body?.agents,
+      attachments: req.body?.attachments,
+      userId: req.user!.id,
+      scope: req.body?.scope,
+      runner: req.body?.runner,
+    })
   })
 
-  app.post('/api/canvases/:canvasId/cards/:id/done', async (req, res) => {
+  app.post('/api/canvases/:canvasId/cards/:id/done', loadCanvas, async (req, res) => {
     if (!(await requireCanvas(req, res, req.params.canvasId, 'edit'))) return
     const card = await actions.completeCard(req.params.canvasId, req.params.id)
     if (!card) return res.status(404).json({ error: 'card not found' })
     res.json(card)
   })
 
-  app.post('/api/canvases/:canvasId/cards/:id/retry', async (req, res) => {
+  app.post('/api/canvases/:canvasId/cards/:id/retry', loadCanvas, async (req, res) => {
     if (!(await requireCanvas(req, res, req.params.canvasId, 'edit'))) return
-    const gate = await allowance.consumeResidentTask(req.user!.id)
-    if (!gate.ok) {
-      return res.status(403).json({ error: 'resident_limit', used: gate.used, limit: gate.limit })
-    }
-    const card = await actions.retryCard(req.params.canvasId, req.params.id, req.user!.name)
-    if (!card) return res.status(404).json({ error: 'card not found' })
-    res.json(card)
+    return submit(req, res, req.params.canvasId, { retry: req.params.id })
   })
 
-  app.post('/api/canvases/:canvasId/cards/:id/stop', async (req, res) => {
+  app.post('/api/canvases/:canvasId/cards/:id/stop', loadCanvas, async (req, res) => {
     if (!(await requireCanvas(req, res, req.params.canvasId, 'edit'))) return
     const card = await actions.stopCard(req.params.canvasId, req.params.id, req.user!.name)
     if (!card) return res.status(404).json({ error: 'card not found' })

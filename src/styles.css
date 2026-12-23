@@ -425,6 +425,10 @@
   [data-slot='panel'] *::-webkit-scrollbar {
     display: none;
   }
+  .print-export-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: var(--ink-faint) transparent;
+  }
   button:not(:disabled),
   [role='button']:not(:disabled) {
     cursor: pointer;
@@ -537,6 +541,15 @@ body[data-panel-resizing] * {
   }
   75% {
     content: '…';
+  }
+}
+
+@keyframes loading-dots {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    clip-path: inset(0);
   }
 }
 
@@ -1048,7 +1061,8 @@ body[data-panel-resizing] * {
 }
 
 /* Rail icons move once when their row is hovered or focused, each glyph in
-   its own small way (drawn here in CSS over the Lucide markup). AppRail marks its two layouts with `data-icon-motion`; the
+   its own small way (the idea is Resend's sidebar, drawn here in CSS over the
+   Lucide markup). AppRail marks its two layouts with `data-icon-motion`; the
    selectors key on Lucide's per-glyph class and child order, so swapping a
    glyph in icons.tsx means revisiting its rule here. */
 [data-icon-motion] svg.lucide * {
@@ -1266,4 +1280,22 @@ body[data-panel-resizing] * {
   [data-icon-motion] svg.lucide * {
     animation: none !important;
   }
+}
+
+.react-colorful.fill-picker {
+  width: 100%;
+  height: 180px;
+}
+.react-colorful.fill-picker .react-colorful__saturation {
+  border-radius: var(--radius-row);
+  border-bottom: 0;
+}
+.react-colorful.fill-picker .react-colorful__hue {
+  margin-top: 12px;
+  height: 12px;
+  border-radius: var(--radius-pill);
+}
+.react-colorful.fill-picker .react-colorful__pointer {
+  width: 16px;
+  height: 16px;
 }

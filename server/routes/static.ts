@@ -4,14 +4,13 @@ import path from 'node:path'
 import express from 'express'
 import { canvasAppBanner } from '../../shared/iosApp.ts'
 
-export function mountStaticRoutes(app: express.Express) {
+export function mountStaticRoutes(app: express.Express): void {
   /* robots + minimal sitemap for every deployment */
   app.get('/robots.txt', (_req, res) => {
     res
       .type('text/plain')
       .send(`User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /c/\n\nSitemap: ${env.BETTER_AUTH_URL}/sitemap.xml\n`)
   })
-
   app.get('/sitemap.xml', (_req, res) => {
     res
       .type('application/xml')
@@ -27,10 +26,10 @@ export function mountStaticRoutes(app: express.Express) {
     app.use('/assets', express.static(path.join(dist, 'assets'), { immutable: true, maxAge: '1y' }))
     app.use(express.static(dist))
     /* a missing bundle or source map is a 404, not the app shell: HTML served
-     as a .js or .map breaks module loads and source map resolution */
+       as a .js or .map breaks module loads and source map resolution */
     app.get('/assets/{*splat}', (_req, res) => res.sendStatus(404))
     /* Safari reads Smart App Banners from the initial document, before React
-     mounts. The native app checks the canvas link against its signed-in server. */
+       mounts. The native app checks the canvas link against its signed-in server. */
     let canvasIndex: string | undefined
     app.get('/c/:canvasId', (req, res) => {
       canvasIndex ??= readFileSync(path.join(dist, 'index.html'), 'utf8')

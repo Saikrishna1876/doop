@@ -40,6 +40,17 @@ export interface ComponentProp {
   description?: string
 }
 
+/** The writer needs both sides of a reversible edit to be valid. A
+ * stale variant or a missing default needs the compatible editor. */
+export function choiceDefault(prop: ComponentProp, assigned: string | undefined) {
+  const valid = (value: string) =>
+    prop.type === 'enum'
+      ? prop.options?.includes(value)
+      : prop.type === 'boolean' && (value === 'true' || value === 'false')
+  if (prop.default !== undefined && valid(prop.default) && (assigned === undefined || valid(assigned)))
+    return prop.default
+}
+
 export interface ComponentSlot {
   name: string
   /** component names or ids a person or agent should reach for; guidance, not a limit */
@@ -97,6 +108,8 @@ export interface ComponentDef {
    *  marks a link to a workspace library's published snapshot: such a component
    *  has no main here, and is changed on its library canvas. */
   source?: { canvasId: string; componentId: string; rev: number; library?: true }
+  /** Identifies an independent copy for subsequent Community selections. Never followed for updates. */
+  communityOrigin?: { canvasId: string; componentId: string }
   /** recent earlier states, newest last: rollback and three-way merge of stale saves */
   history: ComponentSnapshot[]
   /** `deleted` is a soft delete: the definition is kept and frozen, its instances keep
@@ -113,10 +126,10 @@ export interface ComponentDef {
 /** A definition as browsers and the native apps get it (room `init`, `component` messages,
  *  REST): without its earlier revisions, which only the server merges against. The editor
  *  reads them on request: `GET /api/canvases/:id/components/:componentId/revisions`. */
-export type WireComponentDef = Omit<ComponentDef, 'history'>
+export type WireComponentDef = Omit<ComponentDef, 'history' | 'communityOrigin'>
 
 export function wireComponent(def: ComponentDef): WireComponentDef {
-  const { history: _history, ...wire } = def
+  const { history: _history, communityOrigin: _origin, ...wire } = def
   return wire
 }
 
@@ -133,6 +146,43 @@ export function renderRevOf(state: { rev: number; renderRev?: number }): number 
   return state.renderRev ?? state.rev
 }
 
+/**
+ * A fault of whatever holds the canvas (its storage could not be read), which can surface in
+ * the middle of the engine's work: a canvas actor reads a definition's earlier states when
+ * the engine first asks for them. It is not a failure of any markup. Every place that turns
+ * a failed render into placeholders, or leaves instances as they were, lets it through, so
+ * it fails the call it happened in and nobody is shown a lost component for it.
+ */
+export class HostFault extends Error {}
+
+/**
+ * The definition a reference means: the one with that id, else, by name (whatever its case),
+ * the one that is not deleted, else, of several deleted ones under the name, the first made
+ * (`createdAt`, then id). The one rule everywhere a reference is resolved, in the engine,
+ * the write pipeline and on the server, so they cannot disagree. It goes by what the
+ * definitions say, never by where they stand in the list: holders of a canvas's components
+ * list them differently (the server's memory as they were added, and by name once it has
+ * been restarted; a canvas actor by its rows), and must all read the same one. A canvas
+ * has at most one definition that is not deleted under a name, so the last clause only
+ * decides between deleted ones: a reference to one of those is refused in a write, and on
+ * a read of stored HTML, which still renders it, it names its component by id.
+ */
+export function findComponent<
+  T extends { id: string; name: string; status?: ComponentDef['status']; createdAt?: number },
+>(defs: readonly T[], ref: string): T | undefined {
+  const byId = defs.find((def) => def.id === ref)
+  if (byId) return byId
+  const wanted = ref.trim().toLowerCase()
+  const named = defs.filter((def) => def.name.toLowerCase() === wanted)
+  const live = named.find((def) => !isDeleted(def))
+  if (live) return live
+  return named.reduce<T | undefined>((first, def) => {
+    if (!first) return def
+    const made = (def.createdAt ?? 0) - (first.createdAt ?? 0)
+    return made < 0 || (made === 0 && def.id < first.id) ? def : first
+  }, undefined)
+}
+
 /** Do two states of a component render the same instance markup? */
 export function rendersSame(
   a: Pick<ComponentDef, 'template' | 'props'>,
@@ -141,6 +191,16 @@ export function rendersSame(
   return (
     sameMarkup(a.template, b.template) && (a.props === b.props || JSON.stringify(a.props) === JSON.stringify(b.props))
   )
+}
+
+/** Set a definition's `renderRev` as it is saved: where it stood when this state renders
+ *  what the one it replaces did, else this revision. Decided where a definition is saved (the server's store, a canvas
+ *  actor's: actors/actorWriteStore.ts), the one place every save passes, since a revision is opened before its content is known (`bumpRevision`,
+ *  then the main's write). The definition is the caller's own fresh object. */
+export function markRenderRev(def: ComponentDef, replaced: ComponentDef | undefined) {
+  const carried = replaced ? (rendersSame(replaced, def) ? renderRevOf(replaced) : def.rev) : renderRevOf(def)
+  if (carried < def.rev) def.renderRev = carried
+  else delete def.renderRev
 }
 
 /** What a component rendered from at the revision an instance is marked with: the
@@ -219,6 +279,12 @@ export interface PartOverride {
   slot?: string
   /** a nested instance's own state */
   use?: InstanceOverrides
+  /** The child holds local differences over the props and slot fills assigned by its parent.
+   * Older use records replace the entire child assignment. */
+  inheritProps?: true
+  /** a nested instance shown as another component than the template's (Figma's instance swap):
+   *  that component's id. `use` is then that component's state. */
+  swap?: string
 }
 
 export interface InstanceOverrides {
@@ -226,24 +292,26 @@ export interface InstanceOverrides {
   parts?: Record<string, PartOverride>
 }
 
-type ComponentIssueCode =
-  | 'unknown_component'
-  | 'deleted_component'
-  | 'unknown_prop'
-  | 'invalid_prop_value'
-  | 'nesting_cycle'
-  | 'unknown_main'
-  | 'instance_removed'
-  | 'too_deep'
-  | 'library_ambiguous'
-  | 'ignored_attribute'
-  | 'css_not_kept'
-  | 'css_unmatched'
-  | 'css_not_read'
-  | 'empty_template'
-  | 'unclosed_use'
-  | 'binding_carried'
-  | 'prop_unbound'
+export const COMPONENT_ISSUE_CODES = [
+  'unknown_component',
+  'deleted_component',
+  'unknown_prop',
+  'invalid_prop_value',
+  'nesting_cycle',
+  'unknown_main',
+  'instance_removed',
+  'too_deep',
+  'library_ambiguous',
+  'ignored_attribute',
+  'css_not_kept',
+  'css_unmatched',
+  'css_not_read',
+  'empty_template',
+  'unclosed_use',
+  'binding_carried',
+  'prop_unbound',
+] as const
+export type ComponentIssueCode = (typeof COMPONENT_ISSUE_CODES)[number]
 
 /** Something an agent should hear about instead of finding out from a screenshot. */
 export interface ComponentIssue {
@@ -253,6 +321,16 @@ export interface ComponentIssue {
   component?: string
   /** `unclosed_use` in slot or override content, which is whole: no later stream chunk closes it */
   inOverride?: boolean
+}
+
+/** Names passed through from the containing template in an expanded instance. */
+export function inheritedNames(raw: string): string[] | undefined {
+  try {
+    const names: unknown = JSON.parse(raw)
+    if (Array.isArray(names) && names.every(isPropName)) return names
+  } catch {
+    // An unrecognized marker cannot prove inheritance.
+  }
 }
 
 const PROP_NAME = /^[a-z][a-z0-9-]{0,39}$/
@@ -329,6 +407,42 @@ export function parseBindings(value: string, tagName?: string): Binding[] {
   return bindings
 }
 
+/** The inspector and agent reader must agree about which single binding
+ * supplies the inherited value. Never infer an image from an iframe src. */
+export function directBindings<T extends { tagName: string }>(
+  props: readonly ComponentProp[],
+  elements: Iterable<T>,
+  marker: (element: T) => string | null | undefined,
+) {
+  const types = new Map(props.map(({ name, type }) => [name, type]))
+  const result = new Map<string, { element: T; target: string | null }>()
+  const seen = new Set<string>()
+  for (const element of elements) {
+    const tag = element.tagName.toLowerCase()
+    const bindings = parseBindings(marker(element) ?? '', tag)
+    if (!bindings.length) continue
+    const counts = new Map<string | null, number>()
+    for (const { target } of bindings) counts.set(target, (counts.get(target) ?? 0) + 1)
+    for (const { prop, target } of bindings) {
+      if (seen.has(prop)) {
+        result.delete(prop)
+        continue
+      }
+      seen.add(prop)
+      if (counts.get(target) !== 1) continue
+      const type = types.get(prop)
+      if (
+        (type === 'text' && target === null) ||
+        (type === 'link' && tag === 'a' && target === 'href') ||
+        (type === 'image' && tag === 'img' && target === 'src')
+      ) {
+        result.set(prop, { element, target })
+      }
+    }
+  }
+  return result
+}
+
 /** `a: b; c: url(x;y)` → an ordered map, leaving semicolons in parens and quotes alone. */
 export function parseStyle(value: string | undefined): Map<string, string> {
   const styles = new Map<string, string>()
@@ -385,4 +499,17 @@ export function componentSignature(def: Pick<ComponentDef, 'name' | 'props' | 's
   })
   const slots = def.slots.length ? ` slots: ${def.slots.map((slot) => slot.name).join(', ')}` : ''
   return `${def.name}(${props.join(', ')})${slots}`
+}
+
+/** A component whose main was in a frame that is gone: its main is now `mainFrameId` (another
+ *  frame carrying its marker) or none, so the catalog never hands out a frame that is gone. A
+ *  change to the definition, not a new revision. */
+export function releasedMain(def: ComponentDef, mainFrameId: string | null, now: number, by: string): ComponentDef {
+  return { ...def, mainFrameId, updatedAt: now, updatedBy: by }
+}
+
+// Structural edits can replace rich content. Require the observed definition
+// set, including hidden swaps that are absent from the visible subtree.
+export function definitionVersions(defs: readonly Pick<ComponentDef, 'id' | 'rev'>[]) {
+  return defs.map(({ id, rev }) => ({ id, rev })).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
 }

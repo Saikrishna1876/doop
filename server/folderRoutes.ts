@@ -1,3 +1,4 @@
+import { reportError } from './errorReports.ts'
 import express from 'express'
 import { inArray } from 'drizzle-orm'
 import { db } from './db/index.ts'
@@ -35,7 +36,7 @@ export const folderRouter = express.Router()
 /** A write that takes access away is saved before it answers (server/folders.ts):
  *  one the database refused changed nothing, and the admin is told so. */
 function writeFailed(res: express.Response, err: unknown, error: string) {
-  console.error('[folders] write failed', err)
+  reportError(err, { where: 'folders.write', req: res.req })
   return res.status(500).json({ error })
 }
 

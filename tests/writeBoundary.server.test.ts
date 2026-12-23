@@ -5,8 +5,9 @@ import { until } from './support/until.ts'
 
 /* The write boundary against the REAL server, its database included (see ./harness.ts): a
    request or tool call refused for its work budget part of the way leaves nothing in
-   memory, tells the room nothing, and stores nothing, which a reboot on the same data
-   directory proves. One that lands is stored whole. The harness runs every server with
+   memory, tells the room nothing, and stores nothing, which the canvas's rows in the
+   database, read before and after, prove. One that lands is stored whole, which a reboot on
+   the same data directory proves. The harness runs every server with
    DOOP_WRITE_BOUNDARY=throw, so a store write outside any boundary fails the request. */
 
 interface Seen {
@@ -112,6 +113,28 @@ const heardAll = (watching: Joined, types: string[]) =>
     what: `the room told ${types.join(', ')}`,
   })
 
+/** Every row the database holds for the canvas, every column, once the writes in flight have
+ *  landed: what a reboot would load it from. A refused write leaves them as they were, which
+ *  says what a reboot then a look would, and more (columns the room is never sent), without
+ *  the restart. */
+async function stored() {
+  await server.settleWrites()
+  const rows = (table: string, column: string) =>
+    server.sql(`SELECT t.* FROM ${table} t WHERE t.${column} = '${canvasId}' ORDER BY t::text`)
+  const all = {
+    canvas: await rows('canvases', 'id'),
+    frames: await rows('frames', 'canvas_id'),
+    versions: await rows('frame_versions', 'canvas_id'),
+    components: await rows('components', 'canvas_id'),
+    revisions: await rows('component_revisions', 'canvas_id'),
+    activity: await rows('activity', 'canvas_id'),
+  }
+  /* the canvas and its first page are there: an empty read would compare equal to anything */
+  expect(all.canvas).toHaveLength(1)
+  expect(all.frames.length).toBeGreaterThan(0)
+  return all
+}
+
 async function reboot() {
   /* the debounced frame writes of what did land */
   await server.settleWrites()
@@ -147,8 +170,9 @@ beforeAll(async () => {
 afterAll(() => server?.stop())
 
 describe('a request refused part of the way', () => {
-  it('POST components: no definition, no Components page, no frame, no activity, in the room or after a reboot', async () => {
+  it('POST components: no definition, no Components page, no frame, no activity, in the room or the database', async () => {
     const before = await seenNow()
+    const rows = await stored()
     const watching = await joined()
     const refused = await owner.post(`/api/canvases/${canvasId}/components`, { name: 'Big', html: HEAVY })
     expect(refused.status).toBe(422)
@@ -157,12 +181,12 @@ describe('a request refused part of the way', () => {
     expect(writes(watching.messages)).toEqual([])
     watching.close()
     expect(await seenNow()).toEqual(before)
-    await reboot()
-    expect(await seenNow()).toEqual(before)
+    expect(await stored()).toEqual(rows)
   }, 60_000)
 
   it('create_component over MCP: the same, and the tool says nothing was changed', async () => {
     const before = await seenNow()
+    const rows = await stored()
     const watching = await joined()
     const refused = await mcpCall('create_component', { canvas_id: canvasId, name: 'Big', html: HEAVY })
     expect(refused.isError).toBe(true)
@@ -171,8 +195,7 @@ describe('a request refused part of the way', () => {
     expect(writes(watching.messages)).toEqual([])
     watching.close()
     expect(await seenNow()).toEqual(before)
-    await reboot()
-    expect(await seenNow()).toEqual(before)
+    expect(await stored()).toEqual(rows)
   }, 60_000)
 })
 
@@ -225,6 +248,7 @@ describe('a request that lands', () => {
     const main = before.frames.find((frame) => frame.name === 'Chip')!
     const historyOf = async () => (await (await owner.get(`/api/frames/${main.id}/versions`)).json()) as unknown[]
     const history = await historyOf()
+    const rows = await stored()
     const watching = await joined()
     const heavy = main.html
       .replace('>Chip<', '>Changed<')
@@ -236,9 +260,7 @@ describe('a request that lands', () => {
     watching.close()
     expect(await historyOf()).toEqual(history)
     expect(await seenNow()).toEqual(before)
-    await reboot()
-    expect(await seenNow()).toEqual(before)
-    expect(await historyOf()).toEqual(history)
+    expect(await stored()).toEqual(rows)
   }, 60_000)
 })
 
@@ -268,6 +290,7 @@ describe('a canvas write that rejects', () => {
     const heavy = history.find((version) => version.htmlBytes > 400_000)
     expect(heavy).toBeDefined()
     const before = await seenNow()
+    const rows = await stored()
     const watching = await joined()
     const refused = await owner.post(`/api/frames/${frameId}/versions/${heavy!.id}/restore`, {})
     expect(refused.status).toBe(422)
@@ -277,13 +300,12 @@ describe('a canvas write that rejects', () => {
     watching.close()
     expect(await historyOf()).toEqual(history)
     expect(await seenNow()).toEqual(before)
-    await reboot()
-    expect(await seenNow()).toEqual(before)
-    expect(await historyOf()).toEqual(history)
+    expect(await stored()).toEqual(rows)
   }, 120_000)
 
   it('set_frame_html over MCP refused for its budget changes nothing, and the room hears nothing', async () => {
     const before = await seenNow()
+    const rows = await stored()
     const main = before.frames.find((frame) => frame.name === 'Chip')!
     const watching = await joined()
     const refused = await mcpCall('set_frame_html', {
@@ -296,7 +318,6 @@ describe('a canvas write that rejects', () => {
     expect(writes(watching.messages)).toEqual([])
     watching.close()
     expect(await seenNow()).toEqual(before)
-    await reboot()
-    expect(await seenNow()).toEqual(before)
+    expect(await stored()).toEqual(rows)
   }, 60_000)
 })

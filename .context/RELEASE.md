@@ -232,12 +232,10 @@ it, then push the tag `cli-v<version>`. The workflow checks the tag matches, pac
 publishes. A manual run packs and uploads the package as an artifact without publishing. npm refuses a version
 that is already published.
 
-Publishing uses npm trusted publishing: the package's settings on npmjs.com name this repository and
-`publish-cli.yml` as its trusted publisher, and no npm token is stored as a secret. npm's conditions
-(docs.npmjs.com/trusted-publishers): a GitHub-hosted runner, which is why this job does not run on the self-hosted
-ones; npm 11.5.1 or newer, which the workflow installs; and a `repository.url` in the manifest that is the
-repository of the publishing workflow (`repository.url` in `cli/package.json`: moving the workflow to another
-repository means changing it too). Published from a private repository, the package carries no provenance.
+The CLI uses npm trusted publishing. Configure `publish-cli.yml` in this repository as the package's
+trusted publisher on npmjs.com. The workflow runs on a GitHub-hosted runner with `id-token: write`
+and installs the latest npm before publishing. The `repository.url` in `cli/package.json` must match
+the publishing repository. No npm token is needed.
 
 Done by hand, once: the `doop-design` organisation on npmjs.com; the first publish, since a trusted publisher is
 set on a package that exists (`bun run pack:cli`, then `npm publish ./cli/dist --access public` signed in as an
@@ -265,10 +263,8 @@ metadata, logo, and license. It needs no build artifact or release download. The
 **Connect AI → Cursor → Add to Cursor** uses Cursor's MCP install link for the current Doop
 instance and is available independently of marketplace publication.
 
-After local Cursor smoke testing, sync the plugin commit to public `doop-design/doop` through the
-existing cherry-pick workflow. Confirm the root marketplace manifest and `cursor-plugin/` are
-present at the same paths. The OSS export script was removed; do not recreate a wipe-and-export
-step. This development repository is private and cannot serve as a public listing source. A maintainer submits the public repository
+After local Cursor smoke testing, confirm that `.cursor-plugin/marketplace.json` points to
+`cursor-plugin/` on the published branch. A maintainer submits `https://github.com/doop-design/doop`
 at `https://cursor.com/marketplace/publish`. Cursor must approve the plugin before it appears in
 the public marketplace. No workflow submits or publishes it automatically. Bump the version
 in `cursor-plugin/.cursor-plugin/plugin.json` for plugin updates; full setup and reviewer steps

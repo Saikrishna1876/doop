@@ -268,4 +268,10 @@ export const canvas: Catalog['canvas'] = {
   errStartInstall: 'не удалось начать установку на GitHub',
   errConnectRepo: 'не удалось подключить репозиторий',
   errAnalysis: 'ошибка анализа репозитория',
+  showPrintGuides: 'Показать направляющие для печати',
+  hidePrintGuides: 'Скрыть направляющие для печати',
+  revokeKeyFailed: 'Не удалось отозвать ключ, он по-прежнему действует. Попробуйте снова.',
+  copyFailedShort: 'Ошибка',
+  createKeyFailed: 'Не удалось создать ключ. Попробуйте снова.',
+  disconnectRepoFailed: 'Не удалось отключить репозиторий. Попробуйте снова.',
 }

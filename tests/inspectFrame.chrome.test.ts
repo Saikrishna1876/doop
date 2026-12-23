@@ -2,6 +2,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { describe, expect, it, vi } from 'vitest'
 import { findBrowserPath, inspectFrame } from '../server/screenshot.ts'
+import { store } from '../server/store.ts'
 import type { Frame } from '../shared/types.ts'
 
 /* access reads from the server's memory: there is no database here */
@@ -18,6 +19,9 @@ vi.mock('../server/db/persist.ts', () => ({
 }))
 
 /** inspect_frame: the rendered frame as data, with the layout faults a reviewer would flag. */
+
+/* the frames' canvas in memory, as the entry point that renders them opens it */
+store.init([{ id: 'inspect-canvas', name: 'Inspect', createdAt: 0, updatedAt: 0, frames: [] }])
 
 const frame = (body: string, size = { width: 400, height: 300 }): Frame => ({
   id: 'inspected',
@@ -103,7 +107,6 @@ describe.skipIf(!findBrowserPath())('inspectFrame', () => {
   }, 30_000)
 
   it('is an MCP tool', async () => {
-    const { store } = await import('../server/store.ts')
     const actions = await import('../server/actions.ts')
     const { buildMcpServer } = await import('../server/mcp.ts')
     const canvas = store.createCanvas('inspect', 'owner')

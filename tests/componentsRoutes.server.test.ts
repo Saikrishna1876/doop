@@ -31,7 +31,7 @@ describe('component routes', () => {
 
   afterAll(() => server?.stop())
 
-  it('creates from an element, and returns the frame it changed', async () => {
+  it('creates from an element, links nothing else, and takes a copy replaced with <doop-use>', async () => {
     const res = await owner.post(`/api/canvases/${canvasId}/components`, { name: 'Tag', frameId, element: 'tagone' })
     expect(res.status).toBe(200)
     const body = (await res.json()) as {
@@ -40,17 +40,18 @@ describe('component routes', () => {
     }
     componentId = body.component.id
     expect(body.component.rev).toBe(1)
-    expect(body).not.toHaveProperty('converted')
+    /* kept empty for an editor loaded before replace_matching went, which reads it */
+    expect(body).toMatchObject({ converted: [] })
     expect(body.frames.map((f) => f.id)).toEqual([frameId])
-    const made = body.frames[0]!.html
-    expect(made).toContain(`data-doop-component="${componentId}"`)
-    /* the other copy stays plain markup until it is written as an instance */
-    expect(made).not.toContain('data-doop-instance')
+    const html = body.frames[0]!.html
+    expect(html).toContain(`data-doop-component="${componentId}"`)
+    expect(html).not.toContain('data-doop-instance')
+    /* the copy is the writer's to replace */
     const prop = body.component.props[0]!.name
-    const linked = await owner.patch(`/api/frames/${frameId}`, {
-      html: made.replace('<span class="tag">Two</span>', `<doop-use component="Tag" ${prop}="Two"></doop-use>`),
+    const replaced = await owner.patch(`/api/frames/${frameId}`, {
+      html: html.replace('<span class="tag">Two</span>', `<doop-use component="Tag" ${prop}="Two"></doop-use>`),
     })
-    expect(linked.status).toBe(200)
+    expect(replaced.status).toBe(200)
     const frame = (await (await owner.get(`/api/canvases/${canvasId}`)).json()) as {
       components: { id: string }[]
       frames: { id: string; html: string }[]

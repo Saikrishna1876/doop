@@ -1,14 +1,16 @@
-import { createHash } from 'node:crypto'
-import { type ComponentDef } from '../shared/components.ts'
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import type { DesignToken } from '../shared/designTokens.ts'
-import { composeFrame, type ComposeOptions } from '../shared/frameCompose.ts'
-import type { Canvas, Frame, WireFrame } from '../shared/types.ts'
-import { carriesHtml, htmlLoaded, withHtml } from './frameHtml.ts'
+import type { ComposeOptions } from '../shared/frameCompose.ts'
+import type { Actor, Canvas, Frame, WireFrame } from '../shared/types.ts'
+import { carriesHtml, htmlLoaded, resident, withHtml } from './frameHtml.ts'
 import { resourcesOf } from './frameCompose.ts'
-import { DOOP_ATTR } from '../shared/doopAttrs.ts'
+import { frameThread } from './frameThread.ts'
+import { detached } from './journal.ts'
+import type restyle from './legacyRestyleWorker.ts'
+import { batchChars, composeLegacy, type LegacyChanges } from './legacyRestyleWorker.ts'
 
 /**
- * Frames for connections that cannot compose (the native apps, a tab on an older
+ * Frames for connections that cannot compose or page views (older native apps, a tab on an older
  * bundle): they render exactly the HTML they are sent, so each frame goes to them
  * composed, and goes again when the canvas's tokens or a component's rules change
  * what was composed into it. What a connection was last sent is remembered per
@@ -25,8 +27,6 @@ export interface LegacyFrame<F extends WireFrame = WireFrame> {
   key: string
 }
 
-const keyOf = (shared: string) => createHash('sha1').update(shared).digest('base64')
-
 /** The frame with its composed document, and the key of what was supplied to it. */
 export function legacyFrame<F extends WireFrame>(
   canvas: Canvas | undefined,
@@ -35,10 +35,10 @@ export function legacyFrame<F extends WireFrame>(
 ): LegacyFrame<F> {
   if (!canvas || !carriesHtml(frame)) return { frame, key: '' }
   const source = frame.html as string
-  const composed = composeFrame(source, resourcesOf(canvas), options)
+  const composed = composeLegacy(source, resourcesOf(canvas), options)
   return {
     frame: composed.html === source ? frame : (withHtml(frame as unknown as Frame, composed.html) as unknown as F),
-    key: keyOf(composed.shared),
+    key: composed.key,
   }
 }
 
@@ -76,63 +76,170 @@ function changedTokens(canvas: Canvas): ReadonlySet<string> | 'all' {
   for (const name of new Set([...before.values.keys(), ...now.values.keys()]))
     if (before.values.get(name) !== now.values.get(name)) changed.add(name)
   /* dependents, through either side's values: a token that stopped aliasing a changed one changed too */
-  for (let grew = true; grew;) {
-    grew = false
+  // Set iteration also visits aliases discovered along the way.
+  for (const other of changed)
     for (const values of [before.values, now.values])
-      for (const [name, text] of values) {
-        if (changed.has(name) || ![...changed].some((other) => text.includes(other))) continue
-        changed.add(name)
-        grew = true
-      }
-  }
+      for (const [name, text] of values) if (!changed.has(name) && text.includes(other)) changed.add(name)
   return changed
 }
 
 export type SharedChange = { tokens: true } | { componentId: string }
 
-const instanceOf = (id: string) => ` ${DOOP_ATTR.instance}="${id}"`
+const render = frameThread<Parameters<typeof restyle>[0], ReturnType<typeof restyle>>(
+  new URL('./legacyRestyleWorker.ts', import.meta.url),
+)
 
-/** Can this change reach what is composed into the frame? A string check, so a frame it
- *  cannot reach is never composed. Over-inclusive (a name is matched as a substring). */
-function reaches(html: string, names: ReadonlySet<string> | 'all', components: readonly ComponentDef[]): boolean {
-  const named = (text: string) =>
-    names === 'all' ? text.includes('var(') : [...names].some((name) => text.includes(name))
-  if (named(html)) return true
-  if (!html.includes(DOOP_ATTR.instance)) return false
-  return components.some((def) => named(def.css) && html.includes(instanceOf(def.id)))
+interface Job {
+  changes: LegacyChanges
+  revision: number
+  done?: Promise<void>
 }
 
-/**
- * The loaded frames whose composed document a shared-style change altered for at least
- * one of `viewers`, each composed once, with the viewers to send it to (their `sent`
- * entry is brought up to date). A frame a viewer was never sent with its HTML is not its.
- */
-export function restyledFrames<V extends { sent: SentFrames }>(
+interface Delivery<V> {
+  canvas(id: string): Canvas | undefined
+  viewers(id: string): V[]
+  streaming(id: string): boolean
+  send(frame: Frame, to: V[], actor: Actor): void
+  failed(id: string): void
+}
+
+// A move or deletion can change a frame's index between turns.
+function frameAt(canvas: Canvas, id: string, index: number) {
+  return canvas.frames[index]?.id === id ? canvas.frames[index] : canvas.frames.find((frame) => frame.id === id)
+}
+
+interface Input {
+  frameId: string
+  index: number
+  source: string
+  version?: symbol
+}
+
+function takeBatch(
   canvas: Canvas,
-  change: SharedChange,
-  viewers: readonly V[],
-  skip: (frame: Frame) => boolean = () => false,
-): { frame: Frame; to: V[] }[] {
-  if (!viewers.length) return []
-  const names = 'tokens' in change ? changedTokens(canvas) : undefined
-  if (names !== undefined && names !== 'all' && !names.size) return []
-  const components = canvas.components ?? []
-  const restyled: { frame: Frame; to: V[] }[] = []
-  for (const frame of canvas.frames) {
-    if (!htmlLoaded(frame) || skip(frame)) continue
-    if (!viewers.some((viewer) => viewer.sent.has(frame.id))) continue
-    const reached =
-      'componentId' in change
-        ? frame.html.includes(instanceOf(change.componentId))
-        : reaches(frame.html, names!, components)
-    if (!reached) continue
-    const composed = legacyFrame(canvas, frame)
-    const to = viewers.filter((viewer) => {
-      const before = viewer.sent.get(frame.id)
-      return before !== undefined && before !== composed.key
-    })
-    for (const viewer of to) viewer.sent.set(frame.id, composed.key)
-    if (to.length) restyled.push({ frame: composed.frame, to })
+  pending: Map<string, number>,
+  viewers: { sent: SentFrames }[],
+  streaming: (id: string) => boolean,
+) {
+  const batch: Input[] = []
+  let size = 0
+  const deadline = performance.now() + 4
+  for (const [frameId, index] of pending) {
+    pending.delete(frameId)
+    const frame = frameAt(canvas, frameId, index)
+    if (frame && htmlLoaded(frame) && !streaming(frameId) && viewers.some((v) => v.sent.has(frameId))) {
+      const source = frame.html
+      batch.push({ frameId, index, source, version: resident(frame)?.key })
+      size += source.length
+    }
+    // Reading a compact frame can itself expand it. Yield even when most
+    // of the canvas is skipped, and always make progress on a large frame.
+    if (batch.length >= 32 || size >= batchChars || performance.now() >= deadline) break
   }
-  return restyled
+  return batch
+}
+
+function workerSnapshot(canvas: Canvas, changes: LegacyChanges) {
+  const resources = resourcesOf(canvas)
+  return {
+    changes,
+    // Only the fields composeFrame reads. In particular, leave revision history behind.
+    resources: {
+      ...resources,
+      components: resources.components.map(({ id, name, status, createdAt, template, css, head }) => ({
+        id,
+        name,
+        status,
+        createdAt,
+        template,
+        css,
+        head,
+      })),
+    },
+  }
+}
+
+let nextJobId = 0
+
+/** One outstanding batch per room. A burst merges into one set of changes,
+ * including a change that arrives while the worker is composing. Keep only ids
+ * between turns. Revisit earlier frames after the ones already waiting. */
+export function legacyRestyles<V extends { sent: SentFrames }>(delivery: Delivery<V>) {
+  const jobs = new Map<string, Job>()
+
+  async function drain(id: string, job: Job) {
+    const pending = new Map<string, number>()
+    const jobId = ++nextJobId
+    let revision = 0
+    let sentRevision = 0
+    try {
+      do {
+        await nextTurn()
+        const viewers = delivery.viewers(id)
+        const canvas = delivery.canvas(id)
+        if (!viewers.length || !canvas) return
+        if (revision !== job.revision) {
+          canvas.frames.forEach((frame, index) => pending.set(frame.id, index))
+          revision = job.revision
+        }
+        const batch = takeBatch(canvas, pending, viewers, delivery.streaming)
+        if (!batch.length) continue
+        const input = { jobId, sources: batch.map((item) => item.source) }
+        // The first batch of a revision carries the styles. Later batches
+        // reuse them, including when a large reply split the previous batch.
+        let results = sentRevision === revision ? await render(input) : null
+        if (!results && revision === job.revision) {
+          sentRevision = revision
+          results = await render({ ...input, snapshot: workerSnapshot(canvas, job.changes) })
+          if (!results) throw new Error('Legacy restyle worker lost its snapshot')
+        }
+        // A newer shared change covers this batch too. Never send a stale
+        // document or advance anyone's key for one we didn't send.
+        if (!results || revision !== job.revision) continue
+        if (delivery.canvas(id) !== canvas) return
+        const current = delivery.viewers(id)
+        if (!current.length) return
+        for (const { frameId, index } of batch.slice(results.length)) pending.set(frameId, index)
+        results.forEach((result, i) => {
+          if (!result) return
+          const { frameId, index, source, version } = batch[i]!
+          const frame = frameAt(canvas, frameId, index)
+          if (!frame || !htmlLoaded(frame) || delivery.streaming(frameId)) return
+          if (resident(frame)?.key !== version || (!version && frame.html !== source)) return
+          const to = current.filter((viewer) => viewer.sent.has(frameId) && viewer.sent.get(frameId) !== result.key)
+          if (!to.length) return
+          delivery.send(withHtml(frame, result.html), to, result.actor)
+          for (const viewer of to) viewer.sent.set(frameId, result.key)
+        })
+      } while (revision !== job.revision || pending.size)
+    } catch (error) {
+      // Rejoin for a fresh init instead of leaving stale styles or repeating
+      // a failed worker's entire workload on the server thread.
+      console.error('[room] legacy restyle failed', id, error)
+      delivery.failed(id)
+    } finally {
+      jobs.delete(id)
+      if (sentRevision)
+        await render({ jobId, release: true }).catch((error) => console.error('[room] restyle cleanup failed', error))
+    }
+  }
+
+  return (id: string, change: SharedChange, actor: Actor) => {
+    if (!delivery.viewers(id).length) return
+    const canvas = delivery.canvas(id)
+    if (!canvas) return
+    const names = 'tokens' in change ? changedTokens(canvas) : undefined
+    if (names && names !== 'all' && !names.size) return
+    const job: Job = jobs.get(id) ?? { changes: { components: new Map(), tokens: new Map() }, revision: 0 }
+    const edit = { actor, order: ++job.revision }
+    if ('componentId' in change) job.changes.components.set(change.componentId, edit)
+    // A theme change reaches every document or component rule that reads a variable.
+    else if (names === 'all') job.changes.tokens.set('var(', edit)
+    else if (names) for (const name of names) job.changes.tokens.set(name, edit)
+    if (!job.done) {
+      jobs.set(id, job)
+      job.done = detached(() => drain(id, job))
+    }
+    return job.done
+  }
 }

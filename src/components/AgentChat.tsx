@@ -5,6 +5,7 @@ import { cn } from '@/lib/utils'
 import { useT } from '@/lib/i18n'
 import { AgentIcon } from './AgentIcon'
 import { DotMatrix } from './ui/dot-matrix'
+import { Tooltip } from './ui/tooltip'
 import { Markdown } from './Markdown'
 import { chatTurns, chatTurnsKey, type ChatTurn } from '../lib/agentChat'
 
@@ -63,10 +64,19 @@ function ChatExchange({ turn }: { turn: ChatTurn }) {
         <p className="text-caption text-ink-faint">{t('panels.chatQueued')}</p>
       ) : (
         <div className="flex flex-col gap-1 text-body text-ink-soft">
-          <span className="flex items-center gap-1.5 font-medium text-ink">
-            <AgentIcon name={turn.agentName} size={14} />
-            {turn.agentName}
-          </span>
+          {/* the model the answer ran on, for whoever asks: on hover or focus of the name */}
+          <Tooltip label={turn.ranOn && t('panels.chatRanOn', { model: turn.ranOn })} side="bottom" align="start">
+            <span
+              tabIndex={turn.ranOn ? 0 : undefined}
+              className={cn(
+                'flex items-center gap-1.5 self-start font-medium text-ink',
+                turn.ranOn && 'underline decoration-line decoration-dotted underline-offset-[3px]',
+              )}
+            >
+              <AgentIcon name={turn.agentName} size={14} />
+              {turn.agentName}
+            </span>
+          </Tooltip>
           <AgentAnswer turn={turn} />
         </div>
       )}

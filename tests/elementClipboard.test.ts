@@ -7,6 +7,7 @@ import {
   copyPicked,
   writePickedClipboard,
   hasElementClip,
+  pasteFrameClip,
   pasteLayer,
 } from '../src/lib/elementClipboard'
 import { copyFrames, hasFrameClip } from '../src/lib/frameClipboard'
@@ -56,6 +57,7 @@ const shape: Frame = {
 describe('standalone element copy', () => {
   beforeEach(() => {
     createFrame.mockClear()
+    useStore.setState({ pendingFrames: {} })
     useStore.getState().setCanvas({ id: 'c', name: 'Canvas', frames: [frame, shape], createdAt: 0, updatedAt: 0 })
   })
 
@@ -73,6 +75,92 @@ describe('standalone element copy', () => {
     expect(copyPicked(frame, ['#source'])).toBe(true)
     expect(hasElementClip()).toBe(true)
     expect(hasFrameClip()).toBe(false)
+  })
+
+  it('uses the copied shape after a cut and keeps its size, rotation and scoped styles', () => {
+    const html =
+      '<style>#tag{color:red}</style><body data-doop-canvas-element="true"><div id="tag" data-doop-id="original">Hi</div></body>'
+    copyFrames([{ ...shape, html, width: 80, height: 40, rotation: 30 }])
+    useStore.getState().removeFrame(shape.id)
+    pasteFrameClip('c', frame)
+    const result = useStore.getState().canvas!.frames[0]!.html
+    const copy = new DOMParser().parseFromString(result, 'text/html').querySelector<HTMLElement>('#tag-copy')!
+    expect(copy.style.left).toBe('110px')
+    expect(copy.style.top).toBe('80px')
+    expect(copy.style.getPropertyValue('rotate')).toBe('30deg')
+    expect(copy.hasAttribute('data-doop-id')).toBe(false)
+    expect(result).toContain('color: red')
+    expect(createFrame).not.toHaveBeenCalled()
+  })
+
+  it.each(['locked', 'hidden', 'loading'])('pastes onto the canvas when the target is %s', (condition) => {
+    copyFrames([shape])
+    if (condition === 'loading') useStore.setState({ pendingFrames: { [frame.id]: true } })
+    else useStore.getState().patchFrameLocal(frame.id, { [condition]: true })
+    pasteFrameClip('c', frame)
+    expect(useStore.getState().canvas!.frames[0]!.html).toBe(frame.html)
+    expect(createFrame).toHaveBeenCalledTimes(1)
+    expect(createFrame.mock.calls[0]![1].html).toBe(shape.html)
+  })
+
+  it('clips a cropped picture at its original bounds inside the frame', () => {
+    const html =
+      '<body data-doop-canvas-element="true"><img data-doop-drawing="image" style="position:absolute;left:-50%;top:0;width:200%;height:100%;object-fit:cover"></body>'
+    copyFrames([{ ...shape, html, width: 100, height: 60 }])
+    pasteFrameClip('c', frame)
+    const result = useStore.getState().canvas!.frames[0]!.html
+    const img = new DOMParser().parseFromString(result, 'text/html').querySelector('img')!
+    expect(img.style.left).toBe('-50%')
+    expect(img.style.width).toBe('200%')
+    expect(img.parentElement!.style.overflow).toBe('hidden')
+    expect(img.parentElement!.style.width).toBe('100px')
+    expect(img.parentElement!.style.height).toBe('60px')
+  })
+
+  it('centres standalone shapes together and keeps their styles separate even with identical ids', async () => {
+    const tag = (color: string) =>
+      `<style>#tag{color:${color}}</style><body data-doop-canvas-element="true"><div id="tag">${color}</div></body>`
+    copyFrames([
+      { ...shape, html: tag('red'), x: 90, y: -40, width: 60, height: 40 },
+      { ...shape, id: 'other', html: tag('blue'), x: 10, y: 20, width: 40, height: 20 },
+    ])
+    pasteFrameClip('c', frame)
+    const html = useStore.getState().canvas!.frames[0]!.html
+    const doc = new DOMParser().parseFromString(html, 'text/html')
+    const copies = [...doc.querySelectorAll<HTMLElement>('[id^="tag"]')]
+    expect(copies.map((el) => [el.textContent, el.style.left, el.style.top, el.style.width, el.style.height])).toEqual([
+      ['red', '160px', '60px', '60px', '40px'],
+      ['blue', '80px', '120px', '40px', '20px'],
+    ])
+    expect(copies.map((el) => el.id)).toEqual(['tag-copy', 'tag-copy-2'])
+    const styles = [...doc.querySelectorAll('style')].map((el) => el.textContent)
+    expect(styles).toEqual([
+      expect.stringMatching(/#tag-copy\b.*color: red/s),
+      expect.stringMatching(/#tag-copy-2.*color: blue/s),
+    ])
+    expect(useStore.getState().selectedElements).toEqual(['#tag-copy', '#tag-copy-2'])
+    expect(createFrame).not.toHaveBeenCalled()
+    await undo()
+    expect(useStore.getState().canvas!.frames[0]!.html).toBe(frame.html)
+  })
+
+  it('keeps a mixed copy of shapes and whole frames together on the canvas', () => {
+    copyFrames([shape, frame])
+    pasteFrameClip('c', frame)
+    expect(createFrame).toHaveBeenCalledTimes(2)
+    expect(useStore.getState().canvas!.frames[0]!.html).toBe(frame.html)
+  })
+
+  it('pastes an unmeasured layer beside a standalone shape without copying comment anchors', async () => {
+    const html = '<style>.tag{color:red}</style><p class="tag" data-doop-id="a"><b data-doop-id="b">Hi</b></p>'
+    copyLayer({ ...frame, html }, '.tag')
+    expect(pasteLayer(shape, standaloneSelector(shape))).toBe(true)
+    await vi.waitFor(() => expect(useStore.getState().selectedIds).toEqual(['new']))
+    const copy = createFrame.mock.calls[0]![1]
+    expect(copy).toMatchObject({ width: 120, height: 120 })
+    expect(copy.html).toContain('color: red')
+    expect(copy.html).not.toContain('data-doop-id')
+    expect(useStore.getState().canvas!.frames[1]!.html).toBe(shape.html)
   })
 
   it('duplicates a picked standalone shape as a second element on the canvas', async () => {

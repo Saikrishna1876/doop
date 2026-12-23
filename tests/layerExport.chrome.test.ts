@@ -70,6 +70,8 @@ function pngSize(buf: Buffer): { width: number; height: number } {
 
 beforeEach(() => {
   vi.restoreAllMocks()
+  /* in memory, as the tool's entry point opens it */
+  store.init([CANVAS])
   vi.spyOn(store, 'getCanvas').mockImplementation((id: string) => (id === CANVAS.id ? CANVAS : undefined))
   vi.spyOn(store, 'getFrame').mockImplementation((id: string) => CANVAS.frames.find((f) => f.id === id))
 })

@@ -36,7 +36,6 @@ interface FrameCommentsProps {
   anchor: ProbeHit | null
   editing: boolean
   textFormat: TextFormatState
-  setProbe: (hit: ProbeHit | null) => void
   closePopovers: () => void
 }
 
@@ -49,12 +48,11 @@ export function FrameComments({
   anchor,
   editing,
   textFormat,
-  setProbe,
   closePopovers,
 }: FrameCommentsProps) {
   const t = useT()
   const { html, runtimeReady, runtimeDocument } = frameDocument
-  const { frameComments, comments, openThread, setOpenThread, composing, setComposing } = threads
+  const { frameComments, comments, openThread, composing, setComposing } = threads
   const popoverLayer = useContext(FramePopoverLayer)
   /* the composer and the text formatting bar are drawn in the Stage's layer
      above its overlays, inside a copy of this frame's box (and turn), so their
@@ -110,11 +108,7 @@ export function FrameComments({
             open={open}
             left={pos.x}
             top={pos.y}
-            onToggle={() => {
-              setProbe(null)
-              setComposing(false)
-              setOpenThread(open ? null : c.id)
-            }}
+            onToggle={() => useStore.getState().setOpenCommentThread(open ? null : c.id)}
           >
             <CommentThread
               thread={thread}
@@ -134,7 +128,7 @@ export function FrameComments({
                   .resolveComment(c.id)
                   .then(() => posthog.capture('element_comment_resolved'))
                   .catch(noticeFailure(t('stage.resolveFailed')))
-                setOpenThread(null)
+                useStore.getState().setOpenCommentThread(null)
               }}
               onRetry={(id) =>
                 api.retryComment(id).catch((err) => {

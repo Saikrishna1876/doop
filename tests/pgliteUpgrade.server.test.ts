@@ -45,11 +45,17 @@ function legacy(dir: string): PGlite {
 }
 
 const versionOf = (dir: string) => readFileSync(path.join(dir, 'PG_VERSION'), 'utf8').trim()
-/** No progress lines, and COPYs small enough that the seeded table takes many. */
-const quiet = { log: () => undefined, pieceBytes: 256 * 1024 }
+/** No progress lines, and COPYs of one page each (a page is 8 KB, and a table's bytes per page are
+ *  never fewer), so the seeded table goes over in as many pieces as it has pages. */
+const quiet = { log: () => undefined, pieceBytes: 8 * 1024 }
 
 /** Text COPY has to carry these through: its own escapes, a lone end-of-data marker, non-Latin-1. */
 const AWKWARD = "tab\there, back\\slash, \\N, quote's, 日本語 ✓\n\\.\nlast line\r\n"
+
+/** Small rows in the seeded table: some 30 pages of them */
+const SMALL_ROWS = 2000
+/** Rows of 64,000 characters of hex, which does not compress: TOAST stores them aside as they are */
+const BIG_ROWS = 2
 
 /** A small PostgreSQL 18 database that still has what an upgrade can get wrong: a sequence, a
  *  jsonb column, a generated column, an index, a foreign key, an empty table, and a table
@@ -78,11 +84,24 @@ async function buildSmall(dir: string): Promise<void> {
      text that does not compress) */
   await old.exec(`
     INSERT INTO notes (id, author_id, body)
-    SELECT 'n' || g, 3, 'note ' || g || repeat(' é', g % 40) FROM generate_series(1, 20000) g;
+    SELECT 'n' || g, 3, 'note ' || g || repeat(' é', g % 40) FROM generate_series(1, ${SMALL_ROWS}) g;
     INSERT INTO notes (id, author_id, body)
-    SELECT 'big' || g, 2, (SELECT string_agg(md5(g::text || ':' || i::text), '') FROM generate_series(1, 9000) i)
-      FROM generate_series(1, 6) g;
+    SELECT 'big' || g, 2, (SELECT string_agg(md5(g::text || ':' || i::text), '') FROM generate_series(1, 2000) i)
+      FROM generate_series(1, ${BIG_ROWS}) g;
   `)
+  /* the shape the copy has to get through, checked rather than assumed: a table that takes many
+     COPYs (one per page, at quiet's piece size), and its large rows stored aside uncompressed */
+  const shape = (
+    await old.query<{ pages: number; toast: number; aside: number }>(`
+      SELECT pg_relation_size(c.oid)::int / current_setting('block_size')::int AS pages,
+             pg_relation_size(c.reltoastrelid)::int AS toast,
+             (SELECT count(*)::int FROM notes
+               WHERE id LIKE 'big%' AND pg_column_compression(body) IS NULL AND pg_column_size(body) = length(body)) AS aside
+        FROM pg_class c WHERE c.relname = 'notes'`)
+  ).rows[0]
+  expect(shape?.pages).toBeGreaterThanOrEqual(20)
+  expect(shape?.toast).toBeGreaterThan(2 * 64_000)
+  expect(shape?.aside).toBe(BIG_ROWS)
   await old.close()
 }
 
@@ -187,7 +206,7 @@ describe('a PGlite 0.5 data directory', { timeout: 90_000 }, () => {
     const { data, pg: dir } = workspace()
     seedSmall(dir)
     const before = await summaryOfLegacy(dir)
-    expect(before.notes).toBe(20_007)
+    expect(before.notes).toBe(SMALL_ROWS + BIG_ROWS + 1)
     /* the sequence is past the row that was deleted */
     expect(before.lastAuthor).toBe('3')
 

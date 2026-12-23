@@ -10,9 +10,32 @@ export interface Row {
   values: number[]
   /** the server's CPU time per round, in ms: steadier than the wall clock on a busy machine */
   cpu?: number
+  /** the share of the row's time the server's event loop was busy, 0 to 1 */
+  busy?: number
+  /** the event loop's worst delay during the row, in ms */
+  delay?: number
 }
 
-/** The server's environment: production's write checks and the memory probe
+/** How the server's event loop fared since the last call: its busy and idle time and its worst
+ *  delay, in ms. */
+export interface Loop {
+  active: number
+  idle: number
+  delay: number
+}
+
+export async function loop(env: Record<string, string>): Promise<Loop> {
+  const res = await fetch(`http://127.0.0.1:${env.BENCH_PROBE_PORT}/loop`)
+  return (await res.json()) as Loop
+}
+
+/** Resolves once the server's component work queue (server/propagation.ts) is empty. */
+export async function propagationIdle(env: Record<string, string>): Promise<void> {
+  const res = await fetch(`http://127.0.0.1:${env.BENCH_PROBE_PORT}/idle`)
+  await res.arrayBuffer()
+}
+
+/** The server's environment: production's write checks, no actors, and the memory probe
  *  (memoryProbe.ts) on a port of its own. */
 export async function benchEnv(): Promise<Record<string, string>> {
   const probe = pathToFileURL(path.join(import.meta.dirname, 'memoryProbe.ts')).href
@@ -21,6 +44,7 @@ export async function benchEnv(): Promise<Record<string, string>> {
     BENCH_PROBE_PORT: String(await freePort()),
     NODE_OPTIONS: `--expose-gc --import=${probe}`,
     DOOP_WRITE_BOUNDARY: '',
+    DURABLE_ACTORS_CONTROL_PLANE_URL: '',
   }
 }
 
@@ -30,11 +54,11 @@ export async function serverCpu(env: Record<string, string>): Promise<number> {
   return ((await res.json()) as { micros: number }).micros / 1000
 }
 
-/** Heap used and RSS of the server, in MB, after a full garbage collection. */
-export async function memory(env: Record<string, string>): Promise<{ heap: number; rss: number }> {
+/** Heap and RSS after GC, plus the process high water mark since boot. All in MiB. */
+export async function memory(env: Record<string, string>): Promise<{ heap: number; rss: number; peakRss: number }> {
   const res = await fetch(`http://127.0.0.1:${env.BENCH_PROBE_PORT}/memory`)
-  const { heapUsed, rss } = (await res.json()) as { heapUsed: number; rss: number }
-  return { heap: heapUsed / 2 ** 20, rss: rss / 2 ** 20 }
+  const { heapUsed, rss, peakRssKiB } = (await res.json()) as { heapUsed: number; rss: number; peakRssKiB: number }
+  return { heap: heapUsed / 2 ** 20, rss: rss / 2 ** 20, peakRss: peakRssKiB / 1024 }
 }
 
 /** One stateless MCP tools/call with an agent key, as agents send them; its text. */
@@ -64,6 +88,8 @@ export async function boots(
 ): Promise<{ server: Server; env: Record<string, string>; rows: Row[] }> {
   const ready: number[] = []
   const cpu: number[] = []
+  const busy: number[] = []
+  const delay: number[] = []
   const heap: number[] = []
   const rss: number[] = []
   for (let i = 0; i < count; i++) {
@@ -74,6 +100,10 @@ export async function boots(
     let used: { heap: number; rss: number }
     try {
       cpu.push(await serverCpu(env))
+      /* the first read covers the process from its start */
+      const booted = await loop(env)
+      busy.push(booted.active / (booted.active + booted.idle))
+      delay.push(booted.delay)
       used = await memory(env)
     } catch (error) {
       await server.stop({ keepData: true })
@@ -87,7 +117,14 @@ export async function boots(
         server,
         env,
         rows: [
-          { name: 'boot to ready', unit: 'ms', values: ready, cpu: median(cpu) },
+          {
+            name: 'boot to ready',
+            unit: 'ms',
+            values: ready,
+            cpu: median(cpu),
+            busy: median(busy),
+            delay: Math.max(...delay),
+          },
           { name: 'heap after boot', unit: 'MB', values: heap },
           { name: 'RSS after boot', unit: 'MB', values: rss },
         ],

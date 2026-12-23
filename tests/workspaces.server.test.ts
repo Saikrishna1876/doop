@@ -6,7 +6,7 @@ import { Client, startServer, type Server } from './harness.ts'
  * Shared workspaces on a self-hosted instance (no Stripe): every workspace
  * is active, membership grants access to every canvas on its top level, and
  * the per-canvas rules keep working around it. Real server, real database.
- * Folders and groups: folders.test.ts.
+ * Folders and groups: folders.server.test.ts.
  */
 
 let server: Server

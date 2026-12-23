@@ -157,4 +157,28 @@ export const stage: Catalog['stage'] = {
   markResolved: 'Marcar esta conversa como resolvida',
   resolveFailed: 'Não foi possível resolver o comentário. Tente novamente.',
   commentFailed: 'Não foi possível publicar seu comentário. Escreva-o novamente.',
+  canvasLoading: 'Carregando canvas…',
+  framesCount: '{count} frames',
+  editComment: 'Editar comentário',
+  commentEdited: 'Editado',
+  keepMentions: 'Mantenha as mesmas menções. Para mencionar outra pessoa, envie uma resposta.',
+  commentChanged: 'O comentário mudou. Cancele e edite de novo para ver o texto atualizado.',
+  editCommentFailed: 'Não foi possível salvar a edição. Tente novamente.',
+
+  /* PostHog */
+  posthogShowClicks: 'Mostrar mapa de calor de cliques do PostHog',
+  posthogShowRageClicks: 'Mostrar cliques de raiva do PostHog',
+  posthogHide: 'Ocultar mapa de calor do PostHog',
+  posthogReadThisFar: '{percent}% dos visitantes leram até aqui',
+  posthogClicksCaption: {
+    one: 'PostHog · {count} clique · {days} dias',
+    other: 'PostHog · {count} cliques · {days} dias',
+  },
+  posthogRageCaption: {
+    one: 'PostHog · {count} clique de raiva · {days} dias',
+    other: 'PostHog · {count} cliques de raiva · {days} dias',
+  },
+  posthogNoClicks: 'O PostHog não tem cliques em {page} com uma largura parecida em {days} dias',
+  posthogNoRageClicks: 'O PostHog não tem cliques de raiva em {page} com uma largura parecida em {days} dias',
+  posthogHeatmapFailed: 'Não foi possível carregar o mapa de calor do PostHog',
 }

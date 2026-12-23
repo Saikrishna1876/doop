@@ -1,22 +1,22 @@
-import { loadCanvas } from '../middleware/canvasLoading.ts'
 import { geminiCloudWorkerFor } from '../geminiCloudRuns.ts'
-import express from 'express'
+import type express from 'express'
 import * as actions from '../actions.ts'
 import * as github from '../github.ts'
 import * as githubApp from '../githubApp.ts'
 import * as allowance from '../allowance.ts'
 import { localAgentKindOf } from '../../shared/localAgent.ts'
-import { type GithubImportRunner } from '../../shared/types.ts'
+import type { GithubImportRunner } from '../../shared/types.ts'
 import { readConnections } from '../agentDefaults.ts'
 import { localAgentRuns } from '../localAgentRuns.ts'
 import { requireDurableCanvas } from '../middleware/canvasAccess.ts'
-import { takeImportSlot } from '../middleware/importLimits.ts'
+import { takeImportSlot } from './imports.ts'
+import { loadCanvas } from '../middleware/canvasLoading.ts'
 
-export function mountGithubRoutes(app: express.Express) {
+export function mountGithubRoutes(app: express.Express): void {
   /* ---- GitHub import source: connect a repo, enumerate its screens, land the
-   selected ones as frames. Same durable-access rule as sync keys — the
-   stored PAT is a standing credential, so link-edit visitors must not be
-   able to create or exercise a connection. Tokens never leave the server. */
+     selected ones as frames. Same durable-access rule as sync keys — the
+     stored PAT is a standing credential, so link-edit visitors must not be
+     able to create or exercise a connection. Tokens never leave the server. */
 
   app.get('/api/canvases/:id/github', loadCanvas, async (req, res) => {
     const c = await requireDurableCanvas(req, res, req.params.id)
@@ -32,7 +32,7 @@ export function mountGithubRoutes(app: express.Express) {
     if (!c) return
     try {
       /* app mode: a signed pass from the install round-trip stands in for the
-       token, binding the GitHub App installation to this canvas */
+         token, binding the GitHub App installation to this canvas */
       let grants: githubApp.InstallationGrant[] | undefined
       if (typeof req.body?.pass === 'string') {
         grants = githubApp.redeemInstallPass(req.body.pass, c.id)
@@ -53,9 +53,9 @@ export function mountGithubRoutes(app: express.Express) {
   })
 
   /* ---- GitHub App install flow: click Connect on the canvas, pick repos on
-   GitHub's install screen, land back on the canvas with a repo picker. The
-   signed state/pass pair keeps guessable installation ids from being bound
-   to canvases that never started an install (server/githubApp.ts). */
+     GitHub's install screen, land back on the canvas with a repo picker. The
+     signed state/pass pair keeps guessable installation ids from being bound
+     to canvases that never started an install (server/githubApp.ts). */
 
   app.get('/api/github/app', (req, res) => {
     res.json({ enabled: githubApp.appEnabled(), slug: githubApp.appSlug() })
@@ -66,13 +66,13 @@ export function mountGithubRoutes(app: express.Express) {
     if (!c) return
     if (!githubApp.appEnabled()) return res.status(400).json({ error: 'the GitHub App is not configured' })
     /* authorize first: it finds installations the user already has, so a new
-     canvas skips the install screen (see the setup callback) */
+       canvas skips the install screen (see the setup callback) */
     res.json({ url: githubApp.oauthBounceUrl(githubApp.signFindState(c.id, req.user!.id)) })
   })
 
   /* "Add repositories on GitHub" from the repo picker: a plain link the
-   picker opens in a new tab, straight to the install screen with a state
-   for this canvas, so a fresh install on another account returns here too. */
+     picker opens in a new tab, straight to the install screen with a state
+     for this canvas, so a fresh install on another account returns here too. */
   app.get('/api/canvases/:id/github/app/install', loadCanvas, async (req, res) => {
     const c = await requireDurableCanvas(req, res, req.params.id)
     if (!c) return
@@ -81,19 +81,19 @@ export function mountGithubRoutes(app: express.Express) {
   })
 
   /* GitHub's post-install redirect (the app's callback URL, with "request
-   user authorization during installation" on). Verifies the state minted at
-   start AND that the OAuth code's user actually owns the installation —
-   installation ids are guessable, and without the ownership proof a valid
-   state could bind someone else's installation. The same user token lists
-   the repos GitHub lets THIS user reach through it (an org installation
-   covers more than one member may see); that snapshot is what the pass
-   stands for. Then swaps state for the pass and returns to the canvas,
-   where the import modal shows the repo picker. */
+     user authorization during installation" on). Verifies the state minted at
+     start AND that the OAuth code's user actually owns the installation —
+     installation ids are guessable, and without the ownership proof a valid
+     state could bind someone else's installation. The same user token lists
+     the repos GitHub lets THIS user reach through it (an org installation
+     covers more than one member may see); that snapshot is what the pass
+     stands for. Then swaps state for the pass and returns to the canvas,
+     where the import modal shows the repo picker. */
   app.get('/api/github/app/setup', async (req, res) => {
     const rawState = String(req.query.state ?? '')
     const code = String(req.query.code ?? '')
     /* failures land back on the canvas with a visible reason — a silent
-     homepage redirect reads as "nothing happened" */
+       homepage redirect reads as "nothing happened" */
     const fail = (canvasId: string, reason: string) =>
       res.redirect(`/c/${encodeURIComponent(canvasId)}?ghError=${encodeURIComponent(reason)}`)
     const succeed = (canvasId: string, grants: githubApp.InstallationGrant[]) =>
@@ -102,7 +102,7 @@ export function mountGithubRoutes(app: express.Express) {
       )
 
     /* return leg of Connect's authorize step: the installations this GitHub
-     user already has go straight to the repo picker; none, on to install */
+       user already has go straight to the repo picker; none, on to install */
     const find = githubApp.verifyFindState(rawState)
     if (find) {
       if (!code) return fail(find.canvasId, 'GitHub authorization was cancelled — connect again when you’re ready')
@@ -117,7 +117,7 @@ export function mountGithubRoutes(app: express.Express) {
     }
 
     /* return leg of the already-installed bounce: the authorize round-trip
-     produced the code the configure screen didn't */
+       produced the code the configure screen didn't */
     const oauth = githubApp.verifyOauthState(rawState)
     if (oauth) {
       try {
@@ -136,8 +136,8 @@ export function mountGithubRoutes(app: express.Express) {
       return fail(state.canvasId, 'GitHub sent no installation back — try connecting again')
 
     /* app already installed on that account: GitHub showed the configure
-     screen and returned WITHOUT an OAuth code — bounce through authorize
-     (instant for an already-authorized user) purely to get one */
+       screen and returned WITHOUT an OAuth code — bounce through authorize
+       (instant for an already-authorized user) purely to get one */
     if (!code) return res.redirect(githubApp.oauthBounceUrl(githubApp.signOauthState(state.canvasId, installationId)))
 
     try {
@@ -189,7 +189,6 @@ export function mountGithubRoutes(app: express.Express) {
 
   /* one import at a time per repo connection — see the route */
   const connectionLocks = new Map<string, Promise<unknown>>()
-
   async function withConnectionLock<T>(connectionId: string, fn: () => Promise<T>): Promise<T> {
     const previous = connectionLocks.get(connectionId) ?? Promise.resolve()
     const run = previous.then(fn, fn)
@@ -223,35 +222,35 @@ export function mountGithubRoutes(app: express.Express) {
       return res.status(400).json({ error: 'pick components or screens, or enable the design-system extraction' })
     try {
       /* the selection is resolved against a manifest computed right now — see
-       matchSelection for why the client never dictates paths */
+         matchSelection for why the client never dictates paths */
       const { screens, rejected } = rawScreens.length
         ? github.matchSelection((await github.analyzeConnection(conn)).screens, rawScreens)
         : { screens: [], rejected: [] }
       const input = { connectionId: conn.id, repo: conn.repo, screens, designSystem }
       /* plan → gate → queue runs one import at a time per connection, so two
-       overlapping imports of the same screens cannot both pass the plan and
-       both pay while only one queues */
+         overlapping imports of the same screens cannot both pass the plan and
+         both pay while only one queues */
       const outcome = await withConnectionLock(conn.id, async () => {
         const planned = (await actions.planRepoCards(c.id, input)).length
         const waiting = (await actions.waitingOutsideCards(c.id, req.user!.id)).some(
           (card) => card.payload?.connectionId === conn.id,
         )
         /* nothing new to queue (all rejected, or already on the board) and none
-         waiting to hand over costs nothing */
+           waiting to hand over costs nothing */
         if (!planned && !waiting) return { cards: [] as string[] }
         /* the import is the Doop Agent's work, card by card — same gate as a card
-         typed on the board: a free task, or the requester's own model account */
+           typed on the board: a free task, or the requester's own model account */
         const gate = await allowance.consumeResidentTask(req.user!.id)
         if (gate.ok) {
           /* a plan connected since an import queued for their own agent: the
-           cards still waiting go to the Doop Agent now */
+             cards still waiting go to the Doop Agent now */
           const handedOver = await actions.handRepoCardsToDoop(c.id, conn.id, req.user!.id)
           if (!planned) await allowance.refundResidentTask(gate, req.user!.id)
           const cards = planned ? await actions.addRepoCards(c.id, input, req.user!.name, req.user!.id) : []
           return { cards: cards.map((card) => card.id), handedOver }
         }
         /* no Doop Agent plan, but an agent of their own over MCP (Claude Code,
-         Codex…): the cards wait for it, the server reads the repo for it */
+           Codex…): the cards wait for it, the server reads the repo for it */
         if (gate.connected) {
           const cards = planned
             ? await actions.addRepoCards(c.id, { ...input, outside: true }, req.user!.name, req.user!.id)

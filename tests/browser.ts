@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { cpSync, mkdtempSync, rmSync } from 'node:fs'
+import { cpSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
@@ -10,11 +10,12 @@ import { findBrowserPath, launchBrowser } from '../server/screenshot.ts'
 
 /**
  * Shared rig for the tests that drive a real Chromium: ONE browser and ONE
- * server for the fixtures, started by tests/globalSetup.ts before any worker
- * runs.
+ * server for the fixtures, started by tests/globalSetup.browser.ts before any
+ * worker runs.
  *
  * The server hands out a production build of the fixtures (and of the app's
- * own index.html), made once per run by tests/fixtures.vite.config.ts. A page
+ * own index.html), made by tests/fixtures.vite.config.ts once per run, and
+ * kept between local runs while nothing it is made from changes. A page
  * is a few bundled files, so a load costs much the same on a 2-vCPU CI runner
  * as it does here, and it is the code that ships. A dev server would serve
  * the app as hundreds of unbundled modules, a second or two per load on CI,
@@ -55,29 +56,24 @@ const NAVIGATION_TIMEOUT_MS = 30_000
 const STEP_TIMEOUT_MS = 15_000
 
 /**
- * Build every fixture and the app into a fresh directory outside the tree.
- * Vite runs as its own process because a production build is decided by
- * NODE_ENV, which vitest has already set to `test` in this one. What the
- * fixtures fetch by path at run time (a stylesheet, an image) is not part of
- * the bundle, so those files are copied next to the built pages.
+ * Build every fixture and the app into `dir`, outside the tree (the run's
+ * setup picks it and keeps it between local runs: keptBuild() in
+ * tests/globalSetup.server.ts). Vite runs as its own process because a
+ * production build is decided by NODE_ENV, which vitest has already set to
+ * `test` in this one. What the fixtures fetch by path at run time (a
+ * stylesheet, an image) is not part of the bundle, so those files are copied
+ * next to the built pages.
  */
-async function buildFixtures(): Promise<string> {
-  const dir = mkdtempSync(path.join(tmpdir(), 'doop-test-fixtures-'))
-  try {
-    await promisify(execFile)(
-      process.execPath,
-      ['node_modules/vite/bin/vite.js', 'build', '--config', 'tests/fixtures.vite.config.ts', '--outDir', dir],
-      { env: { ...process.env, NODE_ENV: 'production' } },
-    )
-    cpSync(FIXTURES, path.join(dir, FIXTURES), {
-      recursive: true,
-      filter: (source) => !/\.(html|ts)$/.test(source),
-    })
-    return dir
-  } catch (error) {
-    rmSync(dir, { recursive: true, force: true })
-    throw error
-  }
+export async function buildFixtures(dir: string): Promise<void> {
+  await promisify(execFile)(
+    process.execPath,
+    ['node_modules/vite/bin/vite.js', 'build', '--config', 'tests/fixtures.vite.config.ts', '--outDir', dir],
+    { env: { ...process.env, NODE_ENV: 'production' } },
+  )
+  cpSync(FIXTURES, path.join(dir, FIXTURES), {
+    recursive: true,
+    filter: (source) => !/\.(html|ts)$/.test(source),
+  })
 }
 
 export interface BuiltServer {
@@ -116,22 +112,22 @@ export interface BrowserRig {
   close(): Promise<void>
 }
 
-/** Launch the browser and build and serve the fixtures, then load one page so
- *  the browser's first render is behind it before tests start. */
-export async function startBrowserRig(): Promise<BrowserRig | null> {
+/** Launch the browser and serve the fixtures `built` builds (or finds built),
+ *  then load one page so the browser's first render is behind it before tests
+ *  start. The built folder is the caller's to remove. */
+export async function startBrowserRig(built: () => Promise<string>): Promise<BrowserRig | null> {
   if (!findBrowserPath()) return null
-  const [launched, built] = await Promise.allSettled([launchBrowser(COLD_START_MS), buildFixtures()])
+  const [launched, building] = await Promise.allSettled([launchBrowser(COLD_START_MS), built()])
   const browser = launched.status === 'fulfilled' ? launched.value : null
-  const builtDir = built.status === 'fulfilled' ? built.value : null
+  const builtDir = building.status === 'fulfilled' ? building.value : null
   let server: BuiltServer | null = null
   const close = async () => {
     await browser?.close()
     await server?.close()
-    if (builtDir) rmSync(builtDir, { recursive: true, force: true })
   }
   try {
     if (!browser || !builtDir)
-      throw launched.status === 'rejected' ? launched.reason : (built as PromiseRejectedResult).reason
+      throw launched.status === 'rejected' ? launched.reason : (building as PromiseRejectedResult).reason
     server = await serveBuilt(undefined, builtDir)
     const fixtureOrigin = `${server.origin}/`
     await warmBrowser(browser, fixtureOrigin)
@@ -170,14 +166,14 @@ export interface TestBrowser {
   close(): Promise<void>
 }
 
-/** The run's shared Chromium and built fixtures (tests/runSetup.ts). */
+/** The run's shared Chromium and built fixtures (tests/globalSetup.browser.ts). */
 export function browserRig(): { wsEndpoint: string; fixtureOrigin: string; builtDir: string } {
   const provided = inject('browserRig')
   if (provided === undefined)
     throw new Error(
       'no browser rig in this project: a test file that drives Chromium must be named *.browser.test.ts (see vite.config.ts)',
     )
-  if (!provided) throw new Error('no browser rig: tests/runSetup.ts found no Chromium')
+  if (!provided) throw new Error('no browser rig: tests/globalSetup.browser.ts found no Chromium')
   return provided
 }
 
@@ -295,6 +291,27 @@ export function fixtureUrl(file: string): string {
  * relayed keys, `settled`) is a separate channel, not ordered against these.
  */
 
+/** For fixtures with every frame on screen. While Chromium captures the stage
+ *  to sharpen the frames, a pointer event can hit the stage instead of its
+ *  contents. Wait for the new density as well as the end of the transition,
+ *  since the transition may not have started when the frames first appear. */
+export async function waitForFrameZoom(page: Page, frameCount: number): Promise<void> {
+  await page.waitForFunction(
+    (count) => {
+      const stage = document.querySelector<HTMLElement>('.stage')!
+      const density = Math.ceil(Number(stage.style.getPropertyValue('--zoom')))
+      const docs = [...document.querySelectorAll<HTMLIFrameElement>('iframe[data-doop-frame]')]
+      return (
+        docs.length === count &&
+        docs.every((el) => Number(el.style.zoom || 1) === density) &&
+        !stage.matches(':active-view-transition')
+      )
+    },
+    { timeout: 10_000 },
+    frameCount,
+  )
+}
+
 /** Two animation frames in the page: React has committed the last change and run its effects. */
 export function nextFrames(page: Page): Promise<void> {
   return page.evaluate(
@@ -395,20 +412,4 @@ export async function editingFrame(page: Page, title?: string): Promise<Frame> {
   const frame = await iframe.contentFrame()
   if (!(await frame.$('style[data-v-edit]'))) throw new Error('editingFrame: the outlined frame is not in text editing')
   return frame
-}
-
-/** Wait for the initial camera fit to finish changing the visible iframe's pixel
- * density before sending pointer input at measured screen coordinates. */
-export async function waitForFrameZoom(page: Page, selector: string) {
-  await page.waitForFunction(
-    (selector) => {
-      const frame = document.querySelector<HTMLElement>(selector)
-      const stage = frame?.closest<HTMLElement>('.stage')
-      if (!frame || !stage || stage.style.viewTransitionName) return false
-      const zoom = Number(stage.style.getPropertyValue('--zoom'))
-      return zoom > 0 && Number(frame.style.zoom || 1) === Math.max(1, Math.ceil(zoom - 0.001))
-    },
-    {},
-    selector,
-  )
 }

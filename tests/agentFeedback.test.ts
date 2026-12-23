@@ -1,22 +1,15 @@
-import { beforeAll, expect, it, vi } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import type { drizzle as pgliteDrizzle } from 'drizzle-orm/pglite'
-import { db } from '../server/db/index.ts'
 import { buildMcpServer } from '../server/mcp.ts'
 import { listAgentFeedback, recordAgentFeedback } from '../server/agentFeedback.ts'
 
 vi.mock('../server/db/index.ts', async () => {
-  const { PGlite } = await import('@electric-sql/pglite')
+  const { migratedPglite } = await import('./support/pgliteSnapshot.ts')
   const { drizzle } = await import('drizzle-orm/pglite')
   const schema = await import('../server/db/schema.ts')
-  return { db: drizzle(new PGlite(), { schema }) }
+  return { db: drizzle(await migratedPglite(), { schema }) }
 })
-
-beforeAll(async () => {
-  const { migrate } = await import('drizzle-orm/pglite/migrator')
-  await migrate(db as unknown as ReturnType<typeof pgliteDrizzle>, { migrationsFolder: 'server/db/migrations' })
-}, 30_000)
 
 async function connectAs(userId: string) {
   const server = buildMcpServer('Test Owner', userId)

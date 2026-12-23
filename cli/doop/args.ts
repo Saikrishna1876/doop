@@ -1,56 +1,60 @@
 import { parseArgs } from 'node:util'
 import { OPTIONS, type Flags } from './context.ts'
 
-/*
- * Canvas and frame ids are nanoid's ten characters, whose alphabet has `-`: about one id in 64
- * starts with a dash, and `parseArgs` takes such an id for an option (`doop link -AbCdEfGhI`
- * failed as "Unknown option '-A'"). An id-shaped word that is no option's spelling is read as
- * the argument it is, and one given to an option that takes a value is that option's value.
+type OptionName = keyof typeof OPTIONS
+
+/** The option an argument names (`--out`, `--out=x`, `-o`), if any. */
+function optionNamed(arg: string): OptionName | undefined {
+  if (arg.startsWith('--')) {
+    const name = arg.slice(2).split('=')[0] ?? ''
+    return Object.hasOwn(OPTIONS, name) ? (name as OptionName) : undefined
+  }
+  return (Object.keys(OPTIONS) as OptionName[]).find((name) => {
+    const option = OPTIONS[name]
+    return 'short' in option && arg === `-${option.short}`
+  })
+}
+
+/** How an option is spelled: `--` and a lowercase name (`--out`, `--no-browser`, `--out=x`). */
+const LONG_OPTION = /^--[a-z][a-z-]*(=|$)/
+
+/**
+ * Canvas, frame and component ids are nanoids, and one in 64 starts with `-` (one in 4096 with
+ * `--`): `parseArgs` reads such an id as options (`doop link -Ab3…` is "Unknown option '-A'",
+ * `--canvas -Ab3…` an ambiguous value). So before it reads the line, a value is joined to its
+ * option (`--canvas=-Ab3…`) and every positional goes after `--`, where nothing is an option. An
+ * argument is an option only when it is spelled like one: a long option (`LONG_OPTION`, refused
+ * when unknown) or a single letter (`-o`, `-x`). Anything else that starts with a dash, such as
+ * `-Ab3…` or `--Ab3…`, is a positional.
  */
-
-/** a dash, then nine more id characters: the shape of a canvas or frame id */
-const ID_SHAPED = /^-[\w-]{9}$/
-
-const LONG = new Set(Object.keys(OPTIONS))
-const SHORT = new Map<string, string>(
-  Object.entries(OPTIONS).flatMap(([name, option]) => ('short' in option ? [[option.short, name]] : [])),
-)
-
-function takesValue(name: string | undefined): boolean {
-  return name !== undefined && OPTIONS[name as keyof typeof OPTIONS]?.type === 'string'
-}
-
-/** The option a word spells, if it spells one: `--name` or `--name=…`, or `-x` alone. */
-function optionOf(word: string): { name: string; inline: boolean } | undefined {
-  if (word.startsWith('--')) {
-    const [name = '', ...rest] = word.slice(2).split('=')
-    return LONG.has(name) ? { name, inline: rest.length > 0 } : undefined
-  }
-  const name = word.length === 2 ? SHORT.get(word[1] ?? '') : undefined
-  return name ? { name, inline: false } : undefined
-}
-
-/** The command line as `parseArgs` reads it, but with an id that starts with a dash taken as an id. */
-export function parseCommandLine(argv: string[]): { flags: Flags; positionals: string[] } {
-  const ids = new Map<string, string>()
-  const words: string[] = []
-  let ended = false
-  for (const word of argv) {
-    const previous = words.at(-1)
-    const wanting = !ended && previous !== undefined ? optionOf(previous) : undefined
-    if (word === '--') ended = true
-    else if (!ended && ID_SHAPED.test(word) && !optionOf(word)) {
-      if (wanting && !wanting.inline && takesValue(wanting.name)) {
-        words[words.length - 1] = `--${wanting.name}=${word}`
-        continue
-      }
-      const placeholder = `\u0000${ids.size}`
-      ids.set(placeholder, word)
-      words.push(placeholder)
-      continue
+function separated(argv: string[]): string[] {
+  const options: string[] = []
+  const positionals: string[] = []
+  for (let index = 0; index < argv.length; index++) {
+    const arg = argv[index]!
+    if (arg === '--') {
+      positionals.push(...argv.slice(index + 1))
+      break
     }
-    words.push(word)
+    const name = optionNamed(arg)
+    if (name && OPTIONS[name].type === 'string' && !arg.includes('=')) {
+      const value = argv[index + 1]
+      /* a long option where the value should be is the value left out */
+      if (value === undefined || LONG_OPTION.test(value)) throw new Error(`--${name} takes a value`)
+      options.push(`--${name}=${value}`)
+      index++
+    } else if (name || LONG_OPTION.test(arg) || /^-.$/.test(arg)) options.push(arg)
+    else positionals.push(arg)
   }
-  const { values, positionals } = parseArgs({ args: words, options: OPTIONS, allowPositionals: true, strict: true })
-  return { flags: values, positionals: positionals.map((word) => ids.get(word) ?? word) }
+  return [...options, '--', ...positionals]
+}
+
+export function parseCommandLine(argv: string[]): { flags: Flags; positionals: string[] } {
+  const { values, positionals } = parseArgs({
+    args: separated(argv),
+    options: OPTIONS,
+    allowPositionals: true,
+    strict: true,
+  })
+  return { flags: values, positionals }
 }

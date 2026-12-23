@@ -13,6 +13,9 @@ import { Badge } from './ui/badge'
 import { Note } from './ui/note'
 import { Checkbox } from './ui/checkbox'
 import { CardDescription, CardHeader, CardRow, CardTitle, SettingsCard } from './ui/card'
+import { OnboardingSurvey } from './OnboardingSurvey'
+import { answerLabelKeys } from '../lib/onboardingOptions'
+import type { OnboardingAnswers, OnboardingProfile } from '../../shared/onboarding'
 import { DeleteAccountCard } from './DeleteAccount'
 import { ChangeEmailDialog } from './ChangeEmail'
 import { accountHasPassword } from '../lib/accountPassword'
@@ -73,6 +76,74 @@ function EmailChangeOffer({
 /** The server's message when it sent one, else our own fallback. */
 function errorNotice(message: string | undefined, fallback: PlainMessageKey): Notice {
   return message ? { text: message } : { key: fallback }
+}
+
+function OnboardingSettings() {
+  const t = useT()
+  /* the onboarding questionnaire's answers: shown as a line, redone in the same modal */
+  const [onboarding, setOnboarding] = useState<OnboardingProfile | null>()
+  const [redoing, setRedoing] = useState(false)
+  const surveySession = useRef(0)
+  const [onboardingSaved, setOnboardingSaved] = useState(false)
+  useEffect(() => {
+    let live = true
+    api
+      .onboarding()
+      .then(({ profile }) => live && setOnboarding(profile))
+      .catch(console.error)
+    return () => {
+      live = false
+    }
+  }, [])
+  async function saveOnboarding(answers: OnboardingAnswers) {
+    const session = surveySession.current
+    const { profile } = await api.saveOnboarding(answers)
+    // A dismissed save can finish after the person starts editing again.
+    if (session !== surveySession.current) return
+    setOnboarding(profile)
+    setRedoing(false)
+    setOnboardingSaved(true)
+  }
+  const onboardingLine = onboarding ? answerLabelKeys(onboarding).map((key) => t(key)) : []
+
+  // Only a successful read can distinguish an unanswered survey from a missing response.
+  if (onboarding === undefined) return null
+  return (
+    <>
+      <SettingsCard>
+        <CardHeader>
+          <CardTitle>{t('onboarding.aboutTitle')}</CardTitle>
+          <CardDescription>{t('onboarding.aboutDescription')}</CardDescription>
+        </CardHeader>
+        <CardRow
+          label={t('onboarding.aboutRow')}
+          action={
+            <Button
+              size="sm"
+              onClick={() => {
+                surveySession.current++
+                setRedoing(true)
+              }}
+            >
+              {t('onboarding.aboutUpdate')}
+            </Button>
+          }
+        >
+          <span className="text-body text-ink-soft">
+            {onboardingLine.length ? onboardingLine.join(' · ') : t('onboarding.aboutUnanswered')}
+          </span>
+          {onboardingSaved && <Note tone="success">{t('onboarding.aboutSaved')}</Note>}
+        </CardRow>
+      </SettingsCard>
+      {redoing && (
+        <OnboardingSurvey
+          initial={onboarding ?? undefined}
+          onDone={saveOnboarding}
+          onDismiss={() => setRedoing(false)}
+        />
+      )}
+    </>
+  )
 }
 
 /** The "Your account" pane of /settings: who you are on a canvas, how you
@@ -350,6 +421,8 @@ export function AccountSettings() {
           />
         )}
       </SettingsCard>
+
+      {me && !me.impersonating && <OnboardingSettings key={me.id} />}
 
       <SettingsCard>
         <CardHeader>

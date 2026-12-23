@@ -1,16 +1,15 @@
-import { beforeAll, beforeEach, expect, it, vi } from 'vitest'
-import type { drizzle as pgliteDrizzle } from 'drizzle-orm/pglite'
-import { db } from '../server/db/index.ts'
+import { Piscina } from 'piscina'
+import { beforeEach, expect, it, vi } from 'vitest'
 import type { ComponentDef } from '../shared/components.ts'
 
-/* Boot keeps every canvas and frame in memory but not frame HTML, which
+/* A canvas read into memory keeps its frames but not frame HTML, which
    loads per page (store.loadPages) and is dropped again when the page goes
    idle (store.evictIdle). */
 vi.mock('../server/db/index.ts', async () => {
-  const { PGlite } = await import('@electric-sql/pglite')
+  const { migratedPglite } = await import('./support/pgliteSnapshot.ts')
   const { drizzle } = await import('drizzle-orm/pglite')
   const schema = await import('../server/db/schema.ts')
-  return { db: drizzle(new PGlite(), { schema }) }
+  return { db: drizzle(await migratedPglite(), { schema }) }
 })
 
 const persist = await import('../server/db/persist.ts')
@@ -19,12 +18,19 @@ const { FrameHtmlNotLoadedError, htmlLoaded } = await import('../server/frameHtm
 
 const HOUR = 60 * 60_000
 
-beforeAll(async () => {
-  const { migrate } = await import('drizzle-orm/pglite/migrator')
-  await migrate(db as unknown as ReturnType<typeof pgliteDrizzle>, { migrationsFolder: 'server/db/migrations' })
-})
-
 beforeEach(() => store.setInUse(() => false))
+
+/** An agent signed in as the canvases' owner. */
+async function mcpClient() {
+  const { buildMcpServer } = await import('../server/mcp.ts')
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js')
+  const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js')
+  const client = new Client({ name: 'cold-test', version: '1' })
+  const [a, b] = InMemoryTransport.createLinkedPair()
+  await buildMcpServer('Owner', 'owner').connect(b)
+  await client.connect(a)
+  return client
+}
 
 /** A canvas with two frames written to the database, then booted again:
  *  what the store holds after a restart. */
@@ -34,8 +40,7 @@ async function bootedCanvas(name: string) {
   const second = store.createFrame(canvas.id, { name: 'Second', html: '<p>second</p>' }, 'owner')!
   await persist.saveFrameNow(first)
   await persist.saveFrameNow(second)
-  const { canvases } = await persist.hydrate()
-  store.init(canvases.filter((c) => c.id === canvas.id))
+  store.init([(await persist.readCanvas(canvas.id))!])
   return { canvasId: canvas.id, firstId: first.id, secondId: second.id }
 }
 
@@ -94,10 +99,11 @@ it('drops an idle canvas, but not one held, in use or waiting on a write', async
 
   store.evictIdle(HOUR / 2, at(4))
   expect(store.isLoaded(canvasId)).toBe(false)
-  expect(htmlLoaded(store.getFrame(firstId)!)).toBe(false)
-  expect(store.getFrame(firstId)!.x).toBe(40)
+  /* the canvas left memory with its pages, and is read again with what was written */
+  expect(store.canvasIfLoaded(canvasId)).toBeUndefined()
 
   await store.load(canvasId)
+  expect(store.getFrame(firstId)!.x).toBe(40)
   expect(store.getFrame(firstId)!.html).toBe('<p>first</p>')
 })
 
@@ -130,6 +136,140 @@ it('keeps a canvas while a frame write is in flight, and drops it once the write
   expect(store.isLoaded(canvasId)).toBe(false)
   await store.load(canvasId)
   expect(store.getFrame(firstId)!.html).toBe('<p>unsaved</p>')
+})
+
+it('answers compact canvas reads without loading any frame HTML, even for preview clients', async () => {
+  const { buildMcpServer } = await import('../server/mcp.ts')
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js')
+  const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js')
+  const { canvasId, firstId, secondId } = await bootedCanvas('Layout')
+  const server = buildMcpServer('Owner', 'owner', 'openai-mcp')
+  const client = new Client({ name: 'layout-test', version: '1' })
+  const [a, b] = InMemoryTransport.createLinkedPair()
+  await server.connect(b)
+  await client.connect(a)
+  try {
+    for (const view of ['pages', 'layout']) {
+      const result = await client.callTool({ name: 'get_canvas', arguments: { canvas_id: canvasId, view } })
+      expect(result.isError).toBeFalsy()
+      expect(result.structuredContent).toBeUndefined()
+      expect(htmlLoaded(store.getFrame(firstId)!)).toBe(false)
+      expect(htmlLoaded(store.getFrame(secondId)!)).toBe(false)
+    }
+  } finally {
+    await client.close()
+    await server.close()
+  }
+})
+
+it.each([
+  ['get_frame', {}],
+  ['get_frame', { expand_components: true }],
+  ['list_frame_versions', {}],
+  ['edit_frame_html', { old_str: 'first', new_str: 'edited' }],
+  ['set_frame_html', { html: '<p>replaced</p><doop-use component="Badge"></doop-use>' }],
+  ['append_frame_html', { html_chunk: '<p>streamed</p>', start: true, done: true }],
+  ['update_frame', { name: 'Renamed', x: 40 }],
+  ['set_frame_approval', { status: 'Approved' }],
+])('answers %s %o on a cold canvas without reading its other frames', async (name, args) => {
+  const { blankComponent } = await import('../shared/framePipeline.ts')
+  const { canvasId, firstId, secondId } = await bootedCanvas('One frame')
+  const badge = blankComponent(() => 'cbadge0001', { name: 'Badge', by: 'owner', now: 1 })
+  store.getCanvas(canvasId)!.components = [{ ...badge, template: '<b>New</b>' }]
+  const agent = await mcpClient()
+  try {
+    const result = await agent.callTool({ name, arguments: { frame_id: firstId, agent_name: 'Tester', ...args } })
+    expect(result.isError, JSON.stringify(result.content)).toBeFalsy()
+    /* what the write leaves for later has run too: a read of another frame would load its page */
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(htmlLoaded(store.getFrame(firstId)!)).toBe(true)
+    expect(htmlLoaded(store.getFrame(secondId)!)).toBe(false)
+  } finally {
+    await agent.close()
+  }
+})
+
+it('answers get_canvas and the component lists again after a restart without reading a frame', async () => {
+  const { blankComponent } = await import('../shared/framePipeline.ts')
+  const { canvasId, firstId, secondId } = await bootedCanvas('Described')
+  const badge = {
+    ...blankComponent(() => 'cbadge0001', { name: 'Badge', by: 'owner', now: 1 }),
+    template: '<b>New</b>',
+  }
+  const calls = [
+    ['get_canvas', {}],
+    ['list_components', {}],
+    ['get_component', { component: 'Badge' }],
+  ] as const
+  const agent = await mcpClient()
+  const answers = async () => {
+    const said: unknown[] = []
+    for (const [name, args] of calls) {
+      const result = await agent.callTool({ name, arguments: { canvas_id: canvasId, ...args } })
+      expect(result.isError, JSON.stringify(result.content)).toBeFalsy()
+      said.push(result.content)
+    }
+    return said
+  }
+  try {
+    store.getCanvas(canvasId)!.components = [badge]
+    const first = await answers()
+    await persist.settleWrites((id) => store.getFrame(id))
+    store.init([(await persist.readCanvas(canvasId))!])
+    store.getCanvas(canvasId)!.components = [badge]
+    expect(await answers()).toEqual(first)
+    expect([firstId, secondId].map((id) => htmlLoaded(store.getFrame(id)!))).toEqual([false, false])
+  } finally {
+    await agent.close()
+  }
+})
+
+it('reads the component mains for a frame write, and the whole canvas to delete a frame', async () => {
+  const { withArgsCanvases } = await import('../server/toolLoads.ts')
+  const { onHome, onSecond, main } = await bootedPages('Tool scopes')
+  const loaded = () => [onHome, onSecond, main].map((frame) => htmlLoaded(store.getFrame(frame.id)!))
+  await withArgsCanvases({ frame_id: onHome.id }, () => expect(loaded()).toEqual([true, false, false]), 'get_frame')
+  await withArgsCanvases(
+    { frame_id: onHome.id },
+    () => expect(loaded()).toEqual([true, false, true]),
+    'edit_frame_html',
+  )
+  await withArgsCanvases({ frame_id: onHome.id }, () => expect(loaded()).toEqual([true, true, true]), 'delete_frame')
+})
+
+it('opens only metadata before a paged MCP token preview chooses its window', async () => {
+  const { withArgsCanvases } = await import('../server/toolLoads.ts')
+  const { canvasId, firstId, secondId } = await bootedCanvas('Token previews')
+  await withArgsCanvases(
+    { canvas_id: canvasId, impact_of: '--ink' },
+    async () => {
+      expect(htmlLoaded(store.getFrame(firstId)!)).toBe(false)
+      await store.loadPages(canvasId, [], [firstId])
+      expect(htmlLoaded(store.getFrame(firstId)!)).toBe(true)
+      expect(htmlLoaded(store.getFrame(secondId)!)).toBe(false)
+    },
+    'get_tokens',
+  )
+})
+
+it('holds only the inspected or guarded MCP target, retaining broad loads for legacy changes', async () => {
+  const { withArgsCanvases } = await import('../server/toolLoads.ts')
+  const { canvasId, firstId, secondId } = await bootedCanvas('Guarded MCP')
+  const input = { canvas_id: canvasId, frame_id: firstId }
+  const check = () => {
+    store.evictIdle(HOUR / 2, Date.now() + HOUR)
+    expect(store.getFrame(firstId)!.html).toBe('<p>first</p>')
+    expect(htmlLoaded(store.getFrame(secondId)!)).toBe(false)
+  }
+  await withArgsCanvases({ frame_id: firstId, inspect_instances: {} }, check, 'get_frame')
+  await withArgsCanvases({ ...input, instances: [{ property_edit: {} }] }, check, 'update_instances')
+  await withArgsCanvases(
+    { ...input, instances: [{ props: { text: 'old' } }] },
+    () => {
+      expect(store.getFrame(secondId)!.html).toBe('<p>second</p>')
+    },
+    'update_instances',
+  )
 })
 
 it('holds the canvases a tool call names until the tool returns', async () => {
@@ -165,9 +305,9 @@ async function bootedPages(name: string) {
   const main = store.createFrame(canvas.id, { name: 'Main', pageId: second.id, html: '<p>main</p>' }, 'owner')!
   for (const frame of [onHome, onSecond, main]) await persist.saveFrameNow(frame)
   persist.saveCanvas(store.getCanvas(canvas.id)!)
-  const stored = async () => (await persist.hydrate()).canvases.filter((c) => c.id === canvas.id)
-  await expect.poll(async () => (await stored())[0]?.pages?.length).toBe(2)
-  store.init(await stored())
+  const stored = () => persist.readCanvas(canvas.id)
+  await expect.poll(async () => (await stored())?.pages?.length).toBe(2)
+  store.init([(await stored())!])
   store.getCanvas(canvas.id)!.components = [{ id: 'kit', mainFrameId: main.id } as ComponentDef]
   return { canvasId: canvas.id, home: home.id, second: second.id, onHome, onSecond, main }
 }
@@ -211,7 +351,7 @@ it('drops idle pages one by one, never one someone is looking at', async () => {
   store.evictIdle(HOUR / 2, at(1.25))
   expect(store.isPageLoaded(canvasId, home)).toBe(true)
   store.evictIdle(HOUR / 2, at(2))
-  expect(htmlLoaded(store.getFrame(onHome.id)!)).toBe(false)
+  expect(store.isPageLoaded(canvasId, home)).toBe(false)
 
   await store.loadPages(canvasId, [second])
   expect(store.getFrame(onSecond.id)!.html).toBe('<p>2</p>')
@@ -242,4 +382,231 @@ it('keeps only the pages a write works on while it runs, and counts only those a
   } finally {
     now.mockRestore()
   }
+})
+
+it('previews a canvas by a thumbnail picked on a page it has not read, and reads what a reset needs', async () => {
+  const { canvasId, second, onHome, onSecond } = await bootedPages('Preview pick')
+  await store.loadPages(canvasId, [second])
+  expect(htmlLoaded(store.getFrame(onHome.id)!)).toBe(false)
+
+  store.setThumbnail(canvasId, onSecond.id)
+  expect(store.getCanvas(canvasId)!.previewFrameId).toBe(onSecond.id)
+  expect(htmlLoaded(store.getFrame(onHome.id)!)).toBe(false)
+
+  /* back to the default, the first page's first frame: that frame is read to tell it from a shape */
+  store.setThumbnail(canvasId, null)
+  await expect.poll(() => store.getCanvas(canvasId)!.previewFrameId).toBe(onHome.id)
+})
+
+it('shares a failed page read and releases both load holds so the next read can retry', async () => {
+  const { canvasId, firstId } = await bootedCanvas('Read retry')
+  const read = vi.spyOn(persist, 'loadFrameHtml').mockRejectedValueOnce(new Error('read interrupted'))
+  try {
+    const results = await Promise.allSettled([store.load(canvasId), store.load(canvasId)])
+    expect(results.map((result) => result.status)).toEqual(['rejected', 'rejected'])
+    expect(read).toHaveBeenCalledOnce()
+    expect(store.isBusy(canvasId)).toBe(false)
+    await store.load(canvasId)
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(store.getFrame(firstId)?.html).toBe('<p>first</p>')
+  } finally {
+    read.mockRestore()
+  }
+})
+
+it('restores page tracking when a canvas deletion rolls back', async () => {
+  const { transaction } = await import('../server/journal.ts')
+  const { canvasId } = await bootedCanvas('Rollback')
+  await store.load(canvasId)
+  expect(() =>
+    transaction(() => {
+      store.deleteCanvas(canvasId)
+      throw new Error('rollback')
+    }),
+  ).toThrow('rollback')
+  expect(store.isLoaded(canvasId)).toBe(true)
+  expect(store.isBusy(canvasId)).toBe(true)
+  store.evictIdle(HOUR, Date.now() + HOUR * 2)
+  expect(store.isLoaded(canvasId)).toBe(false)
+})
+
+it('discards cold worker results after a component replacement or a direct frame edit', async () => {
+  const { canvasId, firstId, secondId } = await bootedCanvas('Cold load')
+  const { blankComponent } = await import('../shared/framePipeline.ts')
+  const def = {
+    ...blankComponent(() => 'cbutton001', { name: 'Button', by: 'Ada', now: 1 }),
+    rev: 1,
+    template: '<button data-doop-part="root">Before</button>',
+  }
+  const defs = [def]
+  store.getCanvas(canvasId)!.components = defs
+  const source = '<doop-use component="cbutton001" id="abc123"></doop-use>'
+  const load = vi.spyOn(persist, 'loadFrameHtml').mockResolvedValue(
+    new Map([
+      [firstId, source],
+      [secondId, source],
+    ]),
+  )
+  const run = vi.spyOn(Piscina.prototype, 'run')
+  try {
+    run.mockImplementationOnce(async () => {
+      defs[0] = { ...def, rev: 2, template: def.template.replace('Before', 'After') }
+      return { view: 'stale component', verified: null }
+    })
+    await store.loadPages(canvasId, [], [firstId])
+    expect(run).toHaveBeenCalledTimes(2)
+    expect(store.getFrame(firstId)!.html).toContain('>After</button>')
+
+    run.mockImplementationOnce(async () => {
+      store.getFrame(secondId)!.html = 'direct edit'
+      return { view: 'stale frame', verified: null }
+    })
+    await store.loadPages(canvasId, [], [secondId])
+    expect(store.getFrame(secondId)!.html).toBe('direct edit')
+  } finally {
+    run.mockRestore()
+    load.mockRestore()
+  }
+})
+
+it('keeps verified references resident across metadata, eviction, definition replacement and rollback', async () => {
+  const { canvasId, firstId, secondId } = await bootedCanvas('Resident references')
+  const { blankComponent } = await import('../shared/framePipeline.ts')
+  const { transaction } = await import('../server/journal.ts')
+  const { residentSource, carriesHtml, frameMeta } = await import('../server/frameHtml.ts')
+  const def = {
+    ...blankComponent(() => 'cbutton001', { name: 'Button', by: 'Ada', now: 1 }),
+    rev: 4,
+    template: '<button data-doop-part="root" data-doop-prop="label">Buy</button>',
+    props: [{ name: 'label', type: 'text' as const }],
+  }
+  const defs = [def]
+  store.getCanvas(canvasId)!.components = defs
+  const source = '<p data-note="🦀">Before</p><doop-use component="cbutton001" id="abc123"></doop-use>'
+  const legacy = source + '<div data-doop-component="cbutton001">Main</div>'
+  const load = vi.spyOn(persist, 'loadFrameHtml').mockResolvedValue(
+    new Map([
+      [firstId, source],
+      [secondId, legacy],
+    ]),
+  )
+  try {
+    await store.load(canvasId)
+    const first = store.getFrame(firstId)!
+    const second = store.getFrame(secondId)!
+    expect(residentSource(first)).toBe(source)
+    expect(htmlLoaded(first)).toBe(true)
+    expect(carriesHtml(first)).toBe(true)
+    expect(frameMeta(first)).not.toHaveProperty('html')
+    expect(residentSource(second)).toBeUndefined()
+    expect(second.html).toContain('Main')
+    defs[0] = { ...def, rev: 5, template: def.template.replace('Buy', 'New') }
+    const prior = first.html
+    expect(prior).toContain('>Buy</button>')
+    expect({ ...first }.html).toBe(prior)
+    expect(() =>
+      transaction(() => {
+        store.updateFrame(firstId, { html: 'Other' }, 'owner')
+        expect(residentSource(first)).toBeUndefined()
+        throw new Error('rollback')
+      }),
+    ).toThrow('rollback')
+    expect(residentSource(first)).toBe(source)
+    expect(first.html).toBe(prior)
+    expect(() =>
+      transaction(() => {
+        store.rerenderFrame(firstId, 'changed')
+        throw new Error('rollback')
+      }),
+    ).toThrow('rollback')
+    expect(residentSource(first)).toBe(source)
+    expect(first.html).toBe(prior)
+    store.evictIdle(HOUR, Date.now() + 2 * HOUR)
+    expect(htmlLoaded(first)).toBe(false)
+    expect(residentSource(first)).toBeUndefined()
+    const reopened = (await store.open(canvasId))!
+    reopened.components = defs
+    await store.load(canvasId)
+    const current = store.getFrame(firstId)!
+    expect(current.html).toContain('>New</button>')
+    expect(residentSource(current)).toBe(source)
+    current.html = 'Direct replacement'
+    expect(residentSource(current)).toBeUndefined()
+    expect(current.html).toBe('Direct replacement')
+  } finally {
+    load.mockRestore()
+  }
+})
+
+it('counts verified document lengths without rendering resident views', async () => {
+  const { canvasId, firstId } = await bootedCanvas('Memory counters')
+  const { setResidentSource } = await import('../server/frameHtml.ts')
+  const { restingHtml } = await import('../shared/frameRest.ts')
+  await store.load(canvasId)
+  const frame = store.getFrame(firstId)!
+  const before = store.stats().byStore.postgres.htmlChars - frame.html.length
+  const render = vi.fn(() => '🦀')
+  setResidentSource(frame, restingHtml('🦀', []), render, 2)
+  expect(store.stats().byStore.postgres.htmlChars).toBe(before + 2)
+  expect(render).not.toHaveBeenCalled()
+  expect(frame.html).toBe('🦀')
+  expect(render).toHaveBeenCalledOnce()
+})
+
+it('reads a warm canvas overview and preview beyond the render cache without expanding frames', async () => {
+  const { canvasId, firstId } = await bootedCanvas('Overview')
+  const { canvasOverview } = await import('../server/canvasOverview.ts')
+  const { previewOf } = await import('../server/chatgptApp.ts')
+  const { syncedFrameCount } = await import('../server/ingest.ts')
+  const { retainCompactRead } = await import('../server/compactResident.ts')
+  const { residentSource } = await import('../server/frameHtml.ts')
+  const { onOperation } = await import('../server/workBudget.ts')
+  const { blankComponent } = await import('../shared/framePipeline.ts')
+  const { wakingHtml } = await import('../shared/frameWake.ts')
+  await store.load(canvasId)
+  const canvas = store.getCanvas(canvasId)!
+  const base = store.getFrame(firstId)!
+  const defs = [
+    {
+      ...blankComponent(() => 'cbutton001', { name: 'Button', by: 'Ada', now: 1 }),
+      rev: 1,
+      template: '<button data-doop-part="root" data-doop-prop="label">Buy</button>',
+      props: [{ name: 'label', type: 'text' as const }],
+    },
+  ]
+  canvas.components = defs
+  // The token supplies the palette, so the overview has no reason to inspect authored CSS.
+  canvas.tokens = [{ name: '--brand', type: 'color', value: '#abc', order: 0, updatedAt: 1, updatedBy: 'Ada' }]
+  canvas.frames = Array.from({ length: 257 }, (_, i) => {
+    const marker = i === 0 ? '<meta name="doop-sync-page" content="key%2Fpage">' : ''
+    const source = marker + '<p>🦀</p><doop-use component="cbutton001" id="abc123"></doop-use>'
+    const id = 'view-' + i
+    const frame = { ...base, id, html: wakingHtml(source, defs, id) }
+    retainCompactRead(frame, source, frame.html, defs)
+    expect(residentSource(frame)).toBe(source)
+    return frame
+  })
+  const read = async () => {
+    const overview = await canvasOverview(canvas, {}, 'mcp')
+    if (!overview.ok) throw new Error(overview.error)
+    return { data: overview.data, preview: previewOf(canvas, overview.shown) }
+  }
+  const first = await read()
+  let expansions = 0
+  const stop = onOperation({
+    begin(op) {
+      if (op.name.startsWith('expand resident frame')) expansions++
+    },
+    end() {},
+  })
+  try {
+    expect(await read()).toEqual(first)
+    expect(syncedFrameCount(canvas, 'key')).toBe(1)
+    expect(expansions).toBe(0)
+  } finally {
+    stop()
+  }
+  canvas.frames[0]!.html = '   '
+  expect(syncedFrameCount(canvas, 'key')).toBe(0)
+  expect((await read()).preview.frames[0]?.empty).toBe(true)
 })

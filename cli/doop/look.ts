@@ -51,7 +51,7 @@ export async function screenshot(context: Context): Promise<Outcome> {
   const ref = need(
     context.args[0],
     'a frame',
-    'usage: doop screenshot <frame or file> [-o file.png] [--scale 2] [--delay-ms 1500]',
+    'usage: doop screenshot <frame or file> [-o file.jpg] [--scale 2] [--delay-ms 1500]',
   )
   const base = context.project
     ? componentBase(context.project, projectPath(context.project, context.cwd, ref))
@@ -75,7 +75,9 @@ export async function screenshot(context: Context): Promise<Outcome> {
   context.heard(result)
   const [image] = result.files
   if (!image) throw new CliError('the server sent no image')
-  const path = outputPath(context, frame, 'png', context.project ? shotsDir(context.project) : context.cwd, true)
+  /* a frame's picture is a JPEG, a component's preview a PNG: the file says which */
+  const ext = image.mime === 'image/jpeg' ? 'jpg' : 'png'
+  const path = outputPath(context, frame, ext, context.project ? shotsDir(context.project) : context.cwd, true)
   save(path, image.data)
   return { text: `${shown(context, path)}\n${result.text}`, data: { file: path, caption: result.text } }
 }

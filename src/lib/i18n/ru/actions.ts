@@ -151,4 +151,5 @@ export const actions: Catalog['actions'] = {
   linkUrl: 'URL',
   linkApply: 'Применить',
   linkRemove: 'Удалить ссылку',
+  printGuides: 'Направляющие для печати',
 }

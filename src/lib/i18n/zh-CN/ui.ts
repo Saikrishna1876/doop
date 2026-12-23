@@ -9,4 +9,6 @@ export const ui: Catalog['ui'] = {
   selectedOf: '已选 {count} / {total}',
   errorTitle: '无法显示此内容',
   errorRetry: '重试',
+  selectionOverLimit: '，最多 {count} 个',
+  selectionCapped: '，已达到 {count} 个的上限',
 }

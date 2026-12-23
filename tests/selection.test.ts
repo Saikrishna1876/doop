@@ -59,6 +59,13 @@ describe('multi-selection in the store', () => {
     expect(useStore.getState().selectedId).toBeNull()
   })
 
+  it('keeps the selection reference when another frame disappears during a click', () => {
+    useStore.getState().select('a')
+    const before = useStore.getState().selectedIds
+    useStore.getState().removeFrame('b')
+    expect(useStore.getState().selectedIds).toBe(before)
+  })
+
   it('removing a frame drops it from the selection and promotes a survivor', () => {
     useStore.getState().selectMany(['a', 'b'])
     useStore.getState().removeFrame('b')

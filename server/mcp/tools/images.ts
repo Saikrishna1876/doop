@@ -1,5 +1,5 @@
 import { env } from '../../env.ts'
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
 import { TOOL_SHAPES } from '../../agentToolShapes.ts'
 import { capture } from '../../analytics.ts'
@@ -7,18 +7,19 @@ import * as assets from '../../assets.ts'
 import * as imageSearch from '../../imageSearch.ts'
 import * as imageGen from '../../imageGen.ts'
 import * as backgrounds from '../../backgrounds.ts'
-import { type ToolContext, agentName } from '../context.ts'
-import { generations, searches } from '../rateLimits.ts'
-import { err, text } from '../responses.ts'
-export function registerImagesTools(
-  server: McpServer,
-  { actorFrom, roleOn, canvasFor, noCanvas, withFeedback, withFeedbackNotice, ownerId }: ToolContext,
-) {
+import { text, err } from '../responses.ts'
+import { searches, generations } from '../rateLimits.ts'
+import { agentName, type ToolContext } from '../context.ts'
+
+export function registerImageTools(server: McpServer, ctx: ToolContext): void {
+  const { ownerId, actorFrom, roleOn, canvasFor, noCanvas, withFeedback, withFeedbackNotice } = ctx
+
   server.registerTool(
     'generate_image',
     {
       title: 'Generate an image with AI',
-      description: `Generate an image from a text prompt and store it as a permanent asset on this origin — returns the URL to embed plus a preview you can look at. ${imageGen.IMAGE_PROVIDER_NOTE} Use it for visuals stock search cannot supply: brand-specific illustration, a product render, a mascot, abstract hero art in the frame's exact palette. Prefer search_images for ordinary photography. It costs the connecting human quota or money, so write ONE considered prompt: subject, style, composition, palette hexes, lighting, what to leave out. Generation takes 20–60 seconds. ONLY generate when the design genuinely needs it or the human asked.`,
+      description:
+        'Generate an image from a text prompt and save it as a canvas asset. Returns a permanent URL and a preview. Generation may use quota or incur charges.',
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       inputSchema: {
         ...TOOL_SHAPES.generate_image,

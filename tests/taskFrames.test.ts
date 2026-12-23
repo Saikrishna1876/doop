@@ -62,6 +62,17 @@ describe('task frames', () => {
     expect(task.frameIds).toEqual([frame.id])
   })
 
+  it('infers one task for a whole stream, starting with the first chunk', async () => {
+    const frame = actions.createFrame(canvasId, { name: 'Hero' }, agent)!
+    expect(await actions.tasks(canvasId)).toHaveLength(0)
+    actions.appendFrameHtml(frame.id, '<p>Hi</p>', agent, { start: true })
+    const [task] = await actions.tasks(canvasId)
+    expect(task).toMatchObject({ auto: true, status: 'Designing “Hero”', frameIds: [frame.id] })
+    expect(task?.endedAt).toBeUndefined()
+    actions.appendFrameHtml(frame.id, '<p>Bye</p>', agent, { done: true })
+    expect(await actions.tasks(canvasId)).toMatchObject([{ id: task!.id, endedAt: expect.any(Number) }])
+  })
+
   it('moves a re-edited frame to the end instead of repeating it', async () => {
     await actions.setAgentStatus(canvasId, agent, 'Polishing')
     const a = actions.createFrame(canvasId, { name: 'A', html: '<p>a</p>' }, agent)!

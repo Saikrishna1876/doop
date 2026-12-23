@@ -109,7 +109,7 @@ describe.skipIf(!findBrowserPath())('element resize handles', () => {
   function frameDoc() {
     return page.$('iframe').then((h) => h!.contentFrame())
   }
-  async function computed(selector: string, prop: 'width' | 'height') {
+  async function computed(selector: string, prop: 'width' | 'height' | 'left') {
     const frame = (await frameDoc())!
     return frame.$eval(selector, (el, p) => getComputedStyle(el)[p as 'width'], prop)
   }
@@ -581,6 +581,39 @@ describe.skipIf(!findBrowserPath())('element resize handles', () => {
     await expect.poll(() => computed('#ancestor-scale', 'width')).toBe('120px')
     await expect.poll(() => saved.html).toContain('width: 120px')
   }, 20_000)
+
+  it('selects a linked child without exposing free resize or drag edits', async () => {
+    await reset(
+      HTML.replace(
+        '<div id="box"></div>',
+        '<div data-doop-instance="card"><div id="box" style="position:absolute;left:30px;top:30px"></div></div>',
+      ),
+    )
+    await page.evaluate(() => {
+      // ElementMove needs the Stage around the fixture's world.
+      document.querySelector('.world')!.parentElement!.classList.add('stage')
+      const store = window.commentPositionStore.getState()
+      store.setCanvas({ ...store.canvas!, propertyWriter: 'server' })
+      window.elementPanelHarness.select('#box')
+    })
+    await frameBarrier(page)
+    expect(await page.$('[data-resize-handles]')).toBeNull()
+    expect(await page.evaluate(() => window.elementPanelHarness.picked())).toContain('#box')
+    const box = await (await (await frameDoc())!.$('#box'))!.boundingBox()
+    const before = saves
+    await page.mouse.move(box!.x + 30, box!.y + 30)
+    await page.mouse.down()
+    await page.mouse.move(box!.x + 60, box!.y + 60, { steps: 8 })
+    await page.mouse.up()
+    await frameBarrier(page)
+    expect(saves).toBe(before)
+    expect(await computed('#box', 'left')).toBe('30px')
+    await page.evaluate(() => window.elementPanelHarness.select('#pad'))
+    await page.keyboard.down('Shift')
+    await page.mouse.click(box!.x + 30, box!.y + 30)
+    await page.keyboard.up('Shift')
+    await expect.poll(() => page.evaluate(() => window.elementPanelHarness.picked())).toHaveLength(2)
+  })
 
   it('offers no grips on an inline run or a locked layer', async () => {
     await reset()

@@ -2,6 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, 
 import { pickedSelectors, useStore, type ComposerSend } from '../lib/store'
 import { api, type Allowance } from '../lib/api'
 import { posthog } from '../lib/posthog'
+import { formatMegabytes } from '../lib/planFeatures'
+import { PRO_UPLOAD_BYTES } from '../../shared/billing'
 import { uploadImageFrames } from '../lib/frameClipboard'
 import { arrivedDeliverable } from '../lib/composerFlight'
 import { isResidentLimit, meterText, useAllowance } from './TeamAllowance'
@@ -59,8 +61,6 @@ interface ScopeChip {
 function clip(text: string): string {
   return text.length > MAX_SCOPE_LABEL ? `${text.slice(0, MAX_SCOPE_LABEL - 1).trimEnd()}…` : text
 }
-
-const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024 // mirrors the server's asset cap
 
 /** How long after a submit a newly created frame still gets the camera. */
 const FLY_WINDOW_MS = 3 * 60_000
@@ -124,12 +124,10 @@ async function sendPrompt(args: {
   const { canvasId, text, files, scope, allowance } = args
   const store = useStore.getState()
   if (store.composerSend?.status === 'busy') return
-  /* known-doomed send: no free tasks and no model account. Open the wall
-     up front instead of uploading attachments only to 403 — but confirm
-     against the server first, since the cached allowance can be stale
-     (an account connected in another tab). The server enforces either
-     way, so an unreachable check just falls through. Text stays in place. */
-  if (allowance && !allowance.byoModel && allowance.used >= allowance.limit) {
+  /* Check before uploading files when the allowance looks exhausted. Text alone
+     can go straight to the server, which can recognise work already in progress
+     even when the last free task was just spent. */
+  if (files.length && allowance && !allowance.byoModel && allowance.used >= allowance.limit) {
     setSend({ canvasId, status: 'busy' })
     const fresh = await api.agentAllowance().catch(() => null)
     setSend(null)
@@ -151,7 +149,7 @@ async function sendPrompt(args: {
     /* "@copy tighten the hero" goes to the Copywriter, "@copy @a11y …" to
        both in that order; no mention is Doop's */
     const mentioned = mentionedRoles(text, store.canvas?.team ?? AGENT_ROLES).map((role) => role.id)
-    await api.addCard(
+    const card = await api.addCard(
       canvasId,
       text,
       mentioned.length > 0 ? mentioned : [DEFAULT_ROLE_ID],
@@ -159,7 +157,14 @@ async function sendPrompt(args: {
       scope,
       runner,
     )
+    if (card.failedAt) throw new Error(card.failureReason || translate('panels.promptSendFailed'))
+    if (card.submission === 'existing') {
+      setSend(null)
+      store.pushNotice(translate(card.endedAt ? 'panels.chatDone' : 'panels.promptAlreadyQueued'))
+      return
+    }
     posthog.capture('prompt_bar_submitted', {
+      retried: card.submission === 'retry',
       attachments: refFrames.length,
       agents: mentioned.length,
       scope: scope ? (scope.selector ? 'element' : 'frame') : 'none',
@@ -309,10 +314,13 @@ export function PromptBar({ canvasId }: { canvasId: string }) {
   function addFiles(list: Iterable<File>) {
     const images = [...list].filter((f) => f.type.startsWith('image/'))
     if (!images.length) return
-    const oversize = images.find((f) => f.size > MAX_ATTACHMENT_BYTES)
-    const fitting = images.filter((f) => f.size <= MAX_ATTACHMENT_BYTES)
+    /* Joining a paid workspace also lifts the limit on personal canvases. Only
+       the server knows the current membership, so reject just the absolute cap here. */
+    const limit = PRO_UPLOAD_BYTES
+    const oversize = images.find((f) => f.size > limit)
+    const fitting = images.filter((f) => f.size <= limit)
     const room = MAX_ATTACHMENTS - attachments.length
-    if (oversize) showError(t('panels.promptTooBig', { name: oversize.name }))
+    if (oversize) showError(t('panels.promptTooBig', { name: oversize.name, size: formatMegabytes(limit) }))
     else if (fitting.length > room) showError(t('panels.promptTooMany', { count: MAX_ATTACHMENTS }))
     const ok = fitting.slice(0, Math.max(0, room))
     if (ok.length)

@@ -1,5 +1,4 @@
-import { beforeAll, describe, expect, it, vi } from 'vitest'
-import type { drizzle as pgliteDrizzle } from 'drizzle-orm/pglite'
+import { describe, expect, it, vi } from 'vitest'
 import { db } from '../server/db/index.ts'
 import * as t from '../server/db/schema.ts'
 import type { ComponentDef } from '../shared/components.ts'
@@ -7,19 +6,14 @@ import type { ComponentDef } from '../shared/components.ts'
 /* The propagation queue lives in memory: a restart mid-drain left instances on an older
    revision until their frame was written again (1,585 of them on prod, 2026-11-12). */
 vi.mock('../server/db/index.ts', async () => {
-  const { PGlite } = await import('@electric-sql/pglite')
+  const { migratedPglite } = await import('./support/pgliteSnapshot.ts')
   const { drizzle } = await import('drizzle-orm/pglite')
   const schema = await import('../server/db/schema.ts')
-  return { db: drizzle(new PGlite(), { schema }) }
+  return { db: drizzle(await migratedPglite(), { schema }) }
 })
 
 const persist = await import('../server/db/persist.ts')
 const { wakingHtml } = await import('../server/frameRest.ts')
-
-beforeAll(async () => {
-  const { migrate } = await import('drizzle-orm/pglite/migrator')
-  await migrate(db as unknown as ReturnType<typeof pgliteDrizzle>, { migrationsFolder: 'server/db/migrations' })
-})
 
 const def = (id: string, rev: number, status?: 'deleted'): ComponentDef => ({
   id,
@@ -112,7 +106,7 @@ describe('components with instances behind', () => {
     await db.insert(t.canvases).values({ id: 'c5', name: 'Loaded', createdAt: 1, updatedAt: 1 })
     persist.saveComponent('c5', { ...def('spans', 31), renderRev: 30, history }, true)
     await persist.pendingComponentWrites()
-    const loaded = (await persist.hydrate()).canvases.find((canvas) => canvas.id === 'c5')!.components![0]!
+    const loaded = (await persist.readCanvas('c5'))!.components![0]!
     expect(loaded.renderRev).toBe(30)
     expect((await persist.readComponentRevisions('c5')).get('spans')).toEqual(history)
   })

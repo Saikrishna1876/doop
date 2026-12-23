@@ -184,6 +184,7 @@ private struct ProviderMark: View {
         switch provider {
         case .google: Image("GoogleMark").resizable().frame(width: 18, height: 18).accessibilityHidden(true)
         case .microsoft: Image("MicrosoftMark").resizable().frame(width: 18, height: 18).accessibilityHidden(true)
+        case .github: Image("GitHubMark").resizable().frame(width: 18, height: 18).accessibilityHidden(true)
         case .oidc: Image(systemName: "person.badge.key").font(.body).accessibilityHidden(true)
         }
     }
@@ -503,8 +504,7 @@ private struct NativeSettings: View {
                         Text("Deletes your account on this server. Canvases only you own are removed; canvases shared with others stay with them.")
                     }
                     .alert("Delete your account?", isPresented: $confirmingDeletion) {
-                        /* an account that only ever signed in through Google /
-                           Microsoft / SSO has no password to ask for */
+                        /* Provider-only accounts have no password to ask for. */
                         if hasPassword { SecureField("Password", text: $deletionPassword) }
                         Button("Delete", role: .destructive) {
                             busy = true

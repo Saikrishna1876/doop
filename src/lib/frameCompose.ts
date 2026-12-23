@@ -55,7 +55,10 @@ export function useComposedFrame(html: string, options?: ComposeOptions): Compos
   const components = useStore((s) => s.canvas?.components ?? NO_COMPONENTS)
   const partial = options?.partial === true
   return useMemo(
-    () => (html ? compose(html, { tokens, themes, components }, { partial }) : { html, shared: '' }),
+    () =>
+      html
+        ? compose(html, { tokens, themes, components }, { partial })
+        : { html: html as ComposedFrame['html'], shared: '' },
     [html, tokens, themes, components, partial],
   )
 }

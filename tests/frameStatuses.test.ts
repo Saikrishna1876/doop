@@ -62,7 +62,7 @@ describe('frame statuses (shared)', () => {
     expect(parseFrameStatuses(TEAM.filter((s) => s.category !== 'done'))).toBe('keep at least one done status')
     expect(parseFrameStatuses([...TEAM, { ...TEAM[0], id: 'other' }])).toMatch(/two statuses are called/)
     expect(parseFrameStatuses([...TEAM, { ...TEAM[0], name: 'Other' }])).toMatch(/share the id/)
-    expect(parseFrameStatuses([{ ...TEAM[0], color: 'red' }, ...TEAM.slice(1)])).toMatch(/colour/)
+    expect(parseFrameStatuses([{ ...TEAM[0], color: 'red' }, ...TEAM.slice(1)])).toMatch(/color/)
     expect(parseFrameStatuses([{ ...TEAM[0], category: 'blocked' }, ...TEAM.slice(1)])).toMatch(/category/)
   })
 

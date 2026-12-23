@@ -23,12 +23,23 @@ export interface ImportSource {
   soon?: boolean
 }
 
-export function SourcePicker({ sources, onPick }: { sources: ImportSource[]; onPick: (id: string) => void }) {
+export function SourcePicker({
+  sources,
+  onPick,
+  title,
+  lede,
+}: {
+  sources: ImportSource[]
+  onPick: (id: string) => void
+  /** the export modal reuses the picker with its own copy */
+  title?: ReactNode
+  lede?: ReactNode
+}) {
   const t = useT()
   return (
     <>
-      <ModalTitle>{t('panels.importTitle')}</ModalTitle>
-      <ModalLede>{t('panels.importLede')}</ModalLede>
+      <ModalTitle>{title ?? t('panels.importTitle')}</ModalTitle>
+      <ModalLede>{lede ?? t('panels.importLede')}</ModalLede>
       <ChoiceList className="mt-5">
         {sources.map((source) => (
           <ChoiceRow

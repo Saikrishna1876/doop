@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { crc32, deflateSync } from 'node:zlib'
 import type { Browser } from 'puppeteer-core'
+import sharp from 'sharp'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { findBrowserPath, launchBrowser } from '../server/screenshot.ts'
 import { jsxDocument } from '../shared/jsxToHtml.ts'
@@ -79,7 +80,7 @@ describe.skipIf(!findBrowserPath())('importing from Paper', () => {
         DOOP_CONFIG_DIR: home,
         DOOP_SERVER: server.base,
         DOOP_AGENT_NAME: 'Importer',
-        PAPER_MCP: `node ${join(FIXTURES, 'fakePaper.mjs')}`,
+        PAPER_MCP: `node "${join(FIXTURES, 'fakePaper.mjs')}"`,
         PAPER_PICTURE: picture,
         ...env,
       },
@@ -147,8 +148,14 @@ describe.skipIf(!findBrowserPath())('importing from Paper', () => {
 
   beforeAll(async () => {
     await run('node', ['scripts/build-doop-cli.mjs'])
-    const png = gradientPng(96)
-    pictures = createServer((_request, response) => response.writeHead(200, { 'Content-Type': 'image/png' }).end(png))
+    // Match the card’s 16px background to avoid platform-dependent downsampling.
+    const png = gradientPng(16)
+    const avif = await sharp(png).avif().toBuffer()
+    pictures = createServer((request, response) => {
+      if (request.url === '/photo.avif') return response.writeHead(200, { 'Content-Type': 'image/avif' }).end(avif)
+      if (request.url === '/invalid.avif') return response.writeHead(200, { 'Content-Type': 'image/avif' }).end('bad')
+      response.writeHead(200, { 'Content-Type': 'image/png' }).end(png)
+    })
     await new Promise<void>((resolve) => pictures.listen(0, '127.0.0.1', resolve))
     picture = `http://127.0.0.1:${(pictures.address() as AddressInfo).port}/photo.png`
     server = await startServer()
@@ -186,7 +193,7 @@ describe.skipIf(!findBrowserPath())('importing from Paper', () => {
     for (const entry of data.imported) {
       const jsx = readFileSync(join(FIXTURES, `${entry.name}.jsx`), 'utf8').replaceAll('__PICTURE__', picture)
       const shot = join(work, `${entry.name}.png`)
-      await doop(['screenshot', entry.frame, '--scale', '1', '-o', shot])
+      await doop(['export', entry.frame, '--format', 'png', '--scale', '1', '-o', shot])
       const difference = await compare(await reactPixels(jsx, entry.width, entry.height), readFileSync(shot))
       expect(difference, entry.name).toEqual({
         width: entry.width,
@@ -223,6 +230,26 @@ describe.skipIf(!findBrowserPath())('importing from Paper', () => {
     })
   })
 
+  it('hosts an AVIF picture and still reports an unsupported upload', async () => {
+    const source = picture.replace('photo.png', 'photo.avif')
+    const args = ['import', 'paper', 'card', '--json']
+    const { data } = JSON.parse(await doop(args, { PAPER_FILE: 'fixture', PAPER_PICTURE: source })) as {
+      data: { imported: { frame: string; assets: number }[] }
+    }
+    const [card] = data.imported
+    expect(card?.assets).toBe(1)
+    const html = await doop(['call', 'get_frame', `frame_id=${card?.frame}`])
+    expect(html).not.toContain(source)
+    const path = html.match(/\/a\/[\w-]+\.avif/)?.[0]
+    expect(path).toBeDefined()
+    const copy = await fetch(server.base + path)
+    expect(copy.headers.get('content-type')).toBe('image/avif')
+    expect(await copy.arrayBuffer()).toEqual(await (await fetch(source)).arrayBuffer())
+    await expect(
+      doop(['import', 'paper', 'card'], { PAPER_FILE: 'fixture', PAPER_PICTURE: source.replace('photo', 'invalid') }),
+    ).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining('unsupported file type') })
+  })
+
   it('asks which file when Paper has none open, and names the ones it has', async () => {
     await expect(doop(['import', 'paper', '--all'], {})).rejects.toMatchObject({
       code: 2,
@@ -257,12 +284,17 @@ describe.skipIf(!findBrowserPath())('importing from Paper', () => {
     const fresh = mkdtempSync(join(tmpdir(), 'doop-paper-id-'))
     const log = join(fresh, 'calls.log')
     try {
-      const out = await doop(
-        ['import', 'paper', '--file', 'https://app.paper.design/file/FILE1/p-1-0', '--id', '2-0', '-o', 'by-link'],
-        { PAPER_LOG: log, DOOP_CONFIG_DIR: fresh },
-      )
+      const args = ['import', 'paper', '--file', 'https://app.paper.design/file/FILE1/p-1-0', '-o', 'by-link']
+      const env = { PAPER_LOG: log, DOOP_CONFIG_DIR: fresh }
+      const size = ['--width', '1440', '--height', '6220']
+      const out = await doop([...args, '--id', '2-0', ...size], env)
       expect(out).toMatch(/converted\s+Paper 2-0\s+1440×900/)
-      expect(readFileSync(log, 'utf8').trim().split('\n')).toEqual(['get_jsx'])
+      expect(await doop([...args, '--id', '4-0', ...size], env)).toMatch(/converted\s+Paper 4-0\s+1440×6220/)
+      expect(readFileSync(log, 'utf8').trim().split('\n')).toEqual(['get_jsx', 'get_jsx'])
+      await expect(doop([...args, '--id', '4-0', '--width', '1440'], env)).rejects.toMatchObject({
+        code: 2,
+        stderr: expect.stringContaining('pass --width and --height'),
+      })
       await expect(doop(['import', 'paper', 'hero', '--id', '2-0'])).rejects.toMatchObject({ code: 2 })
     } finally {
       rmSync(fresh, { recursive: true, force: true })
@@ -359,7 +391,9 @@ describe.skipIf(!findBrowserPath())('importing from Paper', () => {
             : send(200, { access_token: 'for-the-login-client', refresh_token: 'refresh-1', expires_in: 300 })
         if (request.url === '/mcp') {
           if (request.headers.authorization !== 'Bearer for-the-server') return send(401, { error: 'aud' })
-          const message = JSON.parse(sent) as { id?: number }
+          const message = JSON.parse(sent) as { id?: number; method: string }
+          if (message.method !== 'initialize' && request.headers['mcp-protocol-version'] !== '2025-06-18')
+            return send(400, { error: 'missing negotiated version' })
           return message.id === undefined
             ? response.writeHead(202).end()
             : send(200, { jsonrpc: '2.0', id: message.id, result: answer(message) })
@@ -397,18 +431,30 @@ describe.skipIf(!findBrowserPath())('importing from Paper', () => {
     }
   })
 
-  it('takes an artboard at the size its markup has now, not the one remembered', async () => {
+  it('prefers the current markup, then remembered dimensions, then flags', async () => {
     const fresh = mkdtempSync(join(tmpdir(), 'doop-paper-resized-'))
     try {
       writeFileSync(
         join(fresh, 'paper-cache.json'),
-        JSON.stringify({ FILE1: { name: 'Fixture', artboards: [{ id: '2-0', name: 'hero', width: 10, height: 10 }] } }),
+        JSON.stringify({
+          FILE1: {
+            name: 'Fixture',
+            artboards: [
+              { id: '2-0', name: 'hero', width: 10, height: 10 },
+              { id: '4-0', name: 'notes', width: 320 },
+            ],
+          },
+        }),
       )
-      const out = await doop(['import', 'paper', 'hero', '-o', 'resized'], {
-        PAPER_FILE: 'fixture',
-        DOOP_CONFIG_DIR: fresh,
-      })
+      const out = await doop(
+        ['import', 'paper', 'hero', 'notes', '--width', '800', '--height', '600', '-o', 'resized'],
+        {
+          PAPER_FILE: 'fixture',
+          DOOP_CONFIG_DIR: fresh,
+        },
+      )
       expect(out).toMatch(/converted\s+hero\s+1440×900/)
+      expect(out).toMatch(/converted\s+notes\s+320×600/)
     } finally {
       rmSync(fresh, { recursive: true, force: true })
     }

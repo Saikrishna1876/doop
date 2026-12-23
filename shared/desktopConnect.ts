@@ -1,4 +1,4 @@
-/* Connecting an integration (Meta, Linear, Slack) from the
+/* Connecting an integration (Linear, Slack) from the
    desktop app. The shell hands every provider page to the system browser,
    so the provider's redirect lands there, carrying the browser's cookie,
    which may belong to another account or to nobody. The flow:

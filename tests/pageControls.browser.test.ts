@@ -35,6 +35,13 @@ describe.skipIf(!findBrowserPath())('page list controls and keyboard history', (
         body: JSON.stringify({ name: 'Pages Tester', email, password: 'password12345' }),
       })
       if (!signup.ok) throw new Error(await signup.text())
+      /* a fresh account is asked the onboarding questions over its first page,
+         and that modal's overlay would take the clicks meant for the canvas */
+      await fetch('/api/me/onboarding', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ role: null, intent: null }),
+      })
       const canvas = await (
         await fetch('/api/canvases', {
           method: 'POST',
@@ -79,6 +86,61 @@ describe.skipIf(!findBrowserPath())('page list controls and keyboard history', (
     await completed
     await page.evaluate(() => new Promise(requestAnimationFrame))
   }
+
+  it('reopens a bare canvas on the last page at its pan and zoom, even when closed immediately', async () => {
+    const url = page.url()
+    const camera = () => page.$eval('.world', (el) => (el as HTMLElement).style.transform)
+    const moved = (before: string) =>
+      page.waitForFunction((old) => document.querySelector<HTMLElement>('.world')!.style.transform !== old, {}, before)
+    const firstId = await page.$eval('[data-page-id]', (el) => el.getAttribute('data-page-id')!)
+    const firstFit = await camera()
+    await page.mouse.move(700, 400)
+    await page.mouse.wheel({ deltaX: 75 })
+    await moved(firstFit)
+    const firstView = await camera()
+    await page.click('button[aria-label="Add page"]')
+    await page.waitForSelector('[data-page-id]:nth-child(2) button[aria-current="page"]')
+    const pageId = new URL(page.url()).searchParams.get('page')
+    expect(pageId).toBeTruthy()
+    const start = await camera()
+    await page.mouse.move(700, 400)
+    await page.keyboard.down('Control')
+    await page.mouse.wheel({ deltaY: 30 })
+    await page.keyboard.up('Control')
+    await moved(start)
+    const zoomed = await camera()
+    await page.mouse.wheel({ deltaY: 100, deltaX: 60 })
+    await moved(zoomed)
+    const saved = await camera()
+
+    /* An in-app navigation unmounts the stage without a pagehide. */
+    await page.evaluate(() => {
+      history.pushState(null, '', '/')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    await page.waitForSelector('.stage', { hidden: true })
+    await page.goto(url)
+    await page.waitForSelector('[data-page-id] button[aria-current="page"]')
+    expect(new URL(page.url()).searchParams.get('page')).toBe(pageId)
+    expect(await camera()).toBe(saved)
+
+    /* Closing the whole document also saves a move that has not yet settled. */
+    await page.mouse.wheel({ deltaY: 90 })
+    await moved(saved)
+    const latest = await camera()
+    await page.goto(url)
+    await page.waitForSelector('[data-page-id] button[aria-current="page"]')
+    expect(new URL(page.url()).searchParams.get('page')).toBe(pageId)
+    expect(await camera()).toBe(latest)
+
+    /* A link to a different page wins, and each page still has its own camera. */
+    await page.goto(url + '?page=' + encodeURIComponent(firstId))
+    await page.waitForSelector('[data-page-id]:first-child button[aria-current="page"]')
+    expect(await camera()).toBe(firstView)
+    await page.click('[data-page-id]:last-child button')
+    await page.waitForSelector('[data-page-id]:last-child button[aria-current="page"]')
+    expect(await camera()).toBe(latest)
+  }, 20_000)
 
   it('copies another page’s link without leaving the current page', async () => {
     await page.browserContext().overridePermissions(origin, ['clipboard-read', 'clipboard-sanitized-write'])
@@ -271,10 +333,10 @@ describe.skipIf(!findBrowserPath())('page list controls and keyboard history', (
     expect(await page.evaluate(() => (window as unknown as { prevented: boolean[] }).prevented)).toEqual([true])
     /* a selected frame goes */
     await page.click('button[aria-label="New frame"]')
-    /* the room's broadcast can paint the frame before the create response
-       selects it; a canvas with one page has no page picker to wait on */
+    // Selection and paged HTML can arrive in either order. Wait for both
+    // before testing keyboard deletion of the visible frame.
     await page.waitForSelector('[role="treeitem"][aria-selected="true"]')
-    expect(await page.$$('iframe[data-doop-frame]')).toHaveLength(before + 1)
+    await page.waitForFunction((n) => document.querySelectorAll('iframe[data-doop-frame]').length === n, {}, before + 1)
     const deleted = page.waitForResponse(
       (response) =>
         response.request().method() === 'DELETE' && new URL(response.url()).pathname.startsWith('/api/frames/'),

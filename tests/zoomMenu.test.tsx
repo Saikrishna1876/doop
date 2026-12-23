@@ -91,3 +91,10 @@ it('switches the comment pins and remembers it', async () => {
   expect(JSON.parse(localStorage.getItem('doop:view-options')!)).toMatchObject({ comments: false })
   useStore.getState().toggleViewOption('comments')
 })
+
+it('keeps the step buttons, and only them, out of PostHog rage clicks', () => {
+  const button = (label: string) => document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!
+  expect(button('Zoom in').classList).toContain('ph-no-rageclick')
+  expect(button('Zoom out').classList).toContain('ph-no-rageclick')
+  expect(button('Zoom level').closest('.ph-no-rageclick')).toBeNull()
+})

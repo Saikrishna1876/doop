@@ -7,27 +7,29 @@ import { Button } from './button'
 export interface SelectionBarProps extends Omit<React.ComponentProps<'div'>, 'children'> {
   count: number
   total: number
-  /** appended to the count, e.g. " — 25 at most" */
-  note?: React.ReactNode
-  /** `error` reddens the count, for a selection over its limit */
-  tone?: 'default' | 'error'
+  /** the most the list takes at once: past it the count turns red and says so */
+  limit?: number
+  /** a range or batch stopped at `limit` rather than go past it (`useChecklist`) */
+  capped?: boolean
   /** the bar's text actions, usually `SelectionBarAction`s (Select all, Clear) */
   actions?: React.ReactNode
 }
 
 /** The "N of M selected" line over a checklist, with its Select all / Clear
  *  actions on the right. The import reviews and the export checklist share it. */
-function SelectionBar({ count, total, note, tone = 'default', actions, className, ...props }: SelectionBarProps) {
+function SelectionBar({ count, total, limit, capped, actions, className, ...props }: SelectionBarProps) {
   const t = useT()
+  const over = limit !== undefined && count > limit
   return (
     <div
       data-slot="selection-bar"
       className={cn('flex items-center justify-between gap-3 px-0.5 pb-[9px]', className)}
       {...props}
     >
-      <span className={cn('text-label font-medium', tone === 'error' ? 'text-accent-ink' : 'text-ink-soft')}>
+      <span className={cn('text-label font-medium', over ? 'text-accent-ink' : 'text-ink-soft')}>
         {t('ui.selectedOf', { count, total })}
-        {note}
+        {limit !== undefined && over && t('ui.selectionOverLimit', { count: limit })}
+        {limit !== undefined && !over && capped && t('ui.selectionCapped', { count: limit })}
       </span>
       {actions ? <span className="flex gap-3">{actions}</span> : null}
     </div>

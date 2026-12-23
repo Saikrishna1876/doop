@@ -1,7 +1,4 @@
 import { nanoid } from 'nanoid'
-import { eq, inArray } from 'drizzle-orm'
-import { db } from './db/index.ts'
-import * as t from './db/schema.ts'
 import { env } from './env.ts'
 import { storeAsset } from './assets.ts'
 import { readFontFile } from './fontFile.ts'
@@ -9,16 +6,9 @@ import { isWorkspaceMember } from './workspaces.ts'
 import { unlimitedFonts } from './entitlements.ts'
 import { FREE_FONT_FAMILIES } from '../shared/billing.ts'
 import { MAX_FONT_BYTES, type CustomFont, type FontFormat, type FontScope, type FontStyle } from '../shared/fonts.ts'
+import { fontRow, rowsInScope, type FontRow, replaceFace, inScope, inLibraryOrder, removeRow } from './fontLibrary.ts'
 
-/**
- * Font libraries (shared/fonts.ts). Small and read on every frame write, so
- * the whole table is mirrored in memory at boot and kept current by the
- * writes below; the database is written through before the mirror changes.
- */
-
-type FontRow = typeof t.fonts.$inferSelect
-
-const rows = new Map<string, FontRow>()
+export { hydrateFonts, dropWorkspaceFonts } from './fontLibrary.ts'
 
 export class FontInputError extends Error {}
 
@@ -30,19 +20,11 @@ export class FontLimitError extends FontInputError {}
  *  library already has is always welcome, so a family stays complete. */
 function checkFamilyRoom(scope: FontScope, userId: string, family: string): void {
   if (unlimitedFonts(scope, userId)) return
-  const families = new Set(
-    [...rows.values()].filter((r) => inScope(r, scope, userId)).map((r) => r.family.toLowerCase()),
-  )
+  const families = new Set(rowsInScope(scope, userId).map((r) => r.family.toLowerCase()))
   if (families.has(family.toLowerCase()) || families.size < FREE_FONT_FAMILIES) return
   throw new FontLimitError(
     `the Free plan holds ${FREE_FONT_FAMILIES} font families and this library has ${families.size}: upgrade to Pro for unlimited fonts, or remove a family first`,
   )
-}
-
-export async function hydrateFonts(): Promise<void> {
-  const all = await db.select().from(t.fonts)
-  rows.clear()
-  for (const row of all) rows.set(row.id, row)
 }
 
 function toFont(row: FontRow): CustomFont {
@@ -59,18 +41,13 @@ function toFont(row: FontRow): CustomFont {
   }
 }
 
-function inScope(row: FontRow, scope: FontScope, userId: string): boolean {
-  return 'workspaceId' in scope ? row.workspaceId === scope.workspaceId : !row.workspaceId && row.ownerId === userId
-}
-
 /** Whether a person may read and change a library. */
 export function canUseScope(scope: FontScope, userId: string): boolean {
   return 'personal' in scope || isWorkspaceMember(scope.workspaceId, userId)
 }
 
 export function listFonts(scope: FontScope, userId: string): CustomFont[] {
-  return [...rows.values()]
-    .filter((row) => inScope(row, scope, userId))
+  return rowsInScope(scope, userId)
     .sort((a, b) => a.family.localeCompare(b.family) || a.weight.localeCompare(b.weight) || a.createdAt - b.createdAt)
     .map(toFont)
 }
@@ -128,65 +105,18 @@ export async function addFont(
       uploadedBy: user.id,
       createdAt: Date.now(),
     }
-    const replaced = [...rows.values()].filter(
-      (r) =>
-        inScope(r, scope, user.id) &&
-        r.family.toLowerCase() === row.family.toLowerCase() &&
-        r.weight === row.weight &&
-        r.style === row.style,
-    )
-    await db.transaction(async (tx) => {
-      await tx.insert(t.fonts).values(row)
-      if (replaced.length)
-        await tx.delete(t.fonts).where(
-          inArray(
-            t.fonts.id,
-            replaced.map((r) => r.id),
-          ),
-        )
-    })
-    rows.set(row.id, row)
-    for (const old of replaced) rows.delete(old.id)
+    await replaceFace(row, scope, user.id)
     return toFont(row)
   })
-}
-
-const libraryChains = new Map<string, Promise<unknown>>()
-
-/** Run library writes one after another, per library, in arrival order. */
-function inLibraryOrder<T>(scope: FontScope, userId: string, work: () => Promise<T>): Promise<T> {
-  const key = 'workspaceId' in scope ? `ws:${scope.workspaceId}` : `user:${userId}`
-  const next = (libraryChains.get(key) ?? Promise.resolve()).then(work, work)
-  const settled = next.catch(() => {})
-  libraryChains.set(key, settled)
-  void settled.then(() => {
-    if (libraryChains.get(key) === settled) libraryChains.delete(key)
-  })
-  return next
-}
-
-async function removeRow(id: string): Promise<void> {
-  await db.delete(t.fonts).where(eq(t.fonts.id, id))
-  rows.delete(id)
 }
 
 /** Remove a font from a library. Frames that already load it keep the face
  *  (the asset is immutable); the font just stops being offered. */
 export async function deleteFont(id: string, userId: string): Promise<boolean> {
-  const row = rows.get(id)
+  const row = fontRow(id)
   if (!row) return false
   const scope: FontScope = row.workspaceId ? { workspaceId: row.workspaceId } : { personal: true }
   if (!inScope(row, scope, userId) || !canUseScope(scope, userId)) return false
   await inLibraryOrder(scope, userId, () => removeRow(id))
   return true
-}
-
-/** Drop a deleted workspace's library rows (its assets stay, like any asset). */
-export async function dropWorkspaceFonts(workspaceId: string): Promise<void> {
-  /* in the library's queue, after any upload already past its check; the
-     workspace's members are gone by now, so later uploads are refused */
-  await inLibraryOrder({ workspaceId }, '', async () => {
-    await db.delete(t.fonts).where(eq(t.fonts.workspaceId, workspaceId))
-    for (const [id, row] of rows) if (row.workspaceId === workspaceId) rows.delete(id)
-  })
 }

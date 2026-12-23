@@ -5,11 +5,11 @@ import { accessWrite } from '../accessReads.ts'
 import * as thumbs from '../thumbs.ts'
 import { forgetLibrary } from '../componentLibrary.ts'
 import type { Actor } from '../../shared/types.ts'
-import { dropKey, broadcast, logActivity } from './effects.ts'
-import { bursts } from './versions.ts'
-import { taskLog, feedbackLog } from './taskLog.ts'
-import { commentLog } from './commentLog.ts'
-import { decisionLog, proposalLog } from './memory.ts'
+import { broadcast, logActivity } from './effects.ts'
+import { forgetFrameHistory } from './versions.ts'
+import { dropMemoryLogs } from './memory.ts'
+import { dropTaskLogs } from './taskLog.ts'
+import { dropComments } from './commentLog.ts'
 
 /** Remove a canvas with everything attached to it; viewers are told to leave. Its row and invites
  *  go first, awaited (`persist.deleteCanvasRow`), so nobody keeps access to it; when Postgres does
@@ -23,19 +23,19 @@ export async function deleteCanvas(canvasId: string): Promise<boolean> {
 /** A canvas whose row is deleted already: the copy this server holds goes, and its viewers are told
  *  to leave. False when the server does not hold it. */
 export const dropCanvas = atomic(function dropCanvas(canvasId: string): boolean {
+  /* one not in memory (never opened since boot, or left idle) has no copy here, and is not taken in
+     by an open that was reading it */
   const c = store.deleteCanvas(canvasId)
   forgetLibrary(canvasId)
   if (!c) return false
   for (const f of c.frames) {
     afterCommit(() => thumbs.purge(f.id))
-    dropKey(bursts, f.id)
+    forgetFrameHistory(f.id)
   }
   broadcast(canvasId, { type: 'canvas:deleted' })
-  dropKey(taskLog, canvasId)
-  dropKey(feedbackLog, canvasId)
-  dropKey(commentLog, canvasId)
-  dropKey(decisionLog, canvasId)
-  dropKey(proposalLog, canvasId)
+  dropTaskLogs(canvasId)
+  dropComments(canvasId)
+  dropMemoryLogs(canvasId)
   return true
 })
 

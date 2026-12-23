@@ -1,9 +1,11 @@
+import { sharedEnd, sharedStart } from '../../shared/commonEnds.ts'
+import { healPartialHtml } from '../../shared/partialHtml.ts'
 import { afterCommit, inTransaction } from '../journal.ts'
 import { store } from '../store.ts'
 import { htmlLoaded } from '../frameHtml.ts'
+import type { StreamRecord, StreamStore } from '../../shared/streamCommands.ts'
 import type { Actor, Frame } from '../../shared/types.ts'
-import { healPartialHtml } from './streams.ts'
-import { setKey, broadcast, dropKey } from './effects.ts'
+import { broadcast, edit, setKey, dropKey } from './effects.ts'
 import { endAutoTask } from './tasks.ts'
 
 /* ------------------------------------------------------------------ */
@@ -20,20 +22,34 @@ import { endAutoTask } from './tasks.ts'
 /* playback time never grows with document size.                       */
 /* ------------------------------------------------------------------ */
 
-export interface StreamState {
-  actor: Actor
-  /** the opening chunk was HTML-escaped: decode every chunk of this stream */
-  escaped: boolean
-  lastActivity: number
-  /** the frame's HTML before the opening chunk replaced it: what a later chunk
-   *  may carry over (server/inlineData.ts compares against it) */
-  base: string
-  /** the end of the agent's stream as it sent it, before components expanded: what the
-   *  next chunk is joined to, so base64 split across chunks is seen whole */
-  tail: string
+/** A stream as the server keeps it (shared/streamCommands.ts `StreamRecord`): the actor is
+ *  who the room hears of. Replaced whole on every change, never edited in place. On an actor
+ *  canvas it is a copy of the stream its actor keeps (the actor's row is the stream). */
+export type StreamState = StreamRecord<Actor>
+
+const streams = new Map<string, StreamState>() // frameId -> state
+
+/** The server's streams, in memory, every change undone with the operation it was made in. */
+export const memoryStreams: StreamStore<Actor> = {
+  stream: (frameId) => streams.get(frameId),
+  keepStream: (frameId, record) => setKey(streams, frameId, record),
+  dropStream: (frameId) => dropKey(streams, frameId),
 }
 
-export const streams = new Map<string, StreamState>()
+/** A frame's open stream as the server holds it, for a canvas actor's dry run of a stream
+ *  command (shared/streamCommands.ts `StreamCommand.stream`). */
+export function streamState(frameId: string): StreamRecord | undefined {
+  return streams.get(frameId)
+}
+
+/** The streams open into a canvas's frames, for a canvas actor's dry run of any command whose
+ *  outcome depends on them (server/actorDryRun.ts): by frame, each without its base, which
+ *  only a stream's own chunks read. */
+export function openStreams(canvasId: string): ({ frameId: string } & Omit<StreamRecord, 'base'>)[] {
+  return [...streams]
+    .filter(([frameId]) => store.getFrame(frameId)?.canvasId === canvasId)
+    .map(([frameId, { base: _base, ...stream }]) => ({ frameId, ...stream }))
+}
 
 interface RevealState {
   /** started by an operation that has not committed yet: viewers have not heard of this
@@ -46,25 +62,19 @@ interface RevealState {
   deadline: number
 }
 
-export const reveals = new Map<string, RevealState>()
-
-// frameId -> state
+const reveals = new Map<string, RevealState>() // frameId -> state
 
 const TICK_MS = 80
-
-const REVEAL_MIN_MS = 2500
-
-// even a tiny one-shot plays for a beat
-const REVEAL_MAX_MS = 5000
-
-// even a huge one-shot lands within 5s
+const REVEAL_MIN_MS = 2500 // even a tiny one-shot plays for a beat
+const REVEAL_MAX_MS = 5000 // even a huge one-shot lands within 5s
 const REVEAL_CHARS_PER_MS = 8
-
 const STREAM_IDLE_MS = 30_000
 
-export function revealDuration(chars: number): number {
+function revealDuration(chars: number): number {
   return Math.min(REVEAL_MAX_MS, Math.max(REVEAL_MIN_MS, chars / REVEAL_CHARS_PER_MS))
 }
+
+export { healPartialHtml }
 
 /** What viewers have of a frame mid-playback: the first `shown` chars, healed to paint. */
 function revealedHtml(frame: Frame, shown: number): string {
@@ -81,22 +91,13 @@ export function frameForViewers(frame: Frame): Frame {
   return streams.has(frame.id) ? { ...frame, html: healPartialHtml(frame.html) } : frame
 }
 
-function commonPrefixLen(a: string, b: string): number {
-  const n = Math.min(a.length, b.length)
-  let i = 0
-  while (i < n && a[i] === b[i]) i++
-  return i
-}
-
 /** Where two documents diverge, and how much they share at the start plus
  *  the end. An edit in one spot (a find/replace, typing in one element)
  *  leaves nearly everything shared however early in the document it sits;
  *  only a rewrite scores low. */
 export function sharedSpan(a: string, b: string): { prefix: number; shared: number } {
-  const prefix = commonPrefixLen(a, b)
-  const room = Math.min(a.length, b.length) - prefix
-  let suffix = 0
-  while (suffix < room && a[a.length - 1 - suffix] === b[b.length - 1 - suffix]) suffix++
+  const prefix = sharedStart(a, b)
+  const suffix = sharedEnd(a, b, Math.min(a.length, b.length) - prefix)
   return { prefix, shared: prefix + suffix }
 }
 
@@ -124,7 +125,14 @@ export function finishReveal(frameId: string) {
   endAutoTask(frame.canvasId, r.actor)
 }
 
-setInterval(() => {
+let playbackTimer: NodeJS.Timeout | undefined
+
+/** Start reveals and idle stream checks once the server has wired its write entry. */
+export function startFramePlayback(): void {
+  playbackTimer ??= setInterval(tickFrames, TICK_MS).unref()
+}
+
+function tickFrames() {
   const now = Date.now()
   for (const [frameId, r] of reveals) {
     if (r.held) continue
@@ -158,14 +166,13 @@ setInterval(() => {
     })
   }
   settleIdle(now)
-}, TICK_MS)
+}
 
 /* What settles idle streams on each tick: the server's write entry installs it
    (`wireCanvasWrites`, server/canvasWrites.ts, called at boot), so that settling runs through
    the entry like every other write. Unwired, idle streams cannot settle, and that is said, once,
    rather than left quiet. */
 let idleSettler: ((now: number) => void) | undefined
-
 let unwiredSaid = false
 
 function settleIdle(now: number) {
@@ -215,4 +222,15 @@ export function isCanvasStreaming(canvasId: string): boolean {
     if (store.getFrame(frameId)?.canvasId === canvasId) return true
   }
   return false
+}
+
+/** Keep an active reveal in sync when a frame edit or token rename changes its source. */
+export function rewindReveal(frame: Frame, prefix: () => number, actor?: Actor): boolean {
+  const open = reveals.get(frame.id)
+  if (!open) return false
+  edit(open)
+  if (actor) open.actor = actor
+  open.shown = Math.min(open.shown, prefix())
+  open.deadline = Date.now() + revealDuration(frame.html.length - open.shown)
+  return true
 }

@@ -354,6 +354,12 @@ describe.skipIf(!findBrowserPath())('frame and element context menus', () => {
     await page.evaluate(() => window.contextMenuHarness.selectMany(['g', 'f']))
     await rightClick('[data-doop-drawing]')
     expect(await page.evaluate(() => window.contextMenuHarness.selectedIds())).toEqual(['g', 'f'])
+    expect(await page.evaluate(() => window.contextMenuHarness.selection())).toBeNull()
+    expect(await page.$$('[data-row-key][aria-selected="true"]')).toHaveLength(2)
+    await choose('Copy')
+    await expect
+      .poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('doop:frame-clipboard') ?? '{}').frames?.length))
+      .toBe(2)
   })
 
   it('keeps a multi-pick when the right-click lands on a picked layer inside a group', async () => {

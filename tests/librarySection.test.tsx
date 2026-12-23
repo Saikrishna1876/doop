@@ -5,6 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { CanvasLibrary, ComponentLibrary } from '../src/lib/api'
 
 const mocks = vi.hoisted(() => ({
+  canvasLibrary: vi.fn(),
+  componentLibraries: vi.fn(),
   importComponent: vi.fn(),
   syncComponent: vi.fn(),
   publishLibrary: vi.fn(),
@@ -18,6 +20,8 @@ const mocks = vi.hoisted(() => ({
 }))
 vi.mock('../src/lib/api', () => ({
   api: {
+    canvasLibrary: mocks.canvasLibrary,
+    componentLibraries: mocks.componentLibraries,
     importComponent: mocks.importComponent,
     syncComponent: mocks.syncComponent,
     publishLibrary: mocks.publishLibrary,
@@ -49,7 +53,7 @@ vi.mock('../src/lib/store', () => {
   return { useStore }
 })
 import { LibraryNotices, LibrarySection, PublishLibraryDialog } from '../src/components/LibrarySection'
-import { libraryAttention, resetUpsellMemory } from '../src/lib/library'
+import { libraryAttention, resetUpsellMemory, useCanvasLibrary } from '../src/lib/library'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 /* The workspace library in the Components panel: the card a canvas without one
@@ -113,6 +117,36 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   container.remove()
+})
+
+it('shares one library request between the tab dot and the visible panel, ignoring late responses', async () => {
+  let resolve!: (status: CanvasLibrary) => void
+  const pending = new Promise<CanvasLibrary>((done) => {
+    resolve = done
+  })
+  mocks.canvasLibrary
+    .mockReturnValueOnce(pending)
+    .mockResolvedValue(status({ updates: [{ id: 'c1', name: 'Button', instances: 2 }] }))
+  mocks.componentLibraries.mockResolvedValue([kit])
+  function Panel({ open }: { open: boolean }) {
+    const library = useCanvasLibrary('canvas1', true, open)
+    return (
+      <span>
+        {libraryAttention(library.status).updates}/{library.libraries.length}
+      </span>
+    )
+  }
+  await act(async () => root.render(<Panel open={false} />))
+  expect(mocks.canvasLibrary).toHaveBeenCalledExactlyOnceWith('canvas1', true)
+  expect(mocks.componentLibraries).not.toHaveBeenCalled()
+  await act(async () => root.render(<Panel open />))
+  expect(mocks.canvasLibrary.mock.calls).toEqual([
+    ['canvas1', true],
+    ['canvas1', false],
+  ])
+  expect(mocks.componentLibraries).toHaveBeenCalledExactlyOnceWith('canvas1', true)
+  await act(async () => resolve(status()))
+  expect(container.textContent).toBe('1/1')
 })
 
 it('sells a workspace on a personal canvas, and stays dismissed', async () => {
@@ -182,6 +216,7 @@ it('offers what the library publishes, minus what the canvas already uses, and p
   await act(async () => (container.querySelector('[data-library-card="Button"]') as HTMLButtonElement).click())
   expect(mocks.importComponent).toHaveBeenCalledWith('canvas1', 'lib1', 'c1')
   expect(mocks.place).toHaveBeenCalledWith(def)
+  expect(mocks.capture).toHaveBeenCalledExactlyOnceWith('component_interacted', { action: 'insert_instance' })
 })
 
 it('lets a card be dragged, carrying where it comes from and importing nothing yet', async () => {
@@ -204,6 +239,7 @@ it('lets a card be dragged, carrying where it comes from and importing nothing y
   expect(dataTransfer.effectAllowed).toBe('copy')
   expect(mocks.importComponent).not.toHaveBeenCalled()
   expect(mocks.place).not.toHaveBeenCalled()
+  expect(mocks.capture).not.toHaveBeenCalled()
 })
 
 it('places nothing when another canvas was opened while the component was being added', async () => {
@@ -244,6 +280,7 @@ it('says first, and in the accent color, what waits: unpublished changes and upd
   expect(container.textContent).toContain('reaches 4 instances')
   await act(async () => button('Update all')!.click())
   expect(mocks.syncComponent.mock.calls.map((call) => call[1])).toEqual(['c4', 'c5'])
+  expect(mocks.capture).toHaveBeenCalledExactlyOnceWith('component_interacted', { action: 'pull_update' })
 })
 
 it('asks for nothing when all is published, before a first publish, or of a viewer', async () => {
@@ -305,6 +342,7 @@ it('offers a library with canvases on an older version to update them everywhere
   /* the button only asks: nothing is sent until the dialog is confirmed */
   await act(async () => (container.querySelector('[data-library-update-everywhere]') as HTMLButtonElement).click())
   expect(mocks.updateLibraryEverywhere).not.toHaveBeenCalled()
+  expect(mocks.capture).not.toHaveBeenCalled()
   const dialog = document.querySelector('[data-slot="confirm-dialog"]')!
   expect(dialog.textContent).toContain('Update 2 canvases to the latest version?')
   expect(dialog.textContent).toContain('Approved frames stay approved')
@@ -314,6 +352,7 @@ it('offers a library with canvases on an older version to update them everywhere
       .click(),
   )
   expect(mocks.updateLibraryEverywhere).toHaveBeenCalledWith('canvas1')
+  expect(mocks.capture).toHaveBeenCalledExactlyOnceWith('component_interacted', { action: 'update_everywhere' })
   expect(mocks.notices).toEqual(['1 canvas updated · 1 canvas skipped'])
 })
 
@@ -364,5 +403,6 @@ it('publishes the ticked components and leaves the rest', async () => {
   await act(async () => boxes[1]!.click())
   await act(async () => button('Publish')!.click())
   expect(mocks.publishLibrary).toHaveBeenCalledWith('canvas1', ['c1'])
+  expect(mocks.capture).toHaveBeenCalledExactlyOnceWith('component_interacted', { action: 'publish_library' })
   expect(onDone).toHaveBeenCalled()
 })

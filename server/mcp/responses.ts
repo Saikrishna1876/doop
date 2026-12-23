@@ -1,9 +1,8 @@
-import { agentKeyOf, isAgentsTask } from '../../shared/agentIdentity.ts'
+import { agentKeyOf } from '../../shared/agentIdentity.ts'
 import { store } from '../store.ts'
 import { type FittedFrame, fitNotes } from '../frameFit.ts'
 import * as actions from '../actions.ts'
-import { renderedHeight } from '../renderLimits.ts'
-import { ESCAPED_HTML_NOTE, looksEscapedHtml } from '../escapedHtml.ts'
+import { ESCAPED_HTML_NOTE, looksEscapedHtml } from '../../shared/escapedHtml.ts'
 import { previewOf, type CanvasPreview } from '../chatgptApp.ts'
 import { componentWriteNotes } from '../componentTools.ts'
 import type { Actor, Frame } from '../../shared/types.ts'
@@ -25,9 +24,9 @@ export function textWithNudge(data: unknown, nudge: string) {
 export const REVIEW_NUDGE =
   'You have not seen this design yet. Call get_frame_screenshot on it now, judge it against the review checkpoints (fit, spacing, hierarchy, contrast, alignment, realism), and fix any issues before moving on.'
 
-/** Reaches agents whose session predates set_status (or who skipped the guide). */
 export type ToolContent = { content: { type: 'text' | 'image'; [k: string]: unknown }[] }
 
+/** Reaches agents whose session predates set_status (or who skipped the guide). */
 export async function appendStatusNudge<T extends ToolContent>(result: T, canvasId: string, actor?: Actor): Promise<T> {
   if (!actor) return result
   if (await actions.hasAnnouncedTask(canvasId, actor)) return result
@@ -63,15 +62,6 @@ export function withNotesFirst<T extends ToolContent>(result: T, notes: string[]
   return result
 }
 
-/** A PDF returned inline as base64; beyond this, export fewer frames. */
-export const MAX_MCP_PDF_BYTES = 15_000_000
-
-/** Tells the agent a very tall frame's screenshot stops short of its bottom. */
-export function croppedNote(frame: Frame, scale: number): string {
-  const height = renderedHeight(frame, scale)
-  return height < Math.round(frame.height) ? ` — cropped to the top ${height}px (pixel budget)` : ''
-}
-
 export function err(message: string) {
   return { content: [{ type: 'text' as const, text: `Error: ${message}` }], isError: true }
 }
@@ -92,15 +82,6 @@ export function withGuidelinesNudge<T extends { content: { type: 'text' | 'image
   return result
 }
 
-/** Whose work a task is, as the agent reading about it should hear it: its
- *  own, another agent's, or another agent going by its own name (two
- *  people's agents may both be "Claude"). */
-export function whoseWork(task: { agentName: string; agentKey?: string }, actor: Actor): string {
-  if (isAgentsTask(task, actor)) return 'your'
-  if (task.agentName === actor.name) return `another ${task.agentName}’s`
-  return `${task.agentName}’s`
-}
-
 /** Attaches the data behind the ChatGPT preview card (server/chatgptApp.ts):
  *  the frames a tool touched, as `structuredContent`. Only for a client that
  *  embeds the card: the card's data is not the tool's answer, and a client
@@ -111,7 +92,12 @@ export function attachPreview<T extends { content: unknown[] }>(
   result: T,
   canvasId: string,
   frames: Frame[],
+  mode: 'image' | 'link' = 'image',
 ): T & { structuredContent: CanvasPreview } {
   const canvas = store.getCanvas(canvasId)
-  return { ...result, structuredContent: previewOf({ id: canvasId, name: canvas?.name ?? '' }, frames) }
+  const preview = previewOf({ id: canvasId, name: canvas?.name ?? '' }, frames)
+  /* A fresh capture already went to the agent. Loading the card's URL would
+     request a different, metered still. Keep just the link to the frame. */
+  if (mode === 'link') for (const frame of preview.frames) frame.image_url = ''
+  return { ...result, structuredContent: preview }
 }

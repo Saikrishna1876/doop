@@ -1,13 +1,21 @@
-import { loadCanvas } from '../middleware/canvasLoading.ts'
-import express from 'express'
+import type express from 'express'
 import { extensions } from '../extensions.ts'
 import { createImportedWebpageFrame } from '../webpageImport.ts'
 import { landImportFrame } from '../canvasWrites.ts'
-import { requireCanvas, userActor } from '../middleware/canvasAccess.ts'
-import { takeImportSlot } from '../middleware/importLimits.ts'
-import { undoRequestWrites, writeRoute, importRefusal } from '../middleware/errors.ts'
+import { rateLimiter } from '../rateLimit.ts'
+import { userActor, requireCanvas } from '../middleware/canvasAccess.ts'
+import { undoRequestWrites, importRefusal } from '../middleware/errors.ts'
+import { loadCanvas } from '../middleware/canvasLoading.ts'
 
-export function mountImportsRoutes(app: express.Express) {
+/* Import one page immediately, or discover + import a user-reviewed set of
+   same-site pages. Discovery and capture are separate requests on purpose:
+   nothing gets added to the canvas until the user confirms the page list. */
+const imports = rateLimiter({ limit: 5, windowMs: 60_000 })
+export function takeImportSlot(userId: string): boolean {
+  return imports.take(userId)
+}
+
+export function mountImportRoutes(app: express.Express): void {
   app.post('/api/canvases/:id/import/discover', loadCanvas, async (req, res) => {
     if (!(await requireCanvas(req, res, req.params.id, 'edit'))) return
     try {
@@ -21,13 +29,11 @@ export function mountImportsRoutes(app: express.Express) {
     }
   })
 
-  /* Extension-owned canvas routes (the Storybook import and future integrations):
-   each extension mounts under /api/canvases/:id/<extension id> with the
-   core's own canvas gate and import rate slot. */
+  /* Extension routes share the canvas gate and import rate slot. */
   for (const extension of extensions) {
     if (extension.canvasRouter) {
       app.use(
-        `/api/canvases/:id/${extension.id}`,
+        `/api/canvases/:id/${extension.canvasPath ?? extension.id}`,
         loadCanvas,
         extension.canvasRouter({ requireCanvas, takeImportSlot, undoRequest: undoRequestWrites }),
       )
@@ -35,11 +41,11 @@ export function mountImportsRoutes(app: express.Express) {
   }
 
   /* Imports write through the canvas write entry. Whatever fails (a capture, a file that cannot
-   be read, a refused write) goes to `importRefusal`, which undoes the request first */
+     be read, a refused write) goes to `importRefusal`, which undoes the request first */
   app.post<{ id: string }>(
     '/api/canvases/:id/import',
     loadCanvas,
-    writeRoute(async (req, res) => {
+    async (req: express.Request<{ id: string }>, res: express.Response) => {
       const canvas = await requireCanvas(req, res, req.params.id, 'edit')
       if (!canvas) return
       const { importSitePages, assertPublicHttpUrl, isSameSiteUrl, MAX_SITE_PAGES } = await import('../importer.ts')
@@ -79,7 +85,7 @@ export function mountImportsRoutes(app: express.Express) {
           }
           const imported = capture.page
           /* page by page: one refused is reported like a page that could not be captured, and
-           the pages already landed stay */
+             the pages already landed stay */
           const landed = await landImportFrame('website import', canvas.id, {
             type: 'create-frame',
             input: {
@@ -115,7 +121,7 @@ export function mountImportsRoutes(app: express.Express) {
       const { frame } = await createImportedWebpageFrame({ canvasId: canvas.id, url, actor: userActor(req) })
       if (!frame) return res.status(404).json({ error: 'canvas not found' })
       res.json(frame)
-    }),
+    },
     importRefusal('import failed'),
   )
 }

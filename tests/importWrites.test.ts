@@ -185,7 +185,12 @@ describe('the element-id backfill command', () => {
     sent = []
     const request = openTransaction()
     const written = await request.run(() =>
-      runCanvasWrite(canvasId, { type: 'stamp-element-ids', frameId: frame.id, selectors: ['body > main > p'] }),
+      runCanvasWrite(canvasId, {
+        type: 'stamp-element-ids',
+        frameId: frame.id,
+        selectors: ['body > main > p'],
+        ids: ['abc123'],
+      }),
     )
     expect(written?.stamps).toEqual([{ id: expect.any(String) }])
     expect(sent).toEqual([])
@@ -202,7 +207,12 @@ describe('the element-id backfill command', () => {
     actions.appendFrameHtml(frame.id, '<main><p>one</p>', person, { start: true })
     const html = store.getFrame(frame.id)!.html
     expect(
-      await runCanvasWrite(canvasId, { type: 'stamp-element-ids', frameId: frame.id, selectors: ['body > main > p'] }),
+      await runCanvasWrite(canvasId, {
+        type: 'stamp-element-ids',
+        frameId: frame.id,
+        selectors: ['body > main > p'],
+        ids: ['abc123'],
+      }),
     ).toBeUndefined()
     expect(store.getFrame(frame.id)?.html).toBe(html)
   })

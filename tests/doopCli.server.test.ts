@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { findBrowserPath } from '../server/screenshot.ts'
 import { comparableMarkup } from '../shared/attrAngles.ts'
-import { Client, startServer, type Server } from './harness.ts'
+import { Client, sharedServer, type Server } from './harness.ts'
 
 /*
  * The doop CLI as an agent runs it: built to public/cli, signed in with an agent key, working
@@ -52,7 +52,7 @@ describe('the doop CLI', () => {
 
   beforeAll(async () => {
     await run('node', ['scripts/build-doop-cli.mjs'])
-    server = await startServer()
+    server = await sharedServer()
     owner = await new Client(server).signUp('doop-cli@test.dev', 'CLI Owner')
     secret = ((await (await owner.post('/api/agent-keys', { name: 'CLI' })).json()) as { secret: string }).secret
     home = mkdtempSync(join(tmpdir(), 'doop-cli-home-'))
@@ -488,8 +488,7 @@ describe('the doop CLI', () => {
     const other = mkdtempSync(join(tmpdir(), 'doop-cli-other-'))
     try {
       const canvasId = (JSON.parse(readFileSync(join(work, '.doop/config.json'), 'utf8')) as { canvas: string }).canvas
-      const linked = await doop(['link', canvasId], other)
-      expect(linked.code, linked.stdout + linked.stderr).toBe(0)
+      expect(await doop(['link', canvasId], other)).toMatchObject({ code: 0 })
       const pulled = await doop(['pull'], other)
       expect(pulled.stdout).toMatch(/pulled\s+designs\/components\/badge\.\{html,css,json\}/)
       expect(pulled.stdout).toMatch(/pulled\s+designs\/card\.html/)
@@ -600,7 +599,7 @@ describe('the doop CLI', () => {
     const other = mkdtempSync(join(tmpdir(), 'doop-cli-relink-'))
     try {
       const canvasId = (JSON.parse(readFileSync(join(work, '.doop/config.json'), 'utf8')) as { canvas: string }).canvas
-      await doop(['link', canvasId], other)
+      expect(await doop(['link', canvasId], other)).toMatchObject({ code: 0 })
       /* the first canvas has comments: a quiet wait marks the newest of them */
       expect((await doop(['wait', '--comments', '--timeout', '1s', '--interval', '1s'], other)).code).toBe(6)
 
@@ -710,6 +709,31 @@ describe('the doop CLI', () => {
     expect(failed.stderr).toContain('designs/not-there.html does not exist')
   })
 
+  it('takes an id that starts with a dash as an id, not as options', async () => {
+    /* ids are nanoids, and one in 64 starts with `-`: these are looked up, and not found */
+    const fresh = mkdtempSync(join(tmpdir(), 'doop-cli-dash-'))
+    try {
+      const linked = await doop(['link', '-AbCdEfGhIj'], fresh)
+      expect(linked.code).toBe(5)
+      expect(linked.stderr).toContain('no canvas with id -AbCdEfGhIj')
+    } finally {
+      rmSync(fresh, { recursive: true, force: true })
+    }
+    expect((await doop(['frames', '--canvas', '-AbCdEfGhIj'])).stderr).toContain('no canvas with id -AbCdEfGhIj')
+    /* one in 4096 starts with two */
+    expect((await doop(['frames', '--canvas', '--AbCdEfGh'])).stderr).toContain('no canvas with id --AbCdEfGh')
+    expect((await doop(['expand', '--AbCdEfGh'])).stderr).toContain('no frame "--AbCdEfGh"')
+    const expanded = await doop(['expand', '-AbCdEfGhIj', '-o', '-out.html'])
+    expect(expanded.code).toBe(5)
+    expect(expanded.stderr).toContain('no frame "-AbCdEfGhIj"')
+
+    /* an option left without its value, or one there is not, is still refused */
+    expect((await doop(['frames', '--canvas'])).stderr).toContain('--canvas takes a value')
+    expect((await doop(['frames', '--canvas', '--json'])).code).toBe(2)
+    expect((await doop(['push', '-f'])).stderr).toContain("Unknown option '-f'")
+    expect((await doop(['push', '--forse'])).stderr).toContain("Unknown option '--forse'")
+  })
+
   it('takes key=value as text, and names the files of same-named frames apart', async () => {
     expect((await doop(['call', 'set_status', 'status=42'])).stdout).toContain('"status": "42"')
     /* text that starts with a mention is text, not a file to read */
@@ -726,10 +750,8 @@ describe('the doop CLI', () => {
     const bare = mkdtempSync(join(tmpdir(), 'doop-cli-bare-'))
     try {
       const canvasId = (JSON.parse(readFileSync(join(work, '.doop/config.json'), 'utf8')) as { canvas: string }).canvas
-      const linked = await doop(['link', canvasId], bare)
-      expect(linked.code, linked.stdout + linked.stderr).toBe(0)
-      const expanded = await doop(['expand', cards[0]!.id, cards[1]!.id], bare)
-      expect(expanded.code).toBe(0)
+      expect(await doop(['link', canvasId], bare)).toMatchObject({ code: 0 })
+      expect(await doop(['expand', cards[0]!.id, cards[1]!.id], bare)).toMatchObject({ code: 0 })
       expect(existsSync(join(bare, '.doop/expanded/card.html'))).toBe(true)
       expect(existsSync(join(bare, `.doop/expanded/card-${cards[1]!.id.slice(0, 4).toLowerCase()}.html`))).toBe(true)
     } finally {
@@ -771,8 +793,8 @@ describe('the doop CLI', () => {
       const shot = await doop(['screenshot', 'designs/hero.html', '--delay-ms', '0'])
       expect(shot.code).toBe(0)
       expect(shot.stdout).toContain('0 ms delay')
-      expect(shot.stdout).toContain(join('.doop', 'shots', 'hero.png'))
-      expect(readFileSync(join(work, '.doop/shots/hero.png')).subarray(1, 4).toString()).toBe('PNG')
+      expect(shot.stdout).toContain(join('.doop', 'shots', 'hero.jpg'))
+      expect(readFileSync(join(work, '.doop/shots/hero.jpg')).subarray(0, 3)).toEqual(Buffer.from([0xff, 0xd8, 0xff]))
 
       const exported = await doop(['export', 'Hero', '--format', 'pdf', '-o', 'out'])
       expect(exported.stdout).toContain(join('out', 'hero.pdf'))

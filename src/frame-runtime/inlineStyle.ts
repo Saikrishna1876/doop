@@ -69,7 +69,7 @@ function isRuntimeSheet(sheet: CSSStyleSheet): boolean {
   )
 }
 
-function sheetOutranksInline(el: Element, name: string, value: string): boolean {
+export function sheetOutranksInline(el: Element, name: string, value: string): boolean {
   const names = longhandsOf(name, value)
   const sheets = (Array.prototype.slice.call(document.styleSheets) as CSSStyleSheet[]).concat(
     document.adoptedStyleSheets || [],

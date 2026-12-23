@@ -3,8 +3,11 @@ import type { z } from 'zod'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { Actor, Canvas, Frame } from '../shared/types.ts'
 import type { CanvasRole } from '../shared/canvasRole.ts'
-import type { PullStep, SlackStep, LinearStep } from '../shared/automations.ts'
+import type { PullStep, SlackStep, LinearStep, WatchTrigger } from '../shared/automations.ts'
+import type { ToolContext } from './mcp/context.ts'
+import { optionalExtensions, optionalFileExtensions } from './optionalExtensions.ts'
 import { linearExtension } from './linear/extension.ts'
+import { posthogExtension } from './posthog/extension.ts'
 import { slackExtension } from './slack/extension.ts'
 import { storybookExtension } from './storybook/extension.ts'
 
@@ -19,42 +22,38 @@ import { storybookExtension } from './storybook/extension.ts'
  * point at anything left — there should be nothing.
  */
 
-/** What an automation pull step throws when the user can fix it with one
- *  click — the run surfaces `failure` as that click. */
-export class AutomationPullError extends Error {
-  failure?: 'reconnect'
-  constructor(message: string, failure?: 'reconnect') {
-    super(message)
-    this.failure = failure
-  }
+/** What a pull step lands besides its summary line: a `brief` every later
+ *  agent step reads whole, and a `url` listed among the run's results. */
+export interface AutomationPullResult {
+  summary: string
+  brief?: string
+  url?: string
+}
+
+/** One reading of a watch trigger: whether it crossed its line, the one
+ *  line the run summary opens with, and the full reading for agent steps. */
+export interface AutomationWatchReading {
+  fired: boolean
+  summary: string
+  brief?: string
 }
 
 /** What an extension's tool answers — the SDK accepts exactly this. */
-interface McpToolResult {
+export interface McpToolResult {
   [key: string]: unknown
   content: ({ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string })[]
   isError?: boolean
 }
 
-/** Handed to an extension's connect routes. */
-interface ConnectRouteHelpers {
+/** Handed to an extension's connect routes.
+ *  @public */
+export interface ConnectRouteHelpers {
   /** answer with the whole Integrations status object — what the page shows */
   respondWithStatus(req: express.Request, res: express.Response): Promise<void>
 }
 
 /** The query a provider's OAuth redirect carries, string values only. */
 export type OAuthCallbackQuery = Record<string, string>
-
-/** Thrown by an OAuth start the person cannot get past (the provider app
- *  is not configured on this server): the core answers `status` with the
- *  message. Any other error with a numeric `status` is answered the same. */
-export class OAuthStartError extends Error {
-  readonly status: number
-  constructor(message: string, status = 400) {
-    super(message)
-    this.status = status
-  }
-}
 
 /** An integration that connects through an OAuth round trip. The core owns
  *  the routes (/start, /callback, and /complete for the desktop app, see
@@ -86,6 +85,8 @@ export interface McpToolHelpers {
   /** the connected user's id — undefined for a session without one */
   ownerId?: string
   agentName: z.ZodType<string>
+  previewMeta: ToolContext['previewMeta']
+  withPreview: ToolContext['withPreview']
   actorFrom(agentName?: string): Actor
   /** the canvas when the connected user's role covers `need` */
   canvasFor(canvasId: string, need: CanvasRole): Promise<Canvas | undefined>
@@ -99,35 +100,74 @@ export interface McpToolHelpers {
   takeImportSlot(key: string): boolean
 }
 
+export function agentConnectionEvent(): string | undefined {
+  return extensions.find((extension) => extension.agentConnectionEvent)?.agentConnectionEvent
+}
+
 export interface ServerExtension {
   /** URL segment and status key: /api/integrations/<id>/…, status[<id>] */
   id: string
   /** Public, signed provider webhooks; mounted before the JSON/session middleware. */
   webhookRouter?(): express.Router
+  /** Install app-wide routes after the API and before static fallbacks. */
+  mountAppRoutes?(app: express.Express): Promise<void> | void
   /** Start durable background work after boot hydration. */
   startWorker?(): void
+  /** Notify an extension after signup. A notification failure cannot undo the account. */
+  onAccountCreated?(user: { id: string; name: string; email: string }, canvasActors: boolean): void | Promise<void>
   /** merged into GET /api/integrations under `id` */
   connectionStatus?(userId: string): Promise<unknown>
   /** the OAuth round trip; the core mounts /start, /callback, /complete */
   oauth?: OAuthConnect
   /** mounted at /api/integrations/<id> (behind the session gate) */
   connectRouter?(helpers: ConnectRouteHelpers): express.Router
-  /** mounted at /api/canvases/:id/<id> (behind the session gate) */
+  /** A download through the public frame image route, charged per IP. */
+  publicFrameExport?: {
+    format: string
+    contentType: string
+    perMinute: number
+    description: string
+    note: string
+    render(frame: Frame): Promise<Buffer>
+  }
+  /** A download that requires view access to the frame. */
+  frameExport?: {
+    format: string
+    send(frame: Frame, req: express.Request, res: express.Response): Promise<unknown>
+  }
+  /** Relative to /api/canvases/:id/. Defaults to the extension id. */
+  canvasPath?: string
+  /** mounted behind the session gate with the canvas already open */
   canvasRouter?(helpers: CanvasRouteHelpers): express.Router
+  /** Event name for installations grouping MCP and agent key connections. */
+  agentConnectionEvent?: string
   /** tools offered to every connected MCP agent */
   registerMcpTools?(server: McpServer, helpers: McpToolHelpers): void
   /** bullet lines for the agent guide (get_guide) describing the tools */
   mcpGuideLines?: string[]
   /** run this integration's automation pull step; resolves to the run
-   *  summary line ("3 new frames (9 already here)") */
+   *  summary line ("3 new frames (9 already here)"), or to a result that
+   *  also carries a brief for later agent steps */
   runAutomationPull?(
     step: Extract<PullStep, { provider: string }>,
     ctx: { ownerId: string; actor: Actor },
-  ): Promise<string>
+  ): Promise<string | AutomationPullResult>
+  /** read this integration's watch trigger once (`trigger.type` is the
+   *  extension's id); the scheduler asks every `POSTHOG_WATCH_INTERVAL_MS`
+   *  and starts a run when the reading fired. Throws `AutomationPullError`
+   *  when the owner can fix it with one click. */
+  evaluateAutomationWatch?(trigger: WatchTrigger, ctx: { ownerId: string }): Promise<AutomationWatchReading>
   runAutomationAction?(
     step: SlackStep | LinearStep,
     ctx: { ownerId: string; context: string },
   ): Promise<{ summary: string; url?: string }>
 }
 
-export const extensions: ServerExtension[] = [linearExtension, slackExtension, storybookExtension]
+export const extensions: ServerExtension[] = [
+  ...optionalExtensions,
+  linearExtension,
+  slackExtension,
+  posthogExtension,
+  storybookExtension,
+  ...optionalFileExtensions,
+]

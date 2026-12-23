@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { decodeEscapedHtml, looksEscapedHtml, repairEscapedHtml } from '../server/escapedHtml.ts'
+import { decodeEscapedHtml, looksEscapedHtml, repairEscapedHtml } from '../shared/escapedHtml.ts'
 
 describe('escaped-html guard', () => {
   it('catches a whole document sent as entities', () => {

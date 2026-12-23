@@ -1,5 +1,3 @@
-import { extensions } from '../extensions.ts'
-
 /* What every agent gets in the handshake. Claude Code cuts server instructions at 4,096
    characters (older versions at 2,048) and ChatGPT reads the first 512 most, so this is the
    rules that break the work when skipped, in order of how much; everything else is in
@@ -20,9 +18,3 @@ You MUST call get_guide({ topic: "doop-instructions" }) before using other Doop 
 - Images come from search_images, search_icons, search_logos, upload_asset or generate_image. Never a base64 data: URI, a placeholder logo or an invented brand.
 - Only approved/done statuses are human sign-off; never set a status unasked.
 - When Doop gets in your way, call report_issue, then carry on.`
-
-/** What this server's integrations add to the main guide. */
-
-export function extensionGuideLines(): string[] {
-  return extensions.flatMap((extension) => extension.mcpGuideLines ?? [])
-}

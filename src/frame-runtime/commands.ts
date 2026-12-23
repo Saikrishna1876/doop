@@ -1,4 +1,3 @@
-import { candidate } from './textCandidate'
 import { designRect, setBleed, viewX } from './bleed'
 import {
   adoptRuntimePort,
@@ -12,10 +11,20 @@ import {
   runtimePort,
   sendToEditor,
 } from './channel'
+import { sheetOutranksInline } from './inlineStyle'
 import { isLocked, styleTarget } from './dom'
 import { layerPlacement, moveTarget, placementOrigin } from './drop'
 import { activeEl, editing } from './textSelection'
-import { activate, deactivate, editsSent, placeCaret, selectAllIn, setEdit } from './edit'
+import {
+  activate,
+  deactivate,
+  editableText,
+  editsSent,
+  endEditFromFrame,
+  placeCaret,
+  selectAllIn,
+  setEdit,
+} from './edit'
 import { elementGeometry, ownRotation, renderedBox, sizable } from './geometry'
 import { setHeld } from './hold'
 import {
@@ -48,6 +57,7 @@ import {
   endStyleEdit,
   flushStyleSave,
   panelEditFor,
+  partPreview,
   styleSavePending,
 } from './styles'
 import { firstTextRun, formatLayers, formatText, runDecoration } from './text'
@@ -284,6 +294,47 @@ const handlers: { [T in CommandType]: (d: EditorMessageOf<T>, ev: MessageEvent) 
     // Undo must receive all pending saves before this acknowledgement.
     if (runtimePort) sendToEditor({ event: 'settled', reqId: d.reqId })
   },
+  'doop:part-preview': (d) => {
+    const selectors = d.targets.map(({ selector }) => selector)
+    if (d.phase === 'begin' || d.phase === 'apply') {
+      if (!selectors.length || selectors.some((s) => !styleTarget(s) || isLocked(styleTarget(s))))
+        return answer('doop:part-preview-result', d.reqId, {})
+      beginPanelEdit(selectors, true)
+    }
+    const edits = partPreview(selectors)
+    if (!edits) return answer('doop:part-preview-result', d.reqId, {})
+    let valid = true
+    if (d.phase === 'apply' || d.phase === 'preview') {
+      for (const { selector, styles, geometry } of d.targets) {
+        if (styles && !applyStyle(selector, styles)) valid = false
+        if (geometry && !editGeometry(selector, geometry)) valid = false
+      }
+    }
+    const patches = valid
+      ? edits.map((edit) =>
+          Object.fromEntries(
+            Object.entries({ ...edit.styles, ...edit.paint }).flatMap(([name, value]) =>
+              value === undefined ? [] : [[name, value === null ? null : String(value)] as const],
+            ),
+          ),
+        )
+      : undefined
+    if (!valid || d.phase === 'commit' || d.phase === 'cancel' || d.phase === 'apply')
+      endStyleEdit(selectors.at(-1), true)
+    answer('doop:part-preview-result', d.reqId, { patches, info: inspect(selectors.at(-1)) })
+  },
+  'doop:style-priority': (d) => {
+    const el = styleTarget(d.selector)
+    const owner = el?.closest('[' + DOOP_ATTR.instance + ']')
+    const important =
+      el &&
+      !isLocked(el) &&
+      (el === owner || el.getAttribute(DOOP_ATTR.part) === d.part) &&
+      owner?.getAttribute(DOOP_ATTR.id) === d.instanceId
+        ? sheetOutranksInline(el, d.name, d.value)
+        : null
+    answer('doop:style-priority-result', d.reqId, { important })
+  },
   'doop:style': (d) => {
     if (!d.styles || typeof d.styles !== 'object') return
     const applied = applyStyle(d.selector, d.styles, d.uniformText === true)
@@ -344,15 +395,18 @@ const handlers: { [T in CommandType]: (d: EditorMessageOf<T>, ev: MessageEvent) 
   },
   'doop:cursor': (d) => setCanvasCursor(d.cursor),
   'doop:edit': (d) => {
-    setEdit(!!d.on)
-    if (d.on && typeof d.x === 'number' && typeof d.y === 'number') {
-      const dblEl = candidate(document.elementFromPoint(viewX(d.x), viewX(d.y)))
-      if (dblEl) {
-        activate(dblEl, d.x, d.y, true)
-        /* the Text tool's click puts the caret where it landed; a double-click selects the whole text */
-        if (d.caret) placeCaret(d.x, d.y)
-        else selectAllIn(dblEl)
-      }
+    if (!d.on || typeof d.x !== 'number' || typeof d.y !== 'number') return setEdit(!!d.on, d.protectInstances)
+    const target = document.elementFromPoint(viewX(d.x), viewX(d.y))
+    const dblEl = editableText(target, !!d.protectInstances)
+    // Reject the initial hit before entering edit mode. Leaving an active
+    // session otherwise serializes the frame even without a keystroke.
+    if (dblEl === undefined) return endEditFromFrame()
+    setEdit(true, d.protectInstances)
+    if (dblEl) {
+      activate(dblEl, d.x, d.y, true)
+      /* the Text tool's click puts the caret where it landed; a double-click selects the whole text */
+      if (d.caret) placeCaret(d.x, d.y)
+      else selectAllIn(dblEl)
     }
   },
   'doop:rename': (d) => answer('doop:rename-result', d.reqId, { ok: rename(d.selector, d.name, d.elementId) }),

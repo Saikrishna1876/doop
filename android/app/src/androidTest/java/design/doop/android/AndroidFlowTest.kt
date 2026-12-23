@@ -28,6 +28,11 @@ class AndroidFlowTest {
     private val sockets=CopyOnWriteArrayList<WebSocket>()
     private val comments=CopyOnWriteArrayList<JSONObject>()
     private val tasks=CopyOnWriteArrayList<JSONObject>()
+    private var paged=false
+    private val reads=CopyOnWriteArrayList<List<String>>()
+    private fun metadata(f:JSONObject)=JSONObject().apply {
+        f.keys().forEach { key -> if (key!="html") put(key,f.get(key)) }
+    }
     private var created=false
     private var serial=0
     private var version=2000L
@@ -40,7 +45,10 @@ class AndroidFlowTest {
     private var queued:JSONObject?=null
     private val user=obj("id" to "test-user","name" to "Android Tester","email" to "android@example.test")
     private fun board()=obj("id" to "board","name" to "Android test canvas","frames" to JSONArray(frames.toList()),"pages" to JSONArray(listOf(obj("id" to "page-one","name" to "Page 1"),obj("id" to "page-two","name" to "Page 2"))))
-    private fun broadcast(o:JSONObject) {sockets.forEach {it.send(o.toString())}}
+    private fun broadcast(o:JSONObject) {
+        if (paged) o.optJSONObject("frame")?.let { o.put("frame",metadata(it)) }
+        sockets.forEach {it.send(o.toString())}
+    }
     private fun response(value:Any)=MockResponse().setHeader("Content-Type","application/json").setBody(value.toString())
     @Before fun setup() {
         context.getSharedPreferences("settings",0).edit().clear().commit()
@@ -66,6 +74,19 @@ class AndroidFlowTest {
                     return response(JSONArray(if(created) listOf(obj("id" to "board","name" to "Android test canvas","updatedAt" to 1,"frameCount" to frames.size)) else emptyList()))
                 }
                 if(path=="/api/canvases/board") return response(board())
+                if(path=="/api/canvases/board/frame-views") {
+                    val url=request.requestUrl!!
+                    if(url.queryParameter("mode")!="composed") return MockResponse().setResponseCode(400)
+                    val ids=url.queryParameterValues("frameId").filterNotNull()
+                    reads.add(ids)
+                    // A short prefix leaves the other requested IDs for the next read.
+                    val views=ids.take(2).map { id ->
+                        val f=frames.first { it.getString("id")==id }
+                        obj("kind" to "composed","frameId" to id,"updatedAt" to f.optLong("updatedAt"),
+                            "rendered" to 0,"html" to f.getString("html"))
+                    }
+                    return response(obj("version" to 1,"views" to JSONArray(views)))
+                }
                 if(path=="/api/canvases/board/frames" && method=="POST") {
                     val frame=JSONObject(request.body.readUtf8()).put("id","frame-${++serial}").put("canvasId","board").put("updatedAt",++version)
                     if(!frame.has("z")) frame.put("z",version)
@@ -95,7 +116,17 @@ class AndroidFlowTest {
                 if(path=="/ws") return MockResponse().withWebSocketUpgrade(object:WebSocketListener() {
                     override fun onOpen(webSocket:WebSocket,response:Response) {sockets.add(webSocket)}
                     override fun onMessage(webSocket:WebSocket,text:String) {
-                        if(JSONObject(text).optString("type")=="join") webSocket.send(obj("type" to "init","canvas" to board(),"tasks" to JSONArray(tasks.toList()),"comments" to JSONArray(comments.toList()),"presences" to JSONArray()).toString())
+                        val join=JSONObject(text)
+                        if(join.optString("type")=="join") {
+                            val canvas=board()
+                            val message=obj("type" to "init","canvas" to canvas,"tasks" to JSONArray(tasks.toList()),
+                                "comments" to JSONArray(comments.toList()),"presences" to JSONArray())
+                            if(paged && join.getJSONObject("frameViews").getString("mode")=="composed") {
+                                canvas.put("frames", JSONArray(frames.map(::metadata)))
+                                message.put("frameViews",obj("mode" to "composed","version" to 1))
+                            }
+                            webSocket.send(message.toString())
+                        }
                     }
                 })
                 return response(obj("error" to "unhandled $method $path")).setResponseCode(404)
@@ -119,7 +150,7 @@ class AndroidFlowTest {
             throw e
         }
     }
-    @Test fun signInCreateEditUndoCommentAndPromptOverAuthenticatedWebSocket() {
+    private fun openCanvas() {
         scenario=ActivityScenario.launch(Intent(context,MainActivity::class.java))
         awaitText("Email")
         compose.onNodeWithText("Email").performTextInput("android@example.test")
@@ -131,6 +162,29 @@ class AndroidFlowTest {
         compose.onNodeWithText("Canvas name").performTextInput("Android test canvas")
         compose.onNodeWithText("Save").performClick()
         compose.waitUntil(20000) {compose.onAllNodesWithText("Live · 1 present").fetchSemanticsNodes().isNotEmpty()}
+    }
+
+    @Test fun frameListWaitsForEditableHTML() {
+        paged=true
+        frames.add(obj("id" to "hidden","canvasId" to "board","updatedAt" to ++version,
+            "name" to "Hidden","hidden" to true,"x" to 0,"y" to 0,"width" to 200,
+            "height" to 300,"html" to "<body>Original</body>"))
+        openCanvas()
+        compose.onNodeWithContentDescription("Frames").performClick()
+        awaitText("Hidden")
+        compose.onNodeWithContentDescription("Properties for Hidden").assertIsNotEnabled()
+        compose.onNodeWithText("Hidden").performClick()
+        compose.waitUntil(15000) {
+            compose.onAllNodes(hasContentDescription("Frame properties") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithContentDescription("Frames").performClick()
+        awaitText("Hidden")
+        compose.onNodeWithContentDescription("Properties for Hidden").assertIsEnabled().performClick()
+        awaitText("<body>Original</body>")
+    }
+
+    @Test fun signInCreateEditUndoCommentAndPromptOverAuthenticatedWebSocket() {
+        openCanvas()
         awaitText("Fast model")
         compose.onNodeWithText("Fast model").performClick()
         compose.onNodeWithText("Careful model").performClick()
@@ -208,6 +262,56 @@ class AndroidFlowTest {
             await {sockets.size>=3 && model.connected}
             broadcast(obj("type" to "canvas:pages","pages" to JSONArray(listOf(obj("id" to "page-one","name" to "Page 1")))))
             await {model.activePage=="page-one"}
+        } finally {withContext(Dispatchers.Main) {model.dispose()};scope.cancel();client.close()}
+    }
+
+    @Test fun pagedHtmlFollowsSelectionEditsUndoCommentsAndReconnect() = runBlocking {
+        paged=true
+        // Over 64 MiB as a single live message. The room sends only geometry.
+        val padding=" ".repeat(70_000)
+        frames.addAll((0..999).map { index ->
+            obj("id" to "f$index","canvasId" to "board","updatedAt" to ++version,
+                "x" to index*240,"y" to 0,"width" to 200,"height" to 300,
+                "html" to "<body>Frame $index</body>$padding")
+        })
+        val client=DoopClient(context,ServerAddress.parse(server.url("/").toString(),true))
+        client.data("/api/auth/sign-in/email","POST",obj("email" to "android@example.test","password" to "fixture"))
+        val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
+        val model=withContext(Dispatchers.Main) {CanvasModel("board",client,"Test",scope).also {it.start()}}
+        suspend fun await(predicate:()->Boolean)=withTimeout(20000) {withContext(Dispatchers.Main) {while(!predicate()) delay(25)}}
+        try {
+            await {model.connected}
+            withContext(Dispatchers.Main) {
+                model.showViewport(Viewport("page-one",0f,0f,940f,500f))
+                model.select("f999")
+            }
+            await {model.selected?.editableDocument==true && model.pageFrames[3].editableDocument}
+            assertTrue(reads.all { it.size<=12 })
+            assertTrue(reads.none { it.contains("f500") })
+            assertTrue(reads.size>=2)
+            val f=frames.last()
+            withContext(Dispatchers.Main) {
+                val selected=model.selected!!
+                model.comment("Check this",selected,null)
+                val pasted=SelectionActions.edit(context,selected,null,"paste","<p>Added</p>")
+                model.patchFrame(selected,obj("html" to pasted))
+            }
+            await {model.selected?.html?.contains("Added")==true && model.comments.isNotEmpty()}
+            withContext(Dispatchers.Main) {model.undo()}
+            await {model.selected?.html?.startsWith("<body>Frame 999</body>")==true}
+            f.put("updatedAt",++version).put("html","<body>Remote</body>")
+            broadcast(obj("type" to "frame:updated","frame" to f))
+            await {model.selected?.html=="<body>Remote</body>"}
+            f.put("html","<body>New theme</body>")
+            broadcast(obj("type" to "views:invalidate"))
+            await {model.selected?.html=="<body>New theme</body>"}
+            sockets.last().close(1011,"reconnect fixture")
+            await {sockets.size>=2 && model.connected && model.selected?.html=="<body>New theme</body>"}
+            withContext(Dispatchers.Main) {
+                model.selectPage("page-two")
+                assertTrue(model.pageFrames.isEmpty())
+            }
+            await {model.board!!.frames.none { it.hasPreview }}
         } finally {withContext(Dispatchers.Main) {model.dispose()};scope.cancel();client.close()}
     }
 

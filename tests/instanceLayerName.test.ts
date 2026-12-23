@@ -17,8 +17,7 @@ import { store } from '../server/store.ts'
 import * as actions from '../server/actions.ts'
 import { blankComponent } from '../server/components.ts'
 import type { Actor } from '../shared/types.ts'
-import { rootPartKey } from '../src/lib/components.ts'
-import { buildLayerTree, type LayerNode } from '../src/lib/layers.ts'
+import { buildLayerTree, rootPartKey, type LayerNode } from '../src/lib/layers.ts'
 import { DOOP_ATTR } from '../shared/doopAttrs.ts'
 
 /* The Layers row shows an instance's own name only when its saved overrides

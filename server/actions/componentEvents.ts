@@ -1,10 +1,11 @@
+import { frameStatusesOf } from '../workspaces.ts'
 import { wireComponent, type ComponentDef } from '../../shared/components.ts'
 import { store } from '../store.ts'
 import { teamOfCanvas } from '../customAgents.ts'
-import { frameStatusesOf } from '../workspaces.ts'
 import type { Actor, Canvas } from '../../shared/types.ts'
-import { logActivity, touch, broadcast, openRooms } from './effects.ts'
+import { openRooms, broadcast, logActivity, touch } from './effects.ts'
 
+/** A component's own line in the activity feed. */
 export function logComponent(canvasId: string, actor: Actor, line: string) {
   logActivity(canvasId, actor, line)
   touch(canvasId, actor)
@@ -26,11 +27,20 @@ export function broadcastLibrary(library: Pick<Canvas, 'id' | 'workspaceId'>, ac
   }
 }
 
+/** A canvas moved between a workspace and its owner's personal space (or got
+ *  an owner): its team is now another scope's, so its room hears the new one. */
+export function announceTeam(canvasId: string) {
+  const canvas = store.getCanvas(canvasId)
+  if (!canvas) return
+  broadcast(canvas.id, { type: 'team', team: teamOfCanvas(canvas) })
+  broadcast(canvas.id, { type: 'frame-statuses', statuses: frameStatusesOf(canvas.workspaceId) })
+}
+
 /** A workspace changed its frame statuses: every canvas in it gets the list. */
 export function broadcastFrameStatuses(workspaceId: string) {
   const statuses = frameStatusesOf(workspaceId)
   for (const canvasId of openRooms()) {
-    if (store.getCanvas(canvasId)?.workspaceId === workspaceId)
+    if (store.canvasIfLoaded(canvasId)?.workspaceId === workspaceId)
       broadcast(canvasId, { type: 'frame-statuses', statuses })
   }
 }
@@ -40,7 +50,8 @@ export function broadcastFrameStatuses(workspaceId: string) {
  *  and its automation steps offer what the team now has. */
 export function broadcastCustomAgents(scope: { workspaceId: string } | { ownerId: string }) {
   for (const canvasId of openRooms()) {
-    const canvas = store.getCanvas(canvasId)
+    /* a room whose canvas is still being read has nothing on screen to update yet */
+    const canvas = store.canvasIfLoaded(canvasId)
     if (!canvas) continue
     const hears =
       'workspaceId' in scope

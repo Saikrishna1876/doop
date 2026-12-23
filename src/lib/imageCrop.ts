@@ -1,10 +1,10 @@
 /**
- * Resizing a pasted image the way Figma does. The image is a standalone canvas
+ * Resizing a pasted image. The image is a standalone canvas
  * element: a shell whose one layer is an `<img data-doop-drawing="image">`
  * placed by percentages of the shell.
  *
- * - A plain resize scales the whole image, its proportions locked as Figma
- *   locks an image's: every grip resizes it in proportion.
+ * - A plain resize scales the whole image, its proportions locked: every
+ *   grip resizes it in proportion.
  * - Squish (⌃ on a Mac, which has no equivalent elsewhere) stretches the
  *   picture over its box (`object-fit: fill`), from any side.
  * - Crop (⌘ on a Mac, Ctrl elsewhere) keeps the image's box, and so the
@@ -217,7 +217,7 @@ export function resizedImage(
   return start
 }
 
-/** A pasted image keeps its proportions on a plain drag, as in Figma, where
+/** A pasted image keeps its proportions on a plain drag, where
  *  an image's are locked: every grip scales the whole picture. Squish and crop
  *  are the ways to change its shape. */
 export function keepsRatio(mode: ImageResizeMode): boolean {

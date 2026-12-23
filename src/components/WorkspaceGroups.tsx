@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { WorkspaceDetail, WorkspaceMember } from '../../shared/types'
 import type { UserGroup } from '../../shared/folders'
 import { api, errorMessage } from '../lib/api'
@@ -31,6 +31,8 @@ export function WorkspaceGroups({ ws, onToast }: { ws: WorkspaceDetail; onToast:
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null)
   const [deleting, setDeleting] = useState<UserGroup | null>(null)
   const [adding, setAdding] = useState<UserGroup | null>(null)
+  // Escape closes the name field, and a browser may blur a field as it is removed: that blur must not save.
+  const renameCancelled = useRef(false)
 
   useEffect(() => {
     let active = true
@@ -70,10 +72,15 @@ export function WorkspaceGroups({ ws, onToast }: { ws: WorkspaceDetail; onToast:
     )
   }
 
+  /** Saves the name being edited (Enter, or leaving the field); an empty or unchanged one just closes the field. */
   function rename() {
     const target = renaming
-    const clean = target?.name.trim()
-    if (!target || !clean) return
+    if (!target || renameCancelled.current) return
+    const clean = target.name.trim()
+    if (!clean || clean === groups?.find((g) => g.id === target.id)?.name) {
+      setRenaming(null)
+      return
+    }
     void run(
       () => api.renameGroup(ws.id, target.id, clean),
       (group) => {
@@ -142,9 +149,12 @@ export function WorkspaceGroups({ ws, onToast }: { ws: WorkspaceDetail; onToast:
                     onChange={(event) => setRenaming({ id: group.id, name: event.target.value })}
                     onKeyDown={(event) => {
                       if (event.key === 'Enter') rename()
-                      if (event.key === 'Escape') setRenaming(null)
+                      if (event.key === 'Escape') {
+                        renameCancelled.current = true
+                        setRenaming(null)
+                      }
                     }}
-                    onBlur={() => setRenaming(null)}
+                    onBlur={rename}
                     aria-label={t('folders.groupNameAria')}
                   />
                 ) : (
@@ -165,7 +175,10 @@ export function WorkspaceGroups({ ws, onToast }: { ws: WorkspaceDetail; onToast:
                       size="sm"
                       aria-label={t('folders.renameGroup')}
                       disabled={busy}
-                      onClick={() => setRenaming({ id: group.id, name: group.name })}
+                      onClick={() => {
+                        renameCancelled.current = false
+                        setRenaming({ id: group.id, name: group.name })
+                      }}
                     >
                       <EditIcon width={14} height={14} />
                     </IconButton>

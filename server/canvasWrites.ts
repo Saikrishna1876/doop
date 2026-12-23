@@ -1,8 +1,20 @@
+import { pendingPropertyCommit } from './propertyCommit.ts'
+import { env } from './env.ts'
+import { writeServerProperty } from './serverPropertyEdit.ts'
+import { withTokenRestyles } from './tokenRestyle.ts'
 import type { Actor, Frame } from '../shared/types.ts'
-import type { TokenEdit } from '../shared/designTokens.ts'
+import { newIdSeed } from '../shared/elementId.ts'
+import type { TokenCommand } from '../shared/tokenCommands.ts'
+import { carriedFor } from '../shared/libraryCommands.ts'
 import type { StackWrite } from '../shared/frameStack.ts'
 import type { FrameStatus } from '../shared/frameStatuses.ts'
 import * as actions from './actions.ts'
+import { isActorCanvas, onCommittedWrites, whenBehind } from './actorFrames.ts'
+import { noteActorCanvasOpened, pendingSeed, seedNewActorCanvas } from './actorCanvases.ts'
+import { actorFeeding, applyCommittedWrite, catchUpTo, runOnActor } from './actorHost.ts'
+import { wireEditSettings } from './actorEditSettings.ts'
+import { deliverBrowserCommit, editPropertyThroughActor } from './actorBrowserEdits.ts'
+import { browserEditSettingsFor } from './actorDryRun.ts'
 import type { ComponentDef } from '../shared/components.ts'
 import {
   catalogEntry,
@@ -14,6 +26,7 @@ import {
   touchedFrames,
   createComponentFromElement,
   createComponentFromHtml,
+  createComponents,
   deleteComponent,
   changeInstances,
   editFrameHtml,
@@ -23,10 +36,10 @@ import {
   restoreComponentVersion,
   updateComponent,
   unbalancedEdit,
+  type CommandIds,
   type Unbalanced,
   type CreateFromElement,
   type CreateFromHtml,
-  type FrameEdit,
   type InsertInput,
   type InstanceChange,
   type UpdateInput,
@@ -34,17 +47,25 @@ import {
   detachAllInstances,
   detachInFrame,
 } from './componentActions.ts'
-import { componentReuseNotes } from './reuseNotes.ts'
+import { canvasPages } from '../shared/pages.ts'
+import { editWithWorker, saveWithWorker } from './frameEdit.ts'
+import { frameAssets, INLINE_REFUSAL } from './frameAssets.ts'
 import { WriteRefusedError } from './writeRefusal.ts'
+import { componentReuseNotes } from './reuseNotes.ts'
 import * as propagation from './propagation.ts'
+import type { FrameEdit } from '../shared/frameCommands.ts'
+import { newInlineData, type Existing, type Surface } from '../shared/inlineData.ts'
+import { chunkInlineData } from '../shared/streamCommands.ts'
 import {
-  EMBEDDED_MIN_LENGTH,
+  componentMarkup,
+  componentUpdateFields,
+  describeInlineData,
   heldForms,
   inlineDataRefusal,
   storedHtmlOf,
-  type Existing,
-  type Surface,
+  submittedText,
 } from './inlineData.ts'
+import { withoutNul } from '../shared/nulBytes.ts'
 import { inTransaction, transaction } from './journal.ts'
 import { updateFrameMeta, type FrameMetaPatch } from './pageTools.ts'
 import { store } from './store.ts'
@@ -54,13 +75,15 @@ import { optional, runOperation, WorkBudgetError } from './workBudget.ts'
 /**
  * The one way the server writes a canvas's frames: a command, carrying what the writer wants
  * (a find-and-replace, a whole document, a move), never a document worked out from the
- * server's copy, run by the host that owns the canvas's writes: the server's own actions
- * (server/actions.ts). A command is shaped so that a host answering asynchronously could run
- * it as it stands.
+ * server's copy, run by the host that owns the canvas's writes. Today that is always the
+ * local host: the server's own actions (server/actions.ts). The canvas actor becomes a second
+ * host for the canvases it writes at the cut-over (.context/plans/actor-owns-writes.md, step
+ * 5), and that host answers asynchronously; a command is shaped to be sent there as it stands.
  *
  * The contract every host keeps: `runCanvasWrite` always returns a promise, and reports a
  * failure only by rejecting it. Every caller awaits it inside an operation that awaits too
- * (an HTTP request through `writeRoute`, an MCP or resident tool call), so a rejection undoes the operation as a thrown error always did
+ * (an async HTTP handler, an MCP or resident tool call, a job's
+ * `runOperation`), so a rejection undoes the operation as a thrown error always did
  * (server/journal.ts).
  *
  * The local host may still write synchronously, when it is called, inside the caller's
@@ -96,6 +119,7 @@ export type CreateFrameCommand = {
   type: 'create-frame'
   input: Parameters<typeof actions.createFrame>[1]
   actor: Actor
+  uploaderId?: string
   /** an agent's frame: refused, nothing written, if its HTML holds inline data */
   inline?: Surface
 }
@@ -104,9 +128,12 @@ export type CreateFrameCommand = {
  *  deliberate whole-document write (set_frame_html), which always opens a history burst. */
 export type WriteFrameCommand = {
   type: 'write-frame'
+  /** A frame PATCH. Imports and design sync can also write as a user. */
+  browser?: true
   frameId: string
   patch: Parameters<typeof actions.updateFrame>[1]
   actor: Actor
+  uploaderId?: string
   replace?: boolean
   /** written only while the frame is still at this version */
   ifUpdatedAt?: number
@@ -155,10 +182,9 @@ export type RestackFramesCommand = {
 
 /** A person sets a frame's status (actions.setFrameStatus): a sign-off, its
  *  withdrawal, or any other status of the canvas's workspace. */
-export type SetApprovalCommand = {
+export type SetApprovalCommand = ({ status: FrameStatus } | { ready: boolean }) & {
   type: 'set-approval'
   frameId: string
-  status: FrameStatus
   user: { id: string; name: string }
   /** the version the person reviewed: signed off only while the frame is still at it */
   ifUpdatedAt?: number
@@ -192,13 +218,16 @@ export type RestoreVersionCommand = {
 }
 
 /** The stable id of an element in a frame, stamped into it if it has none
- *  (actions.ensureElementId). `like`: the live element's excerpt, when known. */
+ *  (actions.ensureElementId). `like`: the live element's excerpt, when known. `elementId`: the
+ *  id to write if the element has none, minted by the caller (shared/elementId.ts
+ *  `newElementId`), so every host given the command writes the same one. */
 export type StampElementIdCommand = {
   type: 'stamp-element-id'
   frameId: string
   selector: string
   by: string
   like?: string
+  elementId: string
 }
 
 /** Several elements of one frame made addressable by id at once, in one annotation write
@@ -208,11 +237,26 @@ export type StampElementIdCommand = {
 export type StampElementIdsCommand = {
   type: 'stamp-element-ids'
   frameId: string
+  /** at most `MAX_STAMPS_PER_WRITE` (shared/elementIds.ts) */
   selectors: string[]
+  /** the id to write for each selector, minted by the caller, as `stamp-element-id` */
+  ids: string[]
+}
+
+/** A page copied with every frame on it, onto a new page right after it (actions.duplicatePage,
+ *  which runs a canvas's copies one after another). Answers the copy, or undefined when the
+ *  page is gone; rejects with `PageLimitError` or `GuideLimitError` on a canvas that is full.
+ *  The local host stores the copy before memory changes and is not undone; on an actor canvas
+ *  the actor copies the frames in one commit and the page joins the server's list
+ *  as that commit is applied (server/actorHostCommands.ts). */
+export type CopyPageCommand = {
+  type: 'copy-page'
+  pageId: string
+  actor: Actor
 }
 
 /** The next chunk of a stream into a frame (actions.appendFrameHtml): `start` begins it,
- *  replacing the design, `done` ends and settles it. With `inline`, refused when the chunk
+ *  replacing the design, `done` ends and settles it. Refused when the chunk
  *  adds inline data, read joined to the end of the stream so far (`appendLocally`). */
 export type AppendFrameHtmlCommand = {
   type: 'append-frame-html'
@@ -236,24 +280,26 @@ export type CloseStreamCommand = { type: 'close-stream'; frameId: string; lastAc
 /** Design tokens added (actions.createTokens): each entry as an agent or the panel sent it,
  *  checked by the host, one result per entry. Answers the results and the canvas's tokens as
  *  this write left them. */
-export type CreateTokensCommand = { type: 'create-tokens'; tokens: unknown[]; actor: Actor }
+export type CreateTokensCommand = ServerTokenCommand<'create-tokens'>
 
 /** Design tokens changed, renamed or deleted, in order (actions.setTokens). A rename rewrites
  *  the frames that name the token, as an annotation. A value change writes no frame where
  *  frames are stored lean (they name the token, and are composed with its value where they are
  *  rendered); one is written only where its source changes (a font face that comes or goes).
  *  Answers the results and the tokens as this write left them. */
-export type SetTokensCommand = { type: 'set-tokens'; edits: TokenEdit[]; actor: Actor }
+export type SetTokensCommand = ServerTokenCommand<'set-tokens'>
 
 /** The canvas's token themes and their order, after renaming those in `renames`
  *  (actions.setTokenThemes). A theme rename also rewrites the frames that name it
  *  (`data-doop-theme`), as an annotation. Both as sent: the host checks them, and refuses a bad
  *  list by rejecting with `TokenThemesError`, nothing written. Answers the themes and the
  *  tokens as this write left them. */
-export type SetTokenThemesCommand = {
-  type: 'set-token-themes'
-  themes: unknown
-  renames?: unknown
+export type SetTokenThemesCommand = ServerTokenCommand<'set-token-themes'>
+
+/** A token command of shared/tokenCommands.ts as the server's entry takes it: written by an
+ *  `actor` (the room and activity need the whole of it), where a host that keeps a canvas
+ *  takes the writer's name (`by`). */
+type ServerTokenCommand<T extends TokenCommand['type']> = Omit<Extract<TokenCommand, { type: T }>, 'by'> & {
   actor: Actor
 }
 
@@ -265,6 +311,8 @@ export type CreateComponentCommand = {
   actor: Actor
   /** answer a `ComponentView` too (the agent tools); REST does not ask, and pays nothing for it */
   view?: boolean
+  /** the ids to write under (shared/componentCommands.ts `CommandIds`); minted here without */
+  ids?: CommandIds
 }
 
 /** Several components made from new markup, in order, each its own unit: one refused (or one
@@ -275,6 +323,7 @@ export type CreateComponentsCommand = {
   actor: Actor
   /** answer each made entry's view, and its reuse notes, as create_components showed them */
   view?: boolean
+  ids?: CommandIds
 }
 
 /** A component changed (componentActions.updateComponent): its template by find and replace
@@ -285,13 +334,21 @@ export type UpdateComponentCommand = {
   input: UpdateInput
   actor: Actor
   view?: boolean
+  /** where the update writes a new main (it had lost its own) */
+  ids?: CommandIds
 }
 
 /** A component deleted: no frame is written, its instances stop following it. */
-export type DeleteComponentCommand = { type: 'delete-component'; component: string; actor: Actor }
+export type DeleteComponentCommand = { type: 'delete-component'; component: string; actor: Actor; ids?: CommandIds }
 
 /** A deleted component brought back, its instances linked again (a main written if it had none). */
-export type RestoreComponentCommand = { type: 'restore-component'; component: string; actor: Actor; view?: boolean }
+export type RestoreComponentCommand = {
+  type: 'restore-component'
+  component: string
+  actor: Actor
+  view?: boolean
+  ids?: CommandIds
+}
 
 /** A component put back to one of its earlier revisions, as a new revision. */
 export type RestoreComponentVersionCommand = {
@@ -300,10 +357,11 @@ export type RestoreComponentVersionCommand = {
   rev: number
   actor: Actor
   view?: boolean
+  ids?: CommandIds
 }
 
 /** An instance of a component placed in a frame (componentActions.insertInstance). */
-export type InsertInstanceCommand = { type: 'insert-instance'; input: InsertInput; actor: Actor }
+export type InsertInstanceCommand = { type: 'insert-instance'; input: InsertInput; actor: Actor; ids?: CommandIds }
 
 /** Instances in one frame changed in one step: props, overrides, resets, detaching
  *  (componentActions.changeInstances). With `view`, answers the frame's instances too, read
@@ -314,6 +372,10 @@ export type ChangeInstancesCommand = {
   changes: InstanceChange[]
   actor: Actor
   view?: boolean
+  ids?: CommandIds
+  /** every instance of these components in the frame cut loose first, ids or not (a
+   *  detach-all's turn on a canvas actor); answered as `detached` */
+  detachComponents?: string[]
 }
 
 /* ---- the background queue's frames, and detaching (server/propagation.ts) ---- */
@@ -324,6 +386,7 @@ export type ChangeInstancesCommand = {
  *  `FrameOutcome`, read in the write's own step. */
 export type PropagateFrameCommand = {
   type: 'propagate-frame'
+  turn?: propagation.FrameTurn
   frameId: string
   componentIds: string[]
   actor: Actor
@@ -381,6 +444,7 @@ export type CanvasWrite =
   | RestoreVersionCommand
   | StampElementIdCommand
   | StampElementIdsCommand
+  | CopyPageCommand
 
 /** What an edit did: the frame as written, or why nothing was. `missing`: the frame (or its
  *  canvas) is not there. */
@@ -462,6 +526,8 @@ export type ImportComponentCommand = {
   actor: Actor
   /** answer its `ComponentView` too (the agent tools) */
   view?: boolean
+  /** what a copy writes under (its mains' frames, a Components page, the seed of its element ids) */
+  ids?: CommandIds
 }
 
 /** One component brought up to its origin (componentActions.syncComponent): what its workspace
@@ -474,6 +540,8 @@ export type SyncComponentCommand = {
   readable: readonly string[]
   actor: Actor
   view?: boolean
+  /** what a copy's pull writes under, as `import-component` */
+  ids?: CommandIds
 }
 
 /** Every workspace-library update waiting on the canvas pulled, all or none. */
@@ -509,12 +577,18 @@ export type LibraryWrite =
  *  out, and the write stands. */
 const libraryHost = {
   'import-component': (canvasId, command) => {
-    const component = importComponent(canvasId, command.from, command.component, command.actor)
+    const component = importComponent(canvasId, command.from, command.component, command.actor, seeded(command.ids))
     return { component, ...optionalView(command.view, canvasId, component) }
   },
   'sync-component': (canvasId, command) => {
     const readable = new Set(command.readable)
-    const { component, updated } = syncComponent(canvasId, command.component, command.actor, (id) => readable.has(id))
+    const { component, updated } = syncComponent(
+      canvasId,
+      command.component,
+      command.actor,
+      (id) => readable.has(id),
+      seeded(command.ids),
+    )
     return { component, updated, ...optionalView(command.view, canvasId, component) }
   },
   'sync-library-updates': (canvasId, command) => {
@@ -548,8 +622,7 @@ const libraryHost = {
     return transaction(() => pullIntoConsumer(canvas, library, command.actor))
   },
   'carry-library-tokens': (canvasId, command) => {
-    const wanted = new Set(command.components)
-    const adopted = store.getComponents(canvasId).filter((def) => wanted.has(def.id))
+    const adopted = carriedFor(store.getComponents(canvasId), command.components)
     return actions.carryLibraryTokens(canvasId, adopted, command.actor)
   },
 } satisfies {
@@ -596,7 +669,7 @@ const local = {
     const { from, actor } = command
     if (from.kind === 'html') {
       const { kind: _kind, ...input } = from
-      const created = createComponentFromHtml(canvasId, input, actor)
+      const created = createComponentFromHtml(canvasId, input, actor, seeded(command.ids))
       return {
         ...created,
         changed: [] as Frame[],
@@ -604,7 +677,7 @@ const local = {
       }
     }
     const { kind: _kind, ...input } = from
-    const created = createComponentFromElement(canvasId, input, actor)
+    const created = createComponentFromElement(canvasId, input, actor, seeded(command.ids))
     return {
       ...created,
       /* the frame the element was in, as this write left it: what an editor needs to undo it */
@@ -612,15 +685,22 @@ const local = {
       ...viewIf(command.view, canvasId, created.component, [input.frameId]),
     }
   },
-  'insert-instance': (canvasId, command) => insertInstance(canvasId, command.input, command.actor),
+  'insert-instance': (canvasId, command) => insertInstance(canvasId, command.input, command.actor, seeded(command.ids)),
   'change-instances': (canvasId, command) => {
-    const changed = changeInstances(canvasId, command.frameId, command.changes, command.actor)
+    const changed = changeInstances(
+      canvasId,
+      command.frameId,
+      command.changes,
+      command.actor,
+      seeded(command.ids),
+      command.detachComponents,
+    )
     /* the change is in: reading the instances back is a courtesy the budget may not cover (and
        undefined, so left out of an answer, unless asked for) */
     return { ...changed, instances: command.view ? optional(() => instancesIn(changed.frame)) : undefined }
   },
   'propagate-frame': (canvasId, command) =>
-    actions.propagateIntoFrame(canvasId, command.frameId, command.componentIds, command.actor),
+    actions.propagateIntoFrame(canvasId, command.frameId, command.componentIds, command.actor, command.turn),
   'detach-frame': (canvasId, command) => detachInFrame(canvasId, command.frameId, command.componentIds, command.actor),
   'detach-instances': (canvasId, command) => {
     const queued = detachAllInstances(canvasId, command.component, command.actor)
@@ -630,16 +710,17 @@ const local = {
   },
   'create-components': (canvasId, command) => createComponentsLocally(canvasId, command),
   'update-component': (canvasId, command) => {
-    const result = updateComponent(canvasId, command.component, command.input, command.actor)
+    const result = updateComponent(canvasId, command.component, command.input, command.actor, seeded(command.ids))
     return { ...result, ...viewIf(command.view, canvasId, result.component) }
   },
-  'delete-component': (canvasId, command) => deleteComponent(canvasId, command.component, command.actor),
+  'delete-component': (canvasId, command) =>
+    deleteComponent(canvasId, command.component, command.actor, seeded(command.ids)),
   'restore-component': (canvasId, command) => {
-    const restored = restoreComponent(canvasId, command.component, command.actor)
+    const restored = restoreComponent(canvasId, command.component, command.actor, seeded(command.ids))
     return { ...restored, ...viewIf(command.view, canvasId, restored.component) }
   },
   'restore-component-version': (canvasId, command) => {
-    const result = restoreComponentVersion(canvasId, command.component, command.rev, command.actor)
+    const result = restoreComponentVersion(canvasId, command.component, command.rev, command.actor, seeded(command.ids))
     return { ...result, ...viewIf(command.view, canvasId, result.component) }
   },
   'create-frame': (canvasId, command): Frame | InlineRefusal | undefined => {
@@ -647,31 +728,34 @@ const local = {
     if (inline) return { ok: false, inline }
     return actions.createFrame(canvasId, command.input, command.actor)
   },
-  'write-frame': (_canvasId, command): Frame | InlineRefusal | undefined => {
+  'write-frame': (_canvasId, command) => {
     /* a frame that is not there holds nothing: the check never depends on the lookup */
     const frame = store.getFrame(command.frameId)
     const inline =
       command.inline &&
       inlineDataRefusal(command.patch.html, frame ? heldOf(frame, command.inline) : '', command.inline)
-    if (inline) return { ok: false, inline }
+    if (inline) return { ok: false as const, inline }
     return actions.updateFrame(command.frameId, command.patch, command.actor, command.replace ? { replace: true } : {})
   },
   'append-frame-html': (_canvasId, command) => appendLocally(command),
   'settle-stream': (_canvasId, command) => actions.settleStream(command.frameId, command.lastActivity),
   'close-stream': (_canvasId, command) => actions.closeStream(command.frameId, command.lastActivity),
   /* the tokens are read in the same step as the write, so no other write can come between */
-  'create-tokens': (canvasId, command) => {
-    const results = actions.createTokens(canvasId, command.tokens, command.actor)
-    return results && { results, tokens: store.getTokens(canvasId) }
-  },
-  'set-tokens': (canvasId, command) => {
-    const results = actions.setTokens(canvasId, command.edits, command.actor)
-    return results && { results, tokens: store.getTokens(canvasId) }
-  },
-  'set-token-themes': (canvasId, command) => {
-    const themes = actions.setTokenThemes(canvasId, command.themes, command.actor, command.renames ?? [])
-    return themes && { themes, tokens: store.getTokens(canvasId) }
-  },
+  'create-tokens': (canvasId, command) =>
+    withTokenRestyles(canvasId, { ...command, by: command.actor.name }, (prepared) => {
+      const results = actions.createTokens(canvasId, command.tokens, command.actor, prepared)
+      return results && { results, tokens: store.getTokens(canvasId) }
+    }),
+  'set-tokens': (canvasId, command) =>
+    withTokenRestyles(canvasId, { ...command, by: command.actor.name }, (prepared) => {
+      const results = actions.setTokens(canvasId, command.edits, command.actor, prepared)
+      return results && { results, tokens: store.getTokens(canvasId) }
+    }),
+  'set-token-themes': (canvasId, command) =>
+    withTokenRestyles(canvasId, { ...command, by: command.actor.name }, (prepared) => {
+      const themes = actions.setTokenThemes(canvasId, command.themes, command.actor, command.renames ?? [], prepared)
+      return themes && { themes, tokens: store.getTokens(canvasId) }
+    }),
   'edit-frame-html': (_canvasId, command) => editLocally(command),
   'frame-meta': (canvasId, command) => {
     const canvas = store.getCanvas(canvasId)
@@ -686,15 +770,19 @@ const local = {
     return 'applied' as const
   },
   'restack-frames': (canvasId, command) => actions.restackFrames(canvasId, command.frames, command.actor),
-  'set-approval': (_canvasId, command) => actions.setFrameStatus(command.frameId, command.status, command.user),
+  'set-approval': (_canvasId, command) =>
+    'status' in command
+      ? actions.setFrameStatus(command.frameId, command.status, command.user)
+      : actions.setFrameApproval(command.frameId, command.ready, command.user),
   'agent-approval': (_canvasId, command) =>
     actions.agentSetFrameApproval(command.frameId, command.status, command.user, command.actor),
   'delete-frame': (_canvasId, command) => actions.deleteFrame(command.frameId, command.actor),
   'restore-version': (_canvasId, command) =>
     actions.restoreFrameVersion(command.frameId, command.versionId, command.actor),
   'stamp-element-id': (_canvasId, command) =>
-    actions.ensureElementId(command.frameId, command.selector, command.by, command.like),
-  'stamp-element-ids': (_canvasId, command) => actions.stampElementIds(command.frameId, command.selectors),
+    actions.ensureElementId(command.frameId, command.selector, command.by, command.like, command.elementId),
+  'stamp-element-ids': (_canvasId, command) => actions.stampElementIds(command.frameId, command.selectors, command.ids),
+  'copy-page': (canvasId, command) => actions.copyPageLocally(canvasId, command.pageId, command.actor),
 } satisfies {
   [Type in CanvasWrite['type']]: (canvasId: string, command: Extract<CanvasWrite, { type: Type }>) => unknown
 }
@@ -715,36 +803,143 @@ type MayCheckInline<C> = 'inline' extends keyof C
 export type CanvasWriteResult<C extends CanvasWrite> =
   MayCheckInline<C> extends true ? CanvasWriteResults[C['type']] : Exclude<CanvasWriteResults[C['type']], InlineRefusal>
 
+/** Direct edits carry strict intent and a stable principal, not a document
+ * or a set of client-supplied definitions. Never sanitize or reroute an ID
+ * into a different operation on retry. */
+export async function runPropertyWrite(frame: Frame, input: unknown, actor: Actor, principal: string) {
+  const { canvasId } = frame
+  if (!env.DOOP_COMPACT_FRAME_STORAGE)
+    return { kind: 'unsupported', reason: 'Direct property edits are disabled.' } as const
+  const revisions = store.revisionsGate(canvasId)
+  if (revisions) await revisions
+  const seed = pendingSeed(canvasId)
+  if (seed) await seed
+  const canvas = store.getCanvas(canvasId)
+  if (!canvas || store.getFrame(frame.id) !== frame || isActorCanvas(canvasId) !== (canvas.frameStore === 'actor'))
+    return { kind: 'conflict', reason: 'The canvas or writer changed.' } as const
+  return isActorCanvas(canvasId)
+    ? editPropertyThroughActor(frame, input, actor, principal)
+    : writeServerProperty(frame, input, actor, principal)
+}
+
 /** Run a write on a canvas's frames, on the host that owns that canvas's writes (today always
  *  the local one). `canvasId` is the canvas the command writes to. Always a promise; a failure
  *  is its rejection. */
 export function runCanvasWrite<const C extends CanvasWrite>(
   canvasId: string,
-  command: C,
+  submitted: C,
 ): Promise<CanvasWriteResult<C>> {
+  /* before any host sees it: Postgres stores no U+0000, and a frame that held one never saved */
+  const command = withoutNul(submitted)
   try {
     checkCommand(canvasId, command)
-    /* refused alike wherever it runs: it depends on the command alone */
+    const committing = pendingPropertyCommit(canvasId)
+    if (committing) {
+      // An unversioned document submitted before the property change was visible
+      // must not overwrite it just because we delayed its dispatch.
+      const frame =
+        command.type === 'write-frame' && command.patch.html !== undefined ? store.getFrame(command.frameId) : undefined
+      const version = frame?.updatedAt
+      return committing.then(() => {
+        if (frame && frame.updatedAt !== version) throw new FrameVersionConflict(frame)
+        return runCanvasWrite(canvasId, command)
+      })
+    }
+    /* refused on every host alike: it depends on the command alone */
     const unbalanced = command.type === 'edit-frame-html' && unbalancedEdit(command.find, command.replace)
     if (unbalanced) return Promise.resolve({ ok: false, unbalanced } as CanvasWriteResult<C>)
     /* a write may merge a stale save against the revision an instance was made from, or add
        a revision: the canvas's components' earlier revisions are read first, once */
     const revisions = store.revisionsGate(canvasId)
     if (revisions) return revisions.then(() => runCanvasWrite(canvasId, command))
+    if ((command.type === 'create-frame' || command.type === 'write-frame') && !command.inline) {
+      const pending = prepareFrameWrite(canvasId, command)
+      if (pending) return pending as Promise<CanvasWriteResult<C>>
+    }
+    /* canvas-actors: a canvas kept in an actor is written there, once a new one's seed is in,
+       and memory is fed from what it committed (server/actorHost.ts); the
+       answer is the local host's, read after */
+    if (isActorCanvas(canvasId)) {
+      const seed = pendingSeed(canvasId)
+      if (seed) return seed.then(() => runCanvasWrite(canvasId, command))
+      return runOnActor(canvasId, command) as Promise<CanvasWriteResult<C>>
+    }
+    /* made on an actor by the operation still running: its actor is followed and seeded once
+       that commits, and written from then on, never here */
+    if (store.getCanvas(canvasId)?.frameStore === 'actor')
+      throw new Error(`canvas ${canvasId} is on an actor: write it once the operation that made it commits`)
     /* the dispatch is the one place types are asserted: TypeScript cannot follow a command's
        type into the handler of that type (a correlated union). `satisfies` above checks each
        handler against its command, and `CanvasWriteResults` is read off the handlers, so what
        is asserted here is only that `local[command.type]` is the handler of `command.type` */
     const handler = local[command.type] as (canvasId: string, command: CanvasWrite) => unknown
-    return Promise.resolve(handler(canvasId, command)) as Promise<CanvasWriteResult<C>>
+    const result = handler(canvasId, command)
+    return Promise.resolve(result) as Promise<CanvasWriteResult<C>>
   } catch (error) {
     return Promise.reject(error instanceof Error ? error : new Error(String(error)))
+  }
+}
+
+/** Store inline files before dispatch. Local browser saves do this inside
+ * their per-frame queue so each save compares against the previous one. */
+function prepareFrameWrite(canvasId: string, command: CreateFrameCommand | WriteFrameCommand) {
+  const frame = command.type === 'write-frame' ? store.getFrame(command.frameId) : undefined
+  if (
+    command.type === 'write-frame' &&
+    frame &&
+    command.browser &&
+    command.actor.kind === 'user' &&
+    !command.replace &&
+    !isActorCanvas(canvasId)
+  )
+    return Promise.resolve(saveBrowserFrame(canvasId, frame, command))
+  const html = command.type === 'create-frame' ? command.input.html : command.patch.html
+  if (!html || (command.type === 'write-frame' && !frame)) return
+  const assets = frameAssets(canvasId, html, () => (frame ? storedHtmlOf(frame) : ''))
+  if (!assets) return
+  const save = () => assets.save(command.actor.name, command.uploaderId)
+  if (command.type === 'create-frame') {
+    const input = { ...command.input, html: assets.html }
+    return save().then(() => runCanvasWrite(canvasId, { ...command, input, inline: undefined }))
+  }
+  const patch = { ...command.patch, html: assets.html }
+  // Do not let an upload overwrite an intervening edit.
+  const ifUpdatedAt = command.ifUpdatedAt ?? frame?.updatedAt
+  return save().then(() => runCanvasWrite(canvasId, { ...command, patch, ifUpdatedAt, inline: undefined }))
+}
+
+/** Component and instance commands can put markup, CSS and prop values
+ * straight into frames without submitting a whole document. */
+function checkComponentFiles(canvasId: string, command: CanvasWrite) {
+  const check = (value: unknown, existing: Existing = '') => {
+    if (newInlineData(submittedText(value), existing).length) throw new ComponentError(INLINE_REFUSAL)
+  }
+  switch (command.type) {
+    case 'create-component':
+      return check(command.from)
+    case 'create-components':
+      return check(command.entries)
+    case 'update-component':
+      return check(componentUpdateFields(command.input), () => componentMarkup(canvasId, command.component))
+    case 'insert-instance':
+      return check(command.input.props, () => componentMarkup(canvasId, undefined, command.input.frameId))
+    case 'change-instances':
+      return check(command.changes, () => componentMarkup(canvasId, undefined, command.frameId))
   }
 }
 
 /** What the caller asserts, checked as the write starts: the frame is on `canvasId`, and still
  *  at `ifUpdatedAt`. A frame that is not there is the handler's to answer, as before. */
 function checkCommand(canvasId: string, command: CanvasWrite) {
+  checkComponentFiles(canvasId, command)
+  if (command.type === 'change-instances' && env.DOOP_COMPACT_FRAME_STORAGE) {
+    if (!env.isProduction && env.DOOP_TEST_HOOKS && env.DOOP_TEST_COMPONENT_CUTOVER)
+      throw new ComponentError('Use a guarded component command. Read the frame and inspect its instances again.')
+    if (command.changes.some((change) => change?.overrides !== undefined))
+      throw new ComponentError(
+        'Use a guarded part edit, a property or a named slot. Edit the main or detach for structural changes.',
+      )
+  }
   if (!('frameId' in command)) return
   const frame = store.getFrame(command.frameId)
   if (!frame) return
@@ -753,9 +948,62 @@ function checkCommand(canvasId: string, command: CanvasWrite) {
     throw new FrameVersionConflict(frame)
 }
 
+/* Ordinary browser saves can arrive without a version, including a small follow-up to a
+   large edit. Keep their arrival order on this frame only. A failed save releases the next. */
+type SaveQueue = { pending?: Promise<Frame | undefined>; lastSaved?: number }
+const saving = new WeakMap<Frame, SaveQueue>()
+
+function saveBrowserFrame(canvasId: string, frame: Frame, command: WriteFrameCommand) {
+  const { frameId, actor } = command
+  const submitted = frame.updatedAt
+  const queue: SaveQueue = saving.get(frame) ?? {}
+  const write = () => {
+    checkCommand(canvasId, command)
+    if (store.getFrame(frameId) !== frame) return undefined
+    if (isActorCanvas(canvasId) || store.getCanvas(canvasId)?.frameStore === 'actor')
+      throw new Error('Canvas moved to an actor during frame save')
+    // An unversioned save may follow our own queued writes, but must not overwrite a
+    // stream or other writer that got there after it was submitted.
+    const version = frame.updatedAt
+    if (version !== submitted && version !== queue.lastSaved) throw new FrameVersionConflict(frame)
+    const assets = command.patch.html ? frameAssets(canvasId, command.patch.html, () => storedHtmlOf(frame)) : undefined
+    const patch = assets ? { ...command.patch, html: assets.html } : command.patch
+    const save = () =>
+      saveWithWorker(frame, { ...command, patch }, (preparedEdit) => {
+        if (store.getFrame(frameId) !== frame) return undefined
+        if (frame.updatedAt !== version) throw new FrameVersionConflict(frame)
+        const canvas = store.getCanvas(canvasId)
+        if (!canvas || (patch.pageId !== undefined && !canvasPages(canvas).some((page) => page.id === patch.pageId)))
+          return undefined
+        const saved = actions.updateFrame(frameId, patch, actor, { preparedEdit })
+        if (saved) queue.lastSaved = saved.updatedAt
+        return saved
+      })
+    return assets ? assets.save(actor.name, command.uploaderId).then(save) : save()
+  }
+  const result = queue.pending ? queue.pending.then(write, write) : write()
+  if (!(result instanceof Promise)) return result
+  const pending = result.finally(() => {
+    if (queue.pending === pending) saving.delete(frame)
+  })
+  queue.pending = pending
+  saving.set(frame, queue)
+  return pending
+}
+
 /** The find-and-replace, the inline-data check on its result and the write, in the order the
  *  MCP tool and the resident ran them. */
-function editLocally(command: EditFrameHtmlCommand): EditFrameHtmlResult {
+function editLocally(command: EditFrameHtmlCommand): EditFrameHtmlResult | Promise<EditFrameHtmlResult> {
+  const frame = store.getFrame(command.frameId)
+  if (!frame) return { ok: false, missing: true }
+  const { canvasId } = frame
+  return editWithWorker(frame, command, () => {
+    checkCommand(canvasId, command)
+    return editInline(command)
+  })
+}
+
+function editInline(command: EditFrameHtmlCommand): EditFrameHtmlResult {
   const frame = store.getFrame(command.frameId)
   if (!frame) return { ok: false, missing: true }
   /* in whichever form the text was copied from: compact, stored, or the full form */
@@ -783,53 +1031,31 @@ function viewIf(
   return { view: { entry: catalogEntry(canvas, def), frames: touchedFrames(canvas, def, extra) } }
 }
 
-/** The components a new main names in a <doop-use> that resolved to nothing, by the name it gave. */
-function missingNested(def: ComponentDef): string[] {
-  if (!def.mainFrameId) return []
-  const refs = actions
-    .peekComponentIssues(def.mainFrameId)
-    .filter((issue) => issue.code === 'unknown_component')
-    .map((issue) => /“([^”]*)”/.exec(issue.message)?.[1] ?? '')
-  return [...new Set(refs)]
+/** A component command's ids, with the seed of its element ids and part keys minted here when
+ *  the sender gave none (shared/elementId.ts `withIdStream`): what a host given the same
+ *  command would draw them from too. */
+function seeded(ids: CommandIds | undefined): CommandIds {
+  return { ...ids, seed: ids?.seed ?? newIdSeed() }
 }
 
-/** `create-components`: each entry its own unit (a savepoint of the caller's operation), so a
- *  refused one leaves nothing behind and the rest go on, as create_components always made them.
- *  A spent work budget is not an entry's refusal: it rejects the whole command. */
+/** `create-components` (shared/componentCommands.ts `createComponentsIn`): each entry its own
+ *  unit, so a refused one leaves nothing behind and the rest go on. A spent work budget is not an
+ *  entry's refusal: it rejects the whole command. With `view`, each made entry's catalog entry
+ *  and reuse notes are read right after it is made, before the next, as create_components read
+ *  them; the frames each touched once every entry is made. */
 function createComponentsLocally(canvasId: string, command: CreateComponentsCommand): CreatedEntry[] {
-  const refused: string[] = []
-  const results = command.entries.map((entry): CreatedEntry => {
-    try {
-      const created = transaction(() => {
-        const made = createComponentFromHtml(canvasId, entry, command.actor)
-        /* a <doop-use> naming nothing renders as nothing: saved, the entry would lose that part
-           for good, so it is refused (undone with this unit) and can be sent again once that
-           one exists */
-        const missing = missingNested(made.component)
-        if (missing.length)
-          throw new ComponentError(
-            `it nests ${missing.map((ref) => (ref ? `“${ref}”` : 'a <doop-use> that could not be read')).join(', ')}, which ${missing.length === 1 ? 'is' : 'are'} not a component on this canvas${refused.length ? ' (an entry this call refused, or one never made)' : ''}; nothing was made for it`,
-          )
-        return made
-      })
+  const results: CreatedEntry[] = createComponents(
+    canvasId,
+    command.entries,
+    command.actor,
+    (made, entry): CreatedEntry => {
       const canvas = command.view ? store.getCanvas(canvasId) : undefined
-      if (!canvas) return { ok: true, component: created.component, inferred: created.inferred }
-      /* where create_components read them: right after this entry, before the next is made */
-      const notes = optional(() => componentReuseNotes(canvas, created.component, entry.autoProps)) ?? []
-      return {
-        ok: true,
-        component: created.component,
-        inferred: created.inferred,
-        notes,
-        view: { entry: catalogEntry(canvas, created.component), frames: [] },
-      }
-    } catch (error) {
-      if (!(error instanceof ComponentError || error instanceof WriteRefusedError)) throw error
-      refused.push(entry.name)
-      return { ok: false, name: entry.name, error: error.message }
-    }
-  })
-  /* the frames each one touched, once every entry is made, as create_components read them */
+      if (!canvas) return made
+      const notes = optional(() => componentReuseNotes(canvas, made.component, entry.autoProps)) ?? []
+      return { ...made, notes, view: { entry: catalogEntry(canvas, made.component), frames: [] } }
+    },
+    seeded(command.ids),
+  )
   const canvas = command.view ? store.getCanvas(canvasId) : undefined
   if (canvas)
     for (const result of results)
@@ -849,28 +1075,20 @@ function heldOf(frame: Frame, surface: Surface): Existing {
 function appendLocally(command: AppendFrameHtmlCommand): AppendFrameHtmlResult {
   const current = store.getFrame(command.frameId)
   if (!current) return { ok: false, missing: true }
-  if (command.inline) {
-    /* the agent's own text: the end of its stream so far joined to this chunk, so a data:
-       URI's prefix split across chunks is caught, and so is a block of base64 text sent in
-       pieces each too short to be one. Never the stored HTML of a stream in progress, where
-       a component's image expanded mid-stream would read as an upload; but a chunk appended
-       after its stream ended is joined to the frame as stored, so the end of that is what it
-       is read with. Compared with the design the stream replaced: a rework may carry over
-       what the frame had. */
-    /* read once for both checks below, and only if one finds a candidate */
-    let read: string | undefined
-    const base = () => (read ??= actions.streamBase(command.frameId) ?? current.html)
-    const before = command.start
-      ? ''
-      : (actions.streamTail(command.frameId) ?? current.html.slice(-EMBEDDED_MIN_LENGTH))
-    const refusal = inlineDataRefusal(before + command.chunk, base, command.inline)
-    /* refused only for what it completes: the earlier pieces are in the frame already */
-    const completes = refusal && before && !inlineDataRefusal(command.chunk, base, command.inline)
-    const inline = completes
+  /* the submitted text, joined to the end of its stream so far (shared/streamCommands.ts) */
+  const found = chunkInlineData(command.chunk, {
+    start: command.start,
+    stream: actions.streamState(command.frameId),
+    html: current.html,
+  })
+  if (found && !command.inline) throw new WriteRefusedError(INLINE_REFUSAL)
+  const refusal = found && describeInlineData(found.found, command.inline)
+  /* refused only for what it completes: the earlier pieces are in the frame already */
+  const inline =
+    refusal && found.completes
       ? `${refusal.replace('Refused, nothing was written:', 'Refused, this chunk was not written:')}\nThe size above counts what your earlier chunks sent too: the start of that block is already in the frame. Begin the frame again (start=true) and stream it without the block.`
       : refusal
-    if (inline) return { ok: false, inline }
-  }
+  if (inline) return { ok: false, inline }
   const frame = actions.appendFrameHtml(command.frameId, command.chunk, command.actor, {
     ...(command.start !== undefined ? { start: command.start } : {}),
     ...(command.done !== undefined ? { done: command.done } : {}),
@@ -879,12 +1097,12 @@ function appendLocally(command: AppendFrameHtmlCommand): AppendFrameHtmlResult {
 }
 
 /* ------------------------------------------------------------------ */
-/* Imports and ingest: frames brought in from elsewhere (a webpage,    */
-/* Meta, the design-sync snippet, a GitHub repo).                      */
+/* Imports and ingest: frames brought in from elsewhere (a webpage, a  */
+/* the design-sync snippet, a GitHub repo).   */
 /* They use the commands above; this is how they call the entry.       */
 /* ------------------------------------------------------------------ */
 
-/** How an import that takes its frame maker as a dependency (a webpage) makes a frame: as
+/** How an import that takes its frame maker as a dependency (webpage) makes a frame: as
  *  the entry makes it, always a promise, a failure only its rejection. */
 export type CreateImportedFrame = (
   canvasId: string,
@@ -923,7 +1141,7 @@ export function isImportWriteFailure(error: unknown): error is Error {
   return error instanceof Error && importWriteFailures.has(error)
 }
 
-/** One frame of an import that lands frame after frame (a website's pages, Meta): each
+/** One frame of an import that lands frame after frame (a website's pages): each
  *  frame its own unit (`runImportWrite`), and one refused is answered as `{ ok: false }`, not
  *  rejected, with nothing of it left behind. The frames before it stand, the import reports this
  *  one as failed and goes on, and it never rejects after landing some. A spent work budget
@@ -945,7 +1163,7 @@ export async function landImportFrame<const C extends CanvasWrite>(
 
 /* ------------------------------------------------------------------ */
 /* What the server runs through this entry by itself: idle streams on  */
-/* a clock.                                                            */
+/* a clock, and a browser's edit its canvas actor committed.           */
 /* ------------------------------------------------------------------ */
 
 let settling = false
@@ -1030,22 +1248,55 @@ let wired = false
 
 /**
  * Hand the server's own write work to this entry: idle streams settled on the playback tick
- * (actions.ts), and the tokens a library adoption carries. Called once at boot by the server (server/index.ts), and by a test that runs
- * it. Until it is called, idle streams do not settle.
+ * (actions/playback.ts), and the opening, the seed and the feeder of canvases kept in actors. Called once at boot by
+ * the server (server/wiring.ts), and by a test that runs either. Until it is called, idle streams
+ * do not settle, and say so.
  */
 export function wireCanvasWrites() {
   if (wired) return
   wired = true
   actions.settleIdleStreamsWith((now) => void settleIdleStreams(now))
   actions.carryAdoptedTokensWith(carryAdoptedTokens)
+  /* an actor canvas's opening sends its browser-edit settings, and a new one's actor is seeded
+     (server/actorCanvases.ts) */
+  store.onActorOpened(noteActorCanvasOpened)
+  store.onActorMade(seedNewActorCanvas)
+  /* an actor canvas leaves memory only once its feeder has nothing left to apply */
+  store.keepActorCanvasWhile(actorFeeding)
+  /* commits made while an actor canvas's follower was reconnecting are read from its actor,
+     once a reply on its way has had the feeder's grace */
+  whenBehind(catchUpTo)
+  /* a browser's edit on an actor canvas runs in its actor with this server's settings (step 5b);
+     an actor canvas that left memory is skipped, and its settings are looked at again when it
+     opens (`noteActorCanvasOpened` sends them if they changed meanwhile) */
+  wireEditSettings({
+    settings: (canvasId) => {
+      const canvas = store.canvasIfLoaded(canvasId)
+      return canvas ? browserEditSettingsFor(canvas) : undefined
+    },
+    onActor: isActorCanvas,
+    library: (canvasId) => {
+      const canvas = store.canvasIfLoaded(canvasId)
+      if (canvas?.workspaceId) return { workspaceId: canvas.workspaceId }
+      return canvas?.ownerId ? { ownerId: canvas.ownerId } : undefined
+    },
+  })
+  /* an actor canvas's committed writes from its socket, through the same feeder: a browser's
+     edit with the HTML it replaced where memory lacks it (step 5b), a command as its backstop */
+  onCommittedWrites(
+    (canvasId, event) =>
+      void (
+        event.source.kind === 'browser' ? deliverBrowserCommit(canvasId, event) : applyCommittedWrite(canvasId, event)
+      ).catch((error: unknown) => console.error('[canvas actors] could not apply a committed write', canvasId, error)),
+  )
 }
 
 /* The queue's frames go through the entry as this module loads, so every caller of the queue
    (a changed main, a detach) has its frame writes routed wherever the server runs, not only
    once `wireCanvasWrites` is called. Each turn is its own operation (propagation.visit), so a
    rejected command undoes that frame alone; the queue says so and goes on. */
-propagation.routeFrameTask('propagate', (canvasId, frameId, componentIds, actor) =>
-  runCanvasWrite(canvasId, { type: 'propagate-frame', frameId, componentIds, actor }),
+propagation.routeFrameTask('propagate', (canvasId, frameId, componentIds, actor, turn) =>
+  runCanvasWrite(canvasId, { type: 'propagate-frame', frameId, componentIds, actor, turn }),
 )
 propagation.routeFrameTask('detach', (canvasId, frameId, componentIds, actor) =>
   runCanvasWrite(canvasId, { type: 'detach-frame', frameId, componentIds, actor }),

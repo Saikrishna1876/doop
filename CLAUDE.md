@@ -12,11 +12,8 @@ status, and an activity feed in realtime over one WebSocket room per canvas.
 
 ## Tech stack
 
-TypeScript/React/Express/Postgres (drizzle), realtime over `ws`, MCP server for agent access, Tauri
-desktop shell. Full details in `.context/TECHSTACK.md`, which `.context/INDEX.md` links.
-
-Always use the `clean-code:typescript` skill when writing or reviewing TypeScript code in this
-repo.
+The stack is in `.context/TECHSTACK.md`, feature behaviour in `.context/reference/`, and where
+documentation goes in `.context/INDEX.md`.
 
 ## First-time setup after clone
 
@@ -25,13 +22,23 @@ bun install
 bun run dev   # zero-config: embedded Postgres (pglite), server + web concurrently
 ```
 
-Or self-host via Docker: `docker compose up` (real Postgres, port 4400).
+To self-host with Docker and Postgres, run `docker compose up`. The app listens on port 4400.
 
 Node must match `.node-version`; the test suite refuses to start on another major. The app is at
-http://localhost:4300 (API on 4400), and `.claude/launch.json` names it `dev` for the preview
-tools. A second copy, such as another worktree, takes other ports: `PORT=4401 VITE_PORT=4301 bun run dev`.
-To hand someone a running app to try a change in (seeded, signed in, several side by side), use
-`bun run local up`: the `local-app` skill.
+http://localhost:4300 (API on 4400). The preview tools use `dev` in `.claude/launch.json`.
+Use distinct ports for another worktree with
+`PORT=4401 VITE_PORT=4301 bun run dev`.
+Keep a separate data directory for each server. Never start a second server against the same
+`data/pg`. For a seeded app with its own ports and data, use `bun run local up` as described
+in the `local-app` skill.
+
+Always use the `clean-code:typescript` skill when writing or reviewing TypeScript code in this repo.
+
+## Optional add-ons
+
+Core must work without the separate `addons/` checkout. Run `bun run setup` in new worktrees
+and `bun run teardown` before removing them. When `addons/` exists, read `addons/README.md`
+before changing shared interfaces, editing add-ons or deploying the combined app.
 
 ## Project layout
 
@@ -41,18 +48,28 @@ src/components/ui/ - shadcn-generated UI primitives
 src/pages/         - route-level pages
 src/hooks/         - React hooks
 src/lib/           - client-side utilities
+src/frame-runtime/ - the script every sandboxed frame iframe runs
 server/            - Express backend, WebSocket room, MCP server, better-auth
 server/db/         - drizzle-orm schema (schema.ts, auth-schema.ts) and migrations
 shared/            - types/utilities shared between server and client
+actors/            - optional Durable Actors runtime for canvases (code and SQLite schema)
+workers/           - container images for work run outside the server (gemini/)
 desktop/           - Tauri desktop app wrapper
 desktop/src-tauri/ - Rust side of the desktop app (system webview: Windows)
 desktop/src-tauri-chromium/ - the same Rust sources on Chromium (CEF): the macOS and Linux apps
+android/, ios/     - native mobile apps
+cli/               - the doop CLI (@doop-design/cli)
+vscode-extension/  - Doop for VS Code
+chrome-extension/  - Doop Capture, a Chrome extension
+claude-extension/, chatgpt-plugin/, cursor-plugin/, .cursor-plugin/ - agent app packages
+public/            - static files served as-is, including the embeddable doop-sync.js
+docs/              - longer guides
+release/           - store listing material (Chrome Web Store)
+screenshots/       - mobile screenshots of the app
+.context/          - agent context docs, starting at .context/INDEX.md
+.storybook/        - Storybook config (stories in src/stories/)
+.github/           - CI workflows and shared actions
+.husky/            - git hooks (lint-staged, commitlint)
 scripts/           - repo maintenance scripts
 tests/             - vitest test suite
 ```
-
-## Language
-
-TypeScript. Always use the `clean-code:typescript` skill when writing or reviewing TypeScript
-code. Formatter and lint rules are captured in `.context/CODESTYLE.md`, which `.context/INDEX.md`
-links.

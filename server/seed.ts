@@ -1,9 +1,9 @@
 import { transaction } from './journal.ts'
 import { store } from './store.ts'
 
-/** Create a demo canvas on first run so the app isn't empty. */
+/** Create a demo canvas on first run (the database has no canvas: server/bootstrap.ts asks) so the app
+ *  isn't empty. */
 export function seed() {
-  if (store.canvases.size > 0) return
   transaction(seedWelcomeCanvas)
 }
 

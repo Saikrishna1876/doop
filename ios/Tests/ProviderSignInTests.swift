@@ -13,6 +13,8 @@ enum ProviderSignInChecks {
         let selfHosted = ServerAddress("https://doop.example.com:8443")!
         expect(ProviderSignIn(provider: .oidc, challenge: attempt.challenge).startURL(on: selfHosted).absoluteString
                 == "https://doop.example.com:8443/desktop/signin?provider=oidc&challenge=0123456789abcdef0123456789abcdef", "self-hosted start URL")
+        expect(ProviderSignIn(provider: .github, challenge: attempt.challenge).startURL(on: selfHosted).absoluteString
+                == "https://doop.example.com:8443/desktop/signin?provider=github&challenge=0123456789abcdef0123456789abcdef", "GitHub start URL")
 
         // Only a doop://auth link answering this attempt's challenge releases its token.
         let token = attempt.token(from: URL(string: "doop://auth?token=tok-1&challenge=0123456789abcdef0123456789abcdef&to=%2F")!)
@@ -39,9 +41,13 @@ enum ProviderSignInChecks {
 
         // The provider list follows the server's public config, in the web page's order.
         let decoder = JSONDecoder()
-        let all = try decoder.decode(LoginProviders.self, from: Data(#"{"enabled":true,"displayName":"Acme SSO","google":true,"microsoft":true}"#.utf8))
-        expect(all.available == [.google, .microsoft, .oidc], "provider order")
+        let all = try decoder.decode(LoginProviders.self, from: Data(#"{"enabled":true,"displayName":"Acme SSO","google":true,"microsoft":true,"github":true}"#.utf8))
+        expect(all.available == [.google, .microsoft, .github, .oidc], "provider order")
         expect(all.label(for: .oidc) == "Acme SSO" && all.label(for: .google) == "Google" && all.label(for: .microsoft) == "Microsoft", "labels")
+        let github = try decoder.decode(LoginProviders.self, from: Data(#"{"enabled":false,"github":true}"#.utf8))
+        expect(github.available == [.github] && github.label(for: .github) == "GitHub", "GitHub without SSO")
+        let disabled = try decoder.decode(LoginProviders.self, from: Data(#"{"google":true,"github":false}"#.utf8))
+        expect(disabled.available == [.google], "disabled GitHub stays hidden")
         let bare = try decoder.decode(LoginProviders.self, from: Data(#"{"enabled":true,"google":false,"microsoft":false}"#.utf8))
         expect(bare.available == [.oidc] && bare.label(for: .oidc) == "SSO", "SSO without a display name")
         let none = try decoder.decode(LoginProviders.self, from: Data(#"{"enabled":false,"google":false,"microsoft":false}"#.utf8))

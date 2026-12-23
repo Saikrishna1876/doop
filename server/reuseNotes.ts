@@ -1,9 +1,11 @@
+import { isCanvasElementHtml } from '../shared/canvasPreview.ts'
 import { activeComponents, type ComponentDef } from '../shared/components.ts'
 import { canvasPages, COMPONENTS_PAGE, framePageId } from '../shared/pages.ts'
 import { resolveToken, type DesignToken } from '../shared/designTokens.ts'
 import type { Canvas, Frame } from '../shared/types.ts'
 import { findComponentCandidates } from './componentActions.ts'
 import { DOOP_ATTR } from '../shared/doopAttrs.ts'
+import { authoredCss, declarationsOnly, hexesIn, normalHex } from './authoredCss.ts'
 
 /**
  * Notes an agent hears right after writing a whole frame or a component: blocks it wrote out
@@ -29,50 +31,6 @@ function repeatsIn(canvas: Canvas, frame: Frame) {
 }
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`
-
-const DOOP_STYLE = new RegExp(
-  `<style\\b[^>]*\\b(?:${DOOP_ATTR.tokens}|${DOOP_ATTR.fonts}|${DOOP_ATTR.componentCss})\\b[^>]*>[\\s\\S]*?</style>`,
-  'gi',
-)
-
-/** The CSS the author wrote: their <style> blocks and style attributes, without the blocks Doop writes. */
-export function authoredCss(html: string): { sheets: string[]; inline: string[] } {
-  const own = html.replace(DOOP_STYLE, '')
-  const sheets = [...own.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)].map((match) => match[1] ?? '')
-  const inline = [...own.matchAll(/\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)].map((match) => match[1] ?? match[2] ?? '')
-  return { sheets, inline }
-}
-
-/** `#abc` and `#AABBCC` as one key; alpha forms are left alone. */
-function normalHex(hex: string): string | null {
-  const body = hex.slice(1).toLowerCase()
-  if (body.length === 3) return `#${[...body].map((digit) => digit + digit).join('')}`
-  return body.length === 6 ? `#${body}` : null
-}
-
-/** What CSS says once comments, strings and url(…) are gone: `#abc` in those is no color. */
-function declarationsOnly(css: string): string {
-  return css
-    .replace(/\/\*[\s\S]*?\*\//g, ' ')
-    .replace(/url\([^)]*\)/gi, ' ')
-    .replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, ' ')
-}
-
-/** Hex colors in declaration values: a sheet's rule bodies (never its selectors), or a style attribute. */
-export function hexesIn(css: string, { sheet }: { sheet: boolean }): Set<string> {
-  const clean = declarationsOnly(css)
-  const bodies = sheet ? [...clean.matchAll(/\{([^{}]*)\}/g)].map((match) => match[1] ?? '') : [clean]
-  const found = new Set<string>()
-  for (const body of bodies) {
-    for (const decl of body.matchAll(/:([^;]+)/g)) {
-      for (const match of (decl[1] ?? '').matchAll(/#[0-9a-fA-F]{3,8}\b/g)) {
-        const hex = normalHex(match[0])
-        if (hex) found.add(hex)
-      }
-    }
-  }
-  return found
-}
 
 /** Each color token's resolved value, by hex, for tokens that hold one value in every theme:
  *  a themed token would change the color in a frame drawn under another theme. */
@@ -167,7 +125,7 @@ function bodyMarkup(html: string): string {
 function isScreen(canvas: Canvas, frame: Frame): boolean {
   if (frame.demo) return false
   if (frame.html.includes(DOOP_ATTR.component)) return false
-  if (new RegExp(`<body\\b[^>]*\\b${DOOP_ATTR.canvasElement}=`, 'i').test(frame.html)) return false
+  if (isCanvasElementHtml(frame.html)) return false
   const page = canvasPages(canvas).find((candidate) => candidate.id === framePageId(canvas, frame))
   if (page?.name === COMPONENTS_PAGE) return false
   const body = bodyMarkup(frame.html)
@@ -207,7 +165,7 @@ export function frameReuseNotes(canvas: Canvas, frame: Frame): string[] {
   const notes = componentSystemNotes(canvas, frame)
   const repeats = repeatsIn(canvas, frame).map(
     (repeat) =>
-      `REUSE: ${repeat.occurrences} blocks in this frame share one structure (“${repeat.suggested_name}”${repeat.sample_text ? `, e.g. “${repeat.sample_text.slice(0, 40)}”` : ''}). Make one a component (create_component with frame_id "${frame.id}" and element "${repeat.example.element}"), then replace each other copy with <doop-use component="${repeat.suggested_name}" …> in edit_frame_html, its differing text as props.`,
+      `REUSE: ${repeat.occurrences} blocks in this frame share one structure (“${repeat.suggested_name}”${repeat.sample_text ? `, e.g. “${repeat.sample_text.slice(0, 40)}”` : ''}). Make it a component: create_component with frame_id "${frame.id}" and element "${repeat.example.element}", then replace each other copy with <doop-use component="${repeat.suggested_name}" …> in edit_frame_html, its own text and links as props.`,
   )
   return [...notes, ...repeats, ...tokenNotes(canvas, frame)]
 }

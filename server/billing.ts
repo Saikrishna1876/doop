@@ -119,6 +119,13 @@ export async function createCheckout(
     subscription_data: { metadata: { workspaceId: ws.id } },
     metadata: { workspaceId: ws.id },
     allow_promotion_codes: true,
+    /* invoices need who is paying: the billing address always, a VAT or
+       other tax id when the buyer is a business. Both are saved onto the
+       customer (Stripe requires customer_update for an existing customer),
+       so later invoices and the portal carry them too. */
+    billing_address_collection: 'required',
+    tax_id_collection: { enabled: true },
+    customer_update: { address: 'auto', name: 'auto' },
     success_url: `${ORIGIN}/w/${ws.id}?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
     cancel_url: `${ORIGIN}/w/${ws.id}?checkout=canceled`,
   })

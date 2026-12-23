@@ -1,6 +1,7 @@
 import express from 'express'
 import * as meta from './meta.ts'
-import { extensions, OAuthStartError, type OAuthCallbackQuery, type OAuthConnect } from './extensions.ts'
+import { OAuthStartError } from './oauthStartError.ts'
+import { extensions, type OAuthCallbackQuery, type OAuthConnect } from './extensions.ts'
 import { DESKTOP_CONNECT_PATH, isDesktopState, markDesktopState, unmarkDesktopState } from '../shared/desktopConnect.ts'
 
 /**

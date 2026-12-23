@@ -9,4 +9,6 @@ export const ui: Catalog['ui'] = {
   selectedOf: '{count} de {total} selecionados',
   errorTitle: 'Não foi possível mostrar isto',
   errorRetry: 'Tentar de novo',
+  selectionOverLimit: ' — no máximo {count}',
+  selectionCapped: ' — parou no limite de {count}',
 }

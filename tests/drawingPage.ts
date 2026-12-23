@@ -26,9 +26,9 @@ declare global {
         selectedIds: string[]
         selectedElement: { frameId: string; selector: string } | null
         selectedElements: string[]
-        snapGuides: unknown[]
         /** the notice on screen, as the person reads it */
         notice: string | null
+        snapGuides: unknown[]
       }
       undo: () => Promise<void>
       redo: () => Promise<void>
@@ -172,7 +172,7 @@ export async function drag(from: [number, number], to: [number, number]) {
 }
 /** From now on the app gets no `type` reply from a frame until
  *  `window.releaseReplies()` hands them over. */
-export async function holdReplies(type: `doop:${string}-result`) {
+export async function holdReplies(type: `doop:${string}-result` | 'doop:frame-ready') {
   await page.evaluate((type) => {
     window.heldReplies = { type, events: [], open: false, delivered: 0 }
   }, type)

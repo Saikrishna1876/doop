@@ -155,6 +155,13 @@ describe('composeFrameHtml', () => {
     expect(composeFrameHtml(settled, RESOURCES, { partial: true })).toBe(asWritten(settled, RESOURCES))
   })
 
+  it('a streaming fragment gets its blocks from its first chunk', () => {
+    /* create_frame takes a fragment, and agents stream one: no head or body tag ever arrives */
+    const fragment = `<style>h1{color:var(--ink)}</style><section>${instance('cbutton')}`
+    expect(composeFrameHtml(fragment, RESOURCES, { partial: true })).toBe(asWritten(fragment, RESOURCES))
+    expect(composeFrameHtml(fragment, RESOURCES, { partial: true })).toContain(DOOP_ATTR.tokens)
+  })
+
   it.each(['<!doctype html><html>', '<!-- hero -->\n<html>', '<!-- hero <p>', '<html lang="en"><p>'])(
     'a stream that may still be a document waits: %s',
     (start) => {

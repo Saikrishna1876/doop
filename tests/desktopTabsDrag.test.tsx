@@ -84,25 +84,49 @@ afterEach(() => {
   useStore.setState(useStore.getInitialState())
 })
 
-it('shows live work on the selected tab and refreshes the other tabs together', async () => {
-  const dots = () => tabEls().map((el) => !!el.querySelector('[data-slot="dot-matrix"]'))
-  vi.useFakeTimers()
-  const check = vi.mocked(api.workingCanvases)
-  check.mockResolvedValueOnce(['c']).mockResolvedValueOnce([])
+const dots = () => tabEls().map((el) => !!el.querySelector('[data-slot="dot-matrix"]'))
+const canvas = (id: string) => ({ id }) as NonNullable<ReturnType<typeof useStore.getState>['canvas']>
+
+async function showWorkingRoom() {
   await act(async () => {
     root.render(<DesktopTabs path="/c/b" />)
     useStore.setState({
-      canvas: { id: 'b' } as NonNullable<ReturnType<typeof useStore.getState>['canvas']>,
+      canvas: canvas('b'),
       connected: true,
       presences: { bot: { clientId: 'bot', name: 'Agent', kind: 'agent', color: '#000', status: 'Drawing' } },
     })
   })
+}
+
+it('shows live work on the selected tab and refreshes the other tabs together', async () => {
+  vi.useFakeTimers()
+  const check = vi.mocked(api.workingCanvases)
+  check.mockResolvedValueOnce(['c']).mockResolvedValueOnce([])
+  await showWorkingRoom()
   expect(check).toHaveBeenLastCalledWith(['a', 'c'])
   expect(dots()).toEqual([false, true, true])
   expect(tabEls()[2]!.getAttribute('aria-label')).toContain('Working')
   act(() => useStore.setState({ presences: {} }))
   expect(dots()).toEqual([false, false, true])
   await act(async () => vi.advanceTimersByTimeAsync(5000))
+  expect(dots()).toEqual([false, false, false])
+})
+
+it('keeps both working indicators through a switch until each gets fresh status', async () => {
+  let finish!: (ids: string[]) => void
+  const pending = new Promise<string[]>((resolve) => {
+    finish = resolve
+  })
+  vi.mocked(api.workingCanvases).mockResolvedValueOnce(['c']).mockReturnValueOnce(pending)
+  await showWorkingRoom()
+  expect(dots()).toEqual([false, true, true])
+
+  act(() => root.render(<DesktopTabs path="/c/c" />))
+  act(() => useStore.setState({ canvas: null, presences: {} }))
+  expect(dots()).toEqual([false, true, true])
+  await act(async () => finish([]))
+  expect(dots()).toEqual([false, false, true])
+  act(() => useStore.setState({ canvas: canvas('c') }))
   expect(dots()).toEqual([false, false, false])
 })
 

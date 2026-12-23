@@ -126,8 +126,49 @@ describe.skipIf(!findBrowserPath())('rich text editing', { timeout: 30_000 }, ()
     await frame.waitForFunction(() => Math.abs(document.querySelector('#top')!.getBoundingClientRect().top) < 2)
   })
 
-  it('ends the edit on a click on nothing editable, telling the canvas so', async () => {
-    await render('<p id="text" style="margin:0">Hello</p><div style="height:300px"></div>')
+  it('refuses the text of a wrapper around a linked child without an empty save', async () => {
+    const html = '<div id="text" data-doop-text>Hello <span data-doop-instance="card">Linked</span></div>'
+    await send({ type: 'doop:html', html, reqId: 'render' })
+    await frame.waitForSelector('#text')
+    const at = await frame.$eval('#text', (el) => {
+      const rect = el.getBoundingClientRect()
+      return { x: rect.left + 4, y: rect.top + 6 }
+    })
+    await send({ type: 'doop:edit', on: true, protectInstances: true, ...at })
+    await frameBarrier(page)
+    expect(await frame.$('style[data-v-edit]')).toBeNull()
+    expect(await frame.$('[contenteditable]')).toBeNull()
+    await send({ type: 'doop:edit', on: false })
+    await frameBarrier(page)
+    const events = await page.evaluate(() => (window as unknown as Fixture).messages.map((m) => m.type))
+    expect(events).toContain('doop:edit-esc')
+    expect(events).not.toContain('doop:edited')
+  })
+
+  it('protects linked text on entry and while moving the caret between blocks', async () => {
+    const html =
+      '<div data-doop-instance="card"><div id="text" style="height:45px">Linked text</div></div><div id="free">Ordinary text</div>'
+    await send({ type: 'doop:html', html, reqId: 'render' })
+    await frame.waitForSelector('#text')
+    await send({ type: 'doop:edit', on: true, protectInstances: true, x: 20, y: 20 })
+    await page.waitForFunction(() => (window as unknown as Fixture).messages.some((m) => m.type === 'doop:edit-esc'))
+    expect(await frame.$('[contenteditable]')).toBeNull()
+    expect(
+      await page.evaluate(() => (window as unknown as Fixture).messages.some((m) => m.type === 'doop:edited')),
+    ).toBe(false)
+    await send({ type: 'doop:edit', on: true, protectInstances: true, x: 20, y: 60 })
+    await frame.waitForSelector('#free[contenteditable]')
+    await frame.click('#text')
+    await frame.waitForFunction(() => !document.querySelector('style[data-v-edit]'))
+    expect(await frame.$('[contenteditable]')).toBeNull()
+    // A compatibility client still uses the old edit protocol.
+    await send({ type: 'doop:edit', on: true, x: 20, y: 20 })
+    await frame.waitForSelector('#text[contenteditable]')
+  })
+
+  it('ends an untouched edit on a click outside the text without saving prepared line breaks', async () => {
+    await render('<p id="text" style="margin:0;white-space:pre-wrap">Hello\nthere</p><div style="height:300px"></div>')
+    expect(await frame.$('#text br')).not.toBeNull()
     await page.evaluate(() => {
       ;(window as unknown as Fixture).messages = []
     })
@@ -136,6 +177,10 @@ describe.skipIf(!findBrowserPath())('rich text editing', { timeout: 30_000 }, ()
     await frame.waitForFunction(() => !document.querySelector('style[data-v-edit]'))
     await page.waitForFunction(() => (window as unknown as Fixture).messages.some((m) => m.type === 'doop:edit-esc'))
     expect(await frame.$('[contenteditable]')).toBeNull()
+    await frameBarrier(page)
+    expect(
+      await page.evaluate(() => (window as unknown as Fixture).messages.some((m) => m.type === 'doop:edited')),
+    ).toBe(false)
   })
 
   it('keeps the edit when a text drag lets go past the text', async () => {
@@ -178,10 +223,12 @@ describe.skipIf(!findBrowserPath())('rich text editing', { timeout: 30_000 }, ()
     // a click on the link places the caret, so it shows the text cursor
     expect([await cursor('#link'), await cursor('#cta')]).toEqual(['text', 'pointer'])
 
+    await page.keyboard.press('End')
+    await page.keyboard.type('!')
     await send({ type: 'doop:edit', on: false })
     await frame.waitForFunction(() => !document.querySelector('style[data-v-edit]'))
     expect([await cursor('#link'), await cursor('#cta')]).toEqual(['default', 'default'])
-    expect(await savedHtml()).not.toContain('cursor:default')
+    await expect.poll(savedHtml).not.toContain('cursor:default')
 
     // the chord held over a link: the canvas asks for the hand
     await send({ type: 'doop:cursor', cursor: 'pointer' })
@@ -380,6 +427,8 @@ describe.skipIf(!findBrowserPath())('rich text editing', { timeout: 30_000 }, ()
     })
     expect(await frame.$eval('#text', (el) => el.textContent)).toBe('<b>literal</b> world')
     expect(await frame.$('#text img')).toBeNull()
+    await send({ type: 'doop:edit', on: false })
+    await expect.poll(savedHtml).toContain('&lt;b&gt;literal&lt;/b&gt;')
   })
 
   it('scopes Design panel text styles to the selected run and reports the layer as mixed', async () => {
@@ -499,6 +548,33 @@ describe.skipIf(!findBrowserPath())('rich text editing', { timeout: 30_000 }, ()
     expect((await inspect())?.textMixed).toEqual({})
   })
 
+  it('keeps an edit on selected words above a rule marked !important, typed or scrubbed', async () => {
+    const html =
+      '<style>#text span { font-size: 16px !important }</style><p id="text" style="margin:0;font:24px Arial">Hello world</p>'
+    const run = () =>
+      frame.$eval('#text span', (el) => [el.getAttribute('style'), getComputedStyle(el).fontSize, el.textContent])
+    await render(html)
+    await select(0, 5)
+    await style({ 'font-size': '32px' })
+    expect(await run()).toEqual(['font-size: 32px !important;', '32px', 'Hello'])
+    // Nothing of the stand-in used to match the rule stays behind.
+    expect(await frame.$eval('#text', (el) => el.children.length)).toBe(1)
+
+    await send({ type: 'doop:edit', on: false })
+    await frame.waitForFunction(() => !document.querySelector('[contenteditable]'))
+    await render(html)
+    await frame.waitForFunction(() => !document.querySelector('#text span'))
+    await select(0, 5)
+    const gesture = (phase: 'begin' | 'commit') =>
+      ask('doop:style-gesture' as 'doop:style', { selector: '#text', phase })
+    await gesture('begin')
+    await style({ 'font-size': '40px' })
+    expect((await run())[1]).toBe('40px')
+    await gesture('commit')
+    expect(await run()).toEqual(['font-size: 40px !important;', '40px', 'Hello'])
+    await expect.poll(savedHtml).toContain('<span style="font-size: 40px !important;">Hello</span> world')
+  })
+
   it('copies the type of a layer formatted with ⌘B / ⌘I and pastes it over the formatting of another', async () => {
     await send({
       type: 'doop:html',
@@ -554,33 +630,6 @@ describe.skipIf(!findBrowserPath())('rich text editing', { timeout: 30_000 }, ()
       '400',
     ])
     expect(await frame.$eval('#text', (el) => getComputedStyle(el).backgroundColor)).toBe('rgb(0, 0, 255)')
-  })
-
-  it('keeps an edit on selected words above a rule marked !important, typed or scrubbed', async () => {
-    const html =
-      '<style>#text span { font-size: 16px !important }</style><p id="text" style="margin:0;font:24px Arial">Hello world</p>'
-    const run = () =>
-      frame.$eval('#text span', (el) => [el.getAttribute('style'), getComputedStyle(el).fontSize, el.textContent])
-    await render(html)
-    await select(0, 5)
-    await style({ 'font-size': '32px' })
-    expect(await run()).toEqual(['font-size: 32px !important;', '32px', 'Hello'])
-    // Nothing of the stand-in used to match the rule stays behind.
-    expect(await frame.$eval('#text', (el) => el.children.length)).toBe(1)
-
-    await send({ type: 'doop:edit', on: false })
-    await frame.waitForFunction(() => !document.querySelector('[contenteditable]'))
-    await render(html)
-    await frame.waitForFunction(() => !document.querySelector('#text span'))
-    await select(0, 5)
-    const gesture = (phase: 'begin' | 'commit') =>
-      ask('doop:style-gesture' as 'doop:style', { selector: '#text', phase })
-    await gesture('begin')
-    await style({ 'font-size': '40px' })
-    expect((await run())[1]).toBe('40px')
-    await gesture('commit')
-    expect(await run()).toEqual(['font-size: 40px !important;', '40px', 'Hello'])
-    await expect.poll(savedHtml).toContain('<span style="font-size: 40px !important;">Hello</span> world')
   })
 
   it('restores a cancelled size scrub on selected words and saves a committed one once', async () => {
