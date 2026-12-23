@@ -4,6 +4,7 @@ import { db } from './db/index.ts'
 import { agentFeedback } from './db/schema.ts'
 import * as authSchema from './db/auth-schema.ts'
 import { capture } from './analytics.ts'
+import { agentReport } from './glassray.ts'
 import {
   MAX_AGENT_FEEDBACK_CHARS,
   type AgentFeedbackCategory,
@@ -19,7 +20,18 @@ import { rateLimiter } from './rateLimit.ts'
  * guessing, a capability they needed and did not have. Feedback
  * (share_feedback) is what they would add or change, or what worked. Stored for the instance admins (GET /api/admin/agent-feedback)
  * and, on the hosted service, sent to PostHog as `agent_feedback_reported`.
+ * Every report is also a Glassray signal from the agent (server/glassray.ts),
+ * which is where it is read beside what people did with that agent's work.
  */
+
+/** How the person would feel about a report, which Glassray cannot tell from
+ *  Doop's own category names: an issue is a problem whatever it is called,
+ *  praise is good news, and an idea is neither. The category itself goes to
+ *  Glassray as it is, so what Doop's admins and Glassray read is the same word. */
+function signalSentiment(kind: AgentFeedbackKind, category: AgentFeedbackCategory) {
+  if (kind === 'issue') return 'negative' as const
+  return category === 'praise' ? ('positive' as const) : ('neutral' as const)
+}
 
 /* an agent stuck in a loop could otherwise report the same failure on every
    turn; issues and feedback share the one budget */
@@ -64,6 +76,15 @@ export async function recordAgentFeedback(input: AgentFeedbackInput): Promise<Re
     userId: input.userId ?? null,
   }
   await db.insert(agentFeedback).values(row)
+  agentReport({
+    kind: row.category,
+    sentiment: signalSentiment(input.kind, row.category),
+    message: row.message,
+    ...(row.tool ? { tool: row.tool } : {}),
+    ...(row.canvasId ? { canvasId: row.canvasId } : {}),
+    ...(row.userId ? { userId: row.userId } : {}),
+    context: { category: row.category, via: row.source, ...(row.client ? { client: row.client } : {}) },
+  })
   if (row.userId) {
     capture(row.userId, 'agent_feedback_reported', {
       feedback_id: row.id,

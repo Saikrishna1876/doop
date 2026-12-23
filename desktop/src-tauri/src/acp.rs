@@ -56,6 +56,8 @@ pub struct Session {
     pub cwd: String,
     pub mcp: McpServer,
     pub prompt: String,
+    /// A restricted agent the CLI must confirm before it receives the prompt.
+    pub required_mode: Option<&'static str>,
     /// what the agent prefixes this server's tool names with (`doop_` for a
     /// server named `doop`); a tool call that completes under any other name
     /// ends the run
@@ -74,6 +76,8 @@ pub struct Watch {
     pub errors_in_a_row: usize,
     /// the reason in one stderr line, when the line reports a failed request
     pub error_reason: fn(&str) -> Option<String>,
+    /// Some agents report repeated failures in a session update instead of stderr.
+    pub retry_error: fn(&Value, usize) -> Option<String>,
 }
 
 /// How a run ended, as the page sends it on to the server.
@@ -172,7 +176,9 @@ impl Conversation {
                 // What the agent said before a tool call was not its last word.
                 self.text.clear();
                 let id = update["toolCallId"].as_str()?;
-                self.tools.insert(id.to_owned(), update["title"].as_str().unwrap_or_default().to_owned());
+                // Newer agents supply a stable name separately from the display title.
+                let name = update["name"].as_str().or_else(|| update["title"].as_str()).unwrap_or_default();
+                self.tools.insert(id.to_owned(), name.to_owned());
                 self.check_tool(id, update);
                 None
             }
@@ -251,6 +257,17 @@ impl Conversation {
             self.outcome = Some(Outcome::failed(format!("{} did not start a session.", self.session.agent_name)));
             return None;
         };
+        if let Some(mode) = self.session.required_mode {
+            let active = result["configOptions"].as_array()
+                .and_then(|options| options.iter().find(|option| option["id"] == "mode"))
+                .and_then(|option| option["currentValue"].as_str());
+            if active != Some(mode) {
+                self.outcome = Some(Outcome::failed(format!(
+                    "{} did not confirm Doop's restricted agent. Check its configuration, then retry.", self.session.agent_name
+                )));
+                return None;
+            }
+        }
         self.session_id = Some(id.to_owned());
         Some(request(PROMPT, "session/prompt", json!({
             "sessionId": id,
@@ -447,6 +464,9 @@ fn converse(
                 // Anything that is not a JSON-RPC message is the agent talking to itself.
                 let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
                 if message["method"] == "session/update" {
+                    if let Some(reason) = (watch.retry_error)(&message["params"]["update"], watch.errors_in_a_row) {
+                        return Ok(Outcome::failed(gave_up(&name, Some(&reason), "kept failing")));
+                    }
                     errors.clear();
                 }
                 let (replies, progress) = conversation.receive(&message);
@@ -499,6 +519,7 @@ mod tests {
             cwd: "/tmp/run".into(),
             mcp: McpServer { name: "doop".into(), url: "https://doop.test/local-agent/mcp/1".into(), token: "t0ken".into() },
             prompt: "Draw a pricing page".into(),
+            required_mode: None,
             tool_prefix: "doop_".into(),
             agent_name: "OpenCode".into(),
         }
@@ -547,6 +568,35 @@ mod tests {
         assert_eq!(sent[0]["method"], "session/prompt");
         assert_eq!(sent[0]["params"], json!({"sessionId": "ses_1", "prompt": [{"type": "text", "text": "Draw a pricing page"}]}));
         assert!(conversation.outcome().is_none());
+    }
+
+    #[test]
+    fn a_required_mode_must_be_confirmed_before_the_prompt() {
+        for current in [Value::Null, json!("build"), json!("doop-canvas")] {
+            let mut conversation = Conversation::new(Session { required_mode: Some("doop-canvas"), ..session() });
+            conversation.receive(&initialized());
+            let mut result = json!({"sessionId": "ses_1"});
+            if !current.is_null() {
+                result["configOptions"] = json!([{"id": "mode", "currentValue": current}]);
+            }
+            let (sent, _) = conversation.receive(&json!({"id": 2, "result": result}));
+            if current == "doop-canvas" {
+                assert_eq!(sent[0]["method"], "session/prompt");
+            } else {
+                assert!(sent.is_empty());
+                assert!(!conversation.outcome().unwrap().success);
+            }
+        }
+    }
+
+    #[test]
+    fn a_tool_name_takes_precedence_over_its_display_title() {
+        let mut conversation = prompted();
+        conversation.receive(&update(json!({
+            "sessionUpdate": "tool_call", "toolCallId": "c1",
+            "name": "shell", "title": "doop_get_canvas", "status": "completed"
+        })));
+        assert!(!conversation.outcome().unwrap().success);
     }
 
     #[test]
@@ -642,6 +692,7 @@ mod tests {
             idle: Duration::from_secs(10),
             errors_in_a_row: 3,
             error_reason: |line| line.strip_prefix("ERR ").map(str::to_owned),
+            retry_error: |_, _| None,
         }
     }
 

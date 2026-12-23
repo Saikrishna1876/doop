@@ -4,17 +4,17 @@ import { agentKeyOf } from '../../shared/agentIdentity.ts'
 import { roleByAgentName, type Roster } from '../../shared/agents.ts'
 import { runnerKey, type RunnerPick } from '../../shared/agentRunner.ts'
 import type { Actor, TaskFeedback } from '../../shared/types.ts'
-import { taskLog, tasksNow, feedbackLog, onTasks } from './taskLog.ts'
-import { addressee, canvasRoster } from './routing.ts'
-import { prepend, stored, broadcast, kickResident, logActivity, resolveActor, edit } from './effects.ts'
+import { broadcast, stored, kickResident, edit, logActivity, resolveActor } from './effects.ts'
 import { captureDecision } from './memory.ts'
+import { tasksNow, feedbackNow, onTasks, prependFeedback } from './taskLog.ts'
+import { canvasRoster, addressee } from './routing.ts'
 
 /** Feedback runs on what the task it answers ran on, so a reply to a card
  *  sent to the Claude Plan stays on the Claude Plan. The pick is kept on the
  *  feedback itself; the task history is only asked for feedback left before
  *  that, while its task is still there. */
 export function feedbackRunner(f: TaskFeedback): RunnerPick | undefined {
-  return f.runner ?? (taskLog.get(f.canvasId) ?? []).find((t) => t.id === f.taskId)?.runner
+  return f.runner ?? tasksNow(f.canvasId).find((t) => t.id === f.taskId)?.runner
 }
 
 /** Whether this agent may take a reply: one addressed to it, or one left for
@@ -58,7 +58,7 @@ function addTaskFeedbackNow(
     text: clean,
     at: Date.now(),
   }
-  prepend(feedbackLog, canvasId, fb)
+  prependFeedback(canvasId, fb)
   stored.saveFeedback(fb)
   broadcast(canvasId, { type: 'feedback', feedback: fb })
   /* resident Doop agent picks feedback up instantly (no-op without an API
@@ -77,7 +77,7 @@ function addTaskFeedbackNow(
 
 /** How long feedback on an outside agent's task waits for that agent before
  *  any agent may take it: the longest an agent's presence outlives its last
- *  tool call (server/index.ts), so an agent still at work is asked first. */
+ *  tool call (server/realtime/presence.ts), so an agent still at work is asked first. */
 export const OWNER_FIRST_MS = 60_000
 
 /** Feedback on an outside agent's work that is still that agent's alone:
@@ -96,7 +96,7 @@ function openFeedbackForNow(
 ): TaskFeedback[] {
   const roster = canvasRoster(canvasId)
   const now = Date.now()
-  return (feedbackLog.get(canvasId) ?? []).filter(
+  return feedbackNow(canvasId).filter(
     (f) =>
       !f.deliveredAt &&
       !f.failedAt &&
@@ -152,7 +152,7 @@ function claimFeedback(
 
 /** A canvas's feedback entry, by id. */
 function feedbackOn(canvasId: string, feedbackId: string): TaskFeedback | undefined {
-  return feedbackLog.get(canvasId)?.find((f) => f.id === feedbackId)
+  return feedbackNow(canvasId).find((f) => f.id === feedbackId)
 }
 
 function failTaskFeedbackNow(canvasId: string, feedbackId: string, reason: string): TaskFeedback | undefined {
@@ -201,15 +201,9 @@ function retryTaskFeedbackNow(canvasId: string, feedbackId: string, by: string):
 }
 
 export const addTaskFeedback = onTasks(addTaskFeedbackNow)
-
 export const openFeedbackFor = onTasks(openFeedbackForNow)
-
 export const takeFeedbackFor = onTasks(takeFeedbackForNow)
-
 export const takeResidentFeedbackFor = onTasks(takeResidentFeedbackForNow)
-
 export const failTaskFeedback = onTasks(failTaskFeedbackNow)
-
 export const completeTaskFeedback = onTasks(completeTaskFeedbackNow)
-
 export const retryTaskFeedback = onTasks(retryTaskFeedbackNow)

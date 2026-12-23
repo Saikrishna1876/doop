@@ -51,6 +51,8 @@ beforeEach(async () => {
     proposals: new Map(),
   })
   actions.setComments(CANVAS, [])
+  /* the canvas in memory, as the entry point that reached it opened it */
+  store.init([{ id: CANVAS, name: 'Canvas', createdAt: 0, updatedAt: 0, frames: [] }])
   vi.spyOn(store, 'getFrame').mockImplementation((id) => (id === FRAME.id ? FRAME : undefined))
   /* a comment stamps its element's id into the frame: apply it to the fixture */
   vi.spyOn(store, 'updateFrame').mockImplementation((id, patch) => {
@@ -68,6 +70,18 @@ async function root() {
 }
 
 describe('replying to a comment', () => {
+  it('protects agent replies, ambiguous older replies and active agent requests', async () => {
+    const parent = await root()
+    const agent = (await actions.replyToComment(parent.id, 'Done', 'Bot', 'alice', 'agent'))!
+    const request = (await actions.replyToComment(parent.id, '@doop fix', 'alice', 'alice'))!
+    const old = (await actions.replyToComment(parent.id, 'Legacy', 'alice', 'alice'))!
+    delete old.authorKind
+    for (const item of [agent, request, old]) {
+      expect(actions.editComment(item, 'alice', 'Changed', undefined, [])).toBe('conflict')
+      expect(item.editedAt).toBeUndefined()
+    }
+  })
+
   it('threads the reply under the root and inherits its element', async () => {
     const parent = await root()
     const reply = (await actions.replyToComment(parent.id, 'Agreed', 'bob'))!

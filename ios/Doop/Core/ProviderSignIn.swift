@@ -1,9 +1,8 @@
 import Foundation
 
-/// An identity provider the server may offer besides email/password: the Google
-/// and Microsoft social providers, and `oidc` for the generic OIDC SSO plugin.
+/// Identity providers that use the browser handoff, including `oidc` for generic SSO.
 public enum SignInProvider: String, CaseIterable, Equatable {
-    case google, microsoft, oidc
+    case google, microsoft, github, oidc
 }
 
 /// `GET /api/oidc-config`: which provider buttons the sign-in screen should show.
@@ -15,22 +14,24 @@ public struct LoginProviders: Decodable, Equatable {
     public var displayName: String?
     public var google: Bool
     public var microsoft: Bool
+    public var github: Bool
     /// The browser "Sign in with Apple" (a Services ID); the web page's button, not this app's.
     public var apple: Bool
     /// The server verifies identity tokens from this app's native Sign in with Apple sheet.
     public var appleNative: Bool
 
     public init(enabled: Bool = false, displayName: String? = nil, google: Bool = false, microsoft: Bool = false,
-                apple: Bool = false, appleNative: Bool = false) {
+                github: Bool = false, apple: Bool = false, appleNative: Bool = false) {
         self.enabled = enabled
         self.displayName = displayName
         self.google = google
         self.microsoft = microsoft
+        self.github = github
         self.apple = apple
         self.appleNative = appleNative
     }
 
-    private enum CodingKeys: String, CodingKey { case enabled, displayName, google, microsoft, apple, appleNative }
+    private enum CodingKeys: String, CodingKey { case enabled, displayName, google, microsoft, github, apple, appleNative }
 
     /// Every flag is optional on the wire: a server older than a flag answers without it, and must read as off.
     public init(from decoder: Decoder) throws {
@@ -39,6 +40,7 @@ public struct LoginProviders: Decodable, Equatable {
                   displayName: try container.decodeIfPresent(String.self, forKey: .displayName),
                   google: try container.decodeIfPresent(Bool.self, forKey: .google) ?? false,
                   microsoft: try container.decodeIfPresent(Bool.self, forKey: .microsoft) ?? false,
+                  github: try container.decodeIfPresent(Bool.self, forKey: .github) ?? false,
                   apple: try container.decodeIfPresent(Bool.self, forKey: .apple) ?? false,
                   appleNative: try container.decodeIfPresent(Bool.self, forKey: .appleNative) ?? false)
     }
@@ -52,6 +54,7 @@ public struct LoginProviders: Decodable, Equatable {
         var providers: [SignInProvider] = []
         if google { providers.append(.google) }
         if microsoft { providers.append(.microsoft) }
+        if github { providers.append(.github) }
         if enabled { providers.append(.oidc) }
         return providers
     }
@@ -60,6 +63,7 @@ public struct LoginProviders: Decodable, Equatable {
         switch provider {
         case .google: return "Google"
         case .microsoft: return "Microsoft"
+        case .github: return "GitHub"
         case .oidc:
             let name = displayName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return name.isEmpty ? "SSO" : name

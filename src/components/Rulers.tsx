@@ -1,5 +1,7 @@
-import { memo, useEffect, useMemo, useRef, type PointerEvent as ReactPointerEvent, type RefObject } from 'react'
+import { memo, useEffect, useRef, type PointerEvent as ReactPointerEvent, type RefObject } from 'react'
 import { create } from 'zustand'
+import { shallow } from 'zustand/shallow'
+import { useStoreWithEqualityFn } from 'zustand/traditional'
 import type { CanvasGuide } from '../../shared/types'
 import { currentPageCanvas } from '../lib/pages'
 import { commitGuide, newGuide, visibleGuides } from '../lib/guides'
@@ -409,17 +411,11 @@ export function Rulers({ stage }: { stage: RefObject<HTMLDivElement | null> }) {
  *  of grabbable band. Drag one to move it, back onto its ruler to remove it;
  *  click one and Delete removes it. */
 export const GuideLines = memo(function GuideLines({ stage }: { stage: RefObject<HTMLDivElement | null> }) {
-  /* select the inputs, not the filtered list: that is a fresh array each time */
-  const canvas = useStore((s) => s.canvas)
-  const activePageId = useStore((s) => s.activePageId)
-  const rulers = useStore((s) => s.rulers)
-  const uiHidden = useStore((s) => s.uiHidden)
   /* the same breakpoint snapping reads, so a guide is drawn exactly when it snaps */
   const phone = useIsMobile()
-  const guides = useMemo(
-    () => visibleGuides({ canvas, activePageId, rulers, uiHidden, phone }),
-    [canvas, activePageId, rulers, uiHidden, phone],
-  )
+  /* the filtered list is a fresh array each time: the same guides are the same list, so an edit to a frame does
+     not draw them again */
+  const guides = useStoreWithEqualityFn(useStore, (s) => visibleGuides({ ...s, phone }), shallow)
   const selectedId = useStore((s) => s.selectedGuideId)
   const dragging = useGuideDrag((s) => s.drag !== null)
 

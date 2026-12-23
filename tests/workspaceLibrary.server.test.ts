@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { Client, startServer, type Server } from './harness'
+import { Client, sharedServer, type Server } from './harness'
 
 /* The real server and database (billing off, so every workspace may have a
    library): publishing snapshots, using a published component by name and by
@@ -45,7 +45,7 @@ describe('workspace component library', () => {
   const libraryOf = async (id: string) => json<LibraryBody>(await owner.get(`/api/canvases/${id}/library`))
 
   beforeAll(async () => {
-    server = await startServer()
+    server = await sharedServer()
     owner = await new Client(server).signUp('owner@library.test', 'Owner')
     workspaceId = (await json<{ id: string }>(await owner.post('/api/workspaces', { name: 'Team' }))).id
     libraryId = (await json<{ id: string }>(await owner.post('/api/canvases', { name: 'Design system', workspaceId })))
@@ -142,7 +142,11 @@ describe('workspace component library', () => {
     expect((await libraryOf(libraryId)).changes[0]!.change).toBe('changed')
 
     await owner.post(`/api/canvases/${libraryId}/library/publish`, {})
-    expect((await libraryOf(consumerId)).updates.map((entry) => entry.id)).toEqual([buttonId])
+    const summary = await json<LibraryBody>(await owner.get(`/api/canvases/${consumerId}/library?summary=1`))
+    expect(summary.updates).toEqual([{ id: buttonId, name: 'Button' }])
+    expect((await libraryOf(consumerId)).updates).toEqual([{ id: buttonId, name: 'Button', instances: 1 }])
+    const published = await owner.get(`/api/canvases/${consumerId}/component-libraries?published=1`)
+    expect(await published.json()).toMatchObject([{ id: libraryId, library: true }])
     /* never pushed: the consumer still shows what it had */
     expect((await canvasOf(consumerId)).frames[0]!.html).toContain('Start')
   })

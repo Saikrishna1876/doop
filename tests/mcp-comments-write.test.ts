@@ -110,6 +110,8 @@ async function call(
 }
 
 function stubCanvas(canvas: Canvas) {
+  /* in memory, as the tool's entry point opens it */
+  store.init([canvas])
   vi.spyOn(store, 'getCanvas').mockImplementation((id: string) => (id === canvas.id ? canvas : undefined))
 }
 

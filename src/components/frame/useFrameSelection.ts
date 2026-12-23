@@ -19,7 +19,6 @@ interface SelectionOptions {
   selected: boolean
   editing: boolean
   setComposing: (value: boolean) => void
-  setOpenThread: (id: string | null) => void
 }
 
 export function useFrameSelection({
@@ -30,7 +29,6 @@ export function useFrameSelection({
   selected,
   editing,
   setComposing,
-  setOpenThread,
 }: SelectionOptions) {
   const [probe, setProbeState] = useState<ProbeHit | null>(null)
   /* the store's pick when the probe was last set: the probe is only written
@@ -62,8 +60,7 @@ export function useFrameSelection({
   const closeElementPopovers = useCallback(() => {
     cancelProbe()
     setComposing(false)
-    setOpenThread(null)
-  }, [cancelProbe, setComposing, setOpenThread])
+  }, [cancelProbe, setComposing])
 
   const closePopovers = useCallback(() => {
     closeElementPopovers()
@@ -75,6 +72,10 @@ export function useFrameSelection({
      double-click to wait out, so it probes at once */
   function probeAt(x: number, y: number, intent: ProbeIntent = 'pick') {
     if (!frame.html || editing) return
+    /* A click that selected several frames is already done. Picking a
+       layer would give it priority over the whole selection. */
+    const { selectedIds } = useStore.getState()
+    if (intent !== 'comment' && (selectedIds.length !== 1 || selectedIds[0] !== frame.id)) return
     /* the current pick stays until the probe answers: clearing it here would
        close the element panel and reopen it a beat later on the next
        element. A probe that hits nothing clears it then. */
@@ -85,7 +86,7 @@ export function useFrameSelection({
       () => {
         probeTimer.current = null
         /* a click picks a group as a whole; the Comment tool pins to what is under it */
-        askProbe({ x, y, grouped: intent !== 'comment', selected: pickedHere(frame.id) })
+        askProbe({ x, y, grouped: intent !== 'comment', selected: pickedHere(frame.id) }, selectedIds)
       },
       intent === 'pick' ? 250 : 0,
     )
@@ -93,12 +94,14 @@ export function useFrameSelection({
 
   /** Hit-test the document for the probe; only the latest probe's answer
    *  lands (cancelProbe drops the one in flight). */
-  function askProbe(at: FrameRequests['doop:probe']['send']) {
+  function askProbe(at: FrameRequests['doop:probe']['send'], selectedIds = useStore.getState().selectedIds) {
     const request = ++probeReq.current
     const win = iframeRef.current?.contentWindow
     if (!win) return
     void askFrameWindow(win, 'doop:probe', at).then((reply) => {
-      if (!reply || request !== probeReq.current) return
+      /* A click in another frame can change the selection while this
+         frame's timer or request is pending, without cancelling its probe. */
+      if (!reply || request !== probeReq.current || selectedIds !== useStore.getState().selectedIds) return
       const probed = reply.hit
       /* the Comment tool on the frame's own background comments on the frame */
       const point = probePoint.current

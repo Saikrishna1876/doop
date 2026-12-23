@@ -36,6 +36,7 @@ const USAGE = [
   'Options',
   '  --file <name, id or link>  the Paper file, needed when none is open (also PAPER_FILE)',
   '  --id <artboard id>         the artboard to import, as `list` shows it; repeat for several. One Paper call each',
+  '  --width <px> --height <px> supply missing Paper dimensions or override the size of a JSX file',
   '  --refresh                  ask Paper for the artboard list again instead of the remembered one',
   '  -o <dir>                   only convert: write the HTML there and create no frame',
   '',
@@ -76,7 +77,7 @@ interface Imported {
 function px(value: unknown): number | undefined {
   if (typeof value === 'number' && value > 0) return value
   const found = typeof value === 'string' ? /^(\d+(?:\.\d+)?)(?:px)?$/.exec(value.trim()) : null
-  return found ? Number(found[1]) : undefined
+  return found ? Number(found[1]) || undefined : undefined
 }
 
 /** A place on Paper's canvas, which may be zero or left of it. */
@@ -363,6 +364,10 @@ interface PaperRead {
  *  artboards it has are remembered (cli/doop/paperCache.ts), so an artboard imported by name from
  *  a file read before costs the one `get_jsx` call. */
 async function paperDesigns(context: Context, peer: Peer, cache: PaperCache, wanted: string[]): Promise<PaperRead> {
+  const width = numberFlag(context.flags.width, 'width')
+  const height = numberFlag(context.flags.height, 'height')
+  if ((width !== undefined && width <= 0) || (height !== undefined && height <= 0))
+    throw usage('--width and --height must be positive')
   const ref = (context.flags.file ?? context.env.PAPER_FILE)?.trim()
   let fileId = ref ? (knownFileId(cache, ref) ?? (await findFileId(peer, cache, ref))) : undefined
   const remembered =
@@ -402,8 +407,7 @@ async function paperDesigns(context: Context, peer: Peer, cache: PaperCache, wan
     try {
       answer = await peer.call('get_jsx', {
         nodeId: artboard.id,
-        format: 'inline-styles',
-        includeNodeIds: false,
+        styles: 'inline',
         ...(fileId ? { fileId } : {}),
       })
     } catch (error) {
@@ -420,7 +424,12 @@ async function paperDesigns(context: Context, peer: Peer, cache: PaperCache, wan
     }
     const read = paperAnswer(answer)
     tokensHash = read.tokensHash ?? tokensHash
-    designs.push({ name: artboard.name, jsx: read.body, width: artboard.width, height: artboard.height })
+    designs.push({
+      name: artboard.name,
+      jsx: read.body,
+      width: artboard.width ?? width,
+      height: artboard.height ?? height,
+    })
   }
   return { designs, asked: picked.length, fileId, tokensHash }
 }

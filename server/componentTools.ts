@@ -1,3 +1,16 @@
+import {
+  childSwap,
+  partEdit,
+  editAgentProperty,
+  hasGuardedEdit,
+  instanceReset,
+  instanceDetach,
+  slotOwnerReset,
+  overrideEdit,
+  partReset,
+  propertyEdit,
+  slotEdit,
+} from './agentPropertyEdits.ts'
 import { z } from 'zod'
 import { keyed } from '../shared/schemaFields.ts'
 import { activeComponents, PROP_TYPES, USE_TAG, type ComponentDef } from '../shared/components.ts'
@@ -6,7 +19,6 @@ import type { ToolShape } from './agentToolShapes.ts'
 import {
   catalog,
   catalogEntry,
-  changeInstances,
   componentDetail,
   ComponentError,
   findComponent,
@@ -18,17 +30,16 @@ import {
   unpublishFromLibrary,
   usageExample,
   touchedFrames,
-  insertInstance,
-  instancesIn,
 } from './componentActions.ts'
 import { isLibrary, librariesForCanvas, workspaceCanvases } from './componentLibrary.ts'
 import * as actions from './actions.ts'
 import { componentReuseNotes, componentSystemNotes, frameReuseNotes } from './reuseNotes.ts'
 import { store } from './store.ts'
-import { inlineDataRefusal, type Surface } from './inlineData.ts'
+import type { Surface } from '../shared/inlineData.ts'
+import { componentMarkup, componentUpdateFields, inlineDataRefusal, submittedText } from './inlineData.ts'
 import { optional, WorkBudgetError } from './workBudget.ts'
-import { WriteRefusedError } from './writeRefusal.ts'
 import { transaction } from './journal.ts'
+import { WriteRefusedError } from './writeRefusal.ts'
 import { readableSources, runCanvasWrite, type ComponentView } from './canvasWrites.ts'
 import { updateLibraryConsumers } from './libraryUpdates.ts'
 import type { ComponentChange } from './changeChecks.ts'
@@ -76,6 +87,7 @@ export interface ToolContext {
 
 export type ToolResult = {
   data: unknown
+  propertyRequestId?: string
   note?: string
   /** the frames the call touched: the ones it wrote and the ones following a component it changed */
   frames?: Frame[]
@@ -145,6 +157,11 @@ function viewOr(canvas: Canvas, def: ComponentDef, view: ComponentView | undefin
   return view ?? { entry: summary(canvas, def), frames: outcomeFrames({ canvas } as ToolContext, def, extra) }
 }
 
+/** What create_component from an element leaves to the agent: no other element on the canvas
+ *  is linked to the new component, however alike it looks. */
+export const COPIES_STAY_PLAIN =
+  'Only this element became the component: copies of it elsewhere on the canvas stay plain markup. To make one an instance, read its frame with get_frame and replace the copy with the <doop-use> above in edit_frame_html, its own text and links as props.'
+
 const asProps = (value: unknown) => value as Record<string, string> | undefined
 
 const inferredProps = (names: string[]) => (names.length ? { inferred_props: names } : {})
@@ -154,6 +171,10 @@ function inferredNote(names: string[]): string {
   if (!names.length) return ''
   return ` Props inferred from the markup: ${names.join(', ')}. To name one yourself, write data-doop-prop on its element (now: update_component with find + replace on the template, before instances set it); pass props to give one a type or description.`
 }
+
+/* a main's frame pads its component (`writeNewMain`): the size asked for is the component's own */
+const MAIN_WIDTH = "the component's own width; its main's frame adds a margin around it. Default 432"
+const MAIN_HEIGHT = "the component's own height; its main's frame adds a margin around it. Default 192"
 
 export const COMPONENT_TOOLS: ComponentTool[] = [
   {
@@ -168,6 +189,11 @@ export const COMPONENT_TOOLS: ComponentTool[] = [
     },
     async run({ query, libraries }, { canvas, readableCanvases }) {
       const others = libraries ? await readableCanvases() : []
+      /* their components, read now; a canvas whose components could not be read is left out */
+      await store.loadOthers(
+        others.map((other) => other.id),
+        { tolerant: true },
+      )
       const wanted = typeof query === 'string' ? query.toLowerCase() : ''
       const matches = (def: ComponentDef) =>
         !wanted || def.name.toLowerCase().includes(wanted) || def.description.toLowerCase().includes(wanted)
@@ -189,8 +215,9 @@ export const COMPONENT_TOOLS: ComponentTool[] = [
           ...(shared.length ? { workspace_libraries: shared } : {}),
           ...(libraries
             ? {
+                /* a canvas whose components could not be read just now is left out */
                 libraries: others.flatMap((other) => {
-                  const defs = activeComponents(store.getCanvas(other.id)?.components)
+                  const defs = activeComponents(store.componentsIfLoaded(other.id) ?? [])
                   if (other.id === canvas.id || !defs.length) return []
                   return [
                     {
@@ -239,8 +266,8 @@ export const COMPONENT_TOOLS: ComponentTool[] = [
       element: z.string().optional().describe("The element's data-doop-id from get_frame"),
       html: z.string().optional().describe('New markup, one root element'),
       css: z.string().optional().describe('With html: the rules it needs, unscoped; they get scoped for you'),
-      width: z.number().optional().describe('With html: the main frame width, default 480'),
-      height: z.number().optional().describe('With html: the main frame height, default 240'),
+      width: z.number().optional().describe(`With html: ${MAIN_WIDTH}`),
+      height: z.number().optional().describe(`With html: ${MAIN_HEIGHT}`),
       props: z.array(propSchema).optional().describe('Enum props, and metadata for bound ones'),
       auto_props: z.boolean().optional().describe('false = do not infer props'),
       code: codeSchema.optional(),
@@ -288,17 +315,12 @@ export const COMPONENT_TOOLS: ComponentTool[] = [
         throw new ComponentError('pass html, or frame_id with element')
       const created = await runCanvasWrite(canvas.id, {
         type: 'create-component',
-        from: {
-          kind: 'element',
-          ...shared,
-          frameId: input.frame_id,
-          element: input.element,
-        },
+        from: { kind: 'element', ...shared, frameId: input.frame_id, element: input.element },
         actor,
         view: true,
       })
       const { component, inferred } = created
-      const view = viewOr(canvas, component, created.view)
+      const view = viewOr(canvas, component, created.view, [input.frame_id])
       return {
         data: {
           ok: true,
@@ -308,6 +330,7 @@ export const COMPONENT_TOOLS: ComponentTool[] = [
         },
         note: [
           `Use it with ${usageExample(component)}.${inferredNote(inferred)}`,
+          COPIES_STAY_PLAIN,
           ...(optional(() => componentReuseNotes(canvas, component, shared.autoProps)) ?? []),
         ].join('\n'),
         frames: view.frames,
@@ -328,8 +351,8 @@ export const COMPONENT_TOOLS: ComponentTool[] = [
             description: z.string().optional().describe('When to use this. Later agents choose by it'),
             html: z.string().describe('Markup, one root element'),
             css: z.string().optional().describe('The rules it needs, unscoped; they get scoped for you'),
-            width: z.number().optional().describe('The main frame width, default 480'),
-            height: z.number().optional().describe('The main frame height, default 240'),
+            width: z.number().optional().describe(MAIN_WIDTH),
+            height: z.number().optional().describe(MAIN_HEIGHT),
             props: z.array(propSchema).optional().describe('Enum props, and metadata for bound ones'),
             auto_props: z.boolean().optional().describe('false = do not infer props'),
             code: codeSchema.optional(),
@@ -398,7 +421,7 @@ export const COMPONENT_TOOLS: ComponentTool[] = [
     name: 'update_component',
     title: 'Update a component',
     description:
-      "Change a component's main; every instance on the canvas follows in the background within moments, keeping its props and overrides, so this is how a sweeping design change is one call rather than one edit per screen. Small changes to the markup: find + replace on the template (from get_component). CSS is not searched: to change a style, pass the whole stylesheet as css. Rewrites: html (or template, the name get_component reads it back under; never both), keeping data-doop-part and data-doop-prop attributes where you can so overrides and prop values stay attached; a binding left out is carried over from the old main where the element lines up, and a prop that ends up bound to nothing is named in the result. The result reports the impact: which frames hold instances and are queued to follow (propagation), how many of them are approved (they keep their sign-off), which overrides no longer have an element to apply to. Pass dry_run=true to read that report first, which you should for a component with many instances. A changed main is one undo-able revision: restore_component_version goes back.",
+      "Change a component's main; every instance on the canvas follows in the background within moments, keeping its props and overrides, so this is how a sweeping design change is one call rather than one edit per screen. Small changes to the markup: find + replace on the template (from get_component). CSS is not searched: to change a style, pass the whole stylesheet as css. Rewrites: html (or template, the name get_component reads it back under; never both), keeping data-doop-part and data-doop-prop attributes where you can so overrides and prop values stay attached; a binding left out is carried over from the old main where the element lines up, and a prop that ends up bound to nothing is named in the result. The result reports the impact: which frames hold instances and are queued to follow (propagation), and how many of them are approved (they keep their sign-off). get_component shows where a component is used before you change it. A changed main is one undo-able revision: restore_component_version goes back.",
     readOnly: false,
     destructive: true,
     shape: {
@@ -488,10 +511,10 @@ export const COMPONENT_TOOLS: ComponentTool[] = [
         .optional()
         .describe('Relative to target; default append'),
     },
-    run(input, { canvas, actor }) {
-      const { frame, instanceId } = insertInstance(
-        canvas.id,
-        {
+    async run(input, { canvas, actor }) {
+      const { frame, instanceId } = await runCanvasWrite(canvas.id, {
+        type: 'insert-instance',
+        input: {
           frameId: String(input.frame_id),
           component: String(input.component),
           props: asProps(input.props),
@@ -499,7 +522,7 @@ export const COMPONENT_TOOLS: ComponentTool[] = [
           position: input.position as never,
         },
         actor,
-      )
+      })
       return { data: { ok: true, instance_id: instanceId, frame_id: frame.id }, frames: [frame] }
     },
   },
@@ -507,18 +530,26 @@ export const COMPONENT_TOOLS: ComponentTool[] = [
     name: 'update_instances',
     title: 'Change instances',
     description:
-      "Change instances in one frame in a single undo step: set props, override one element (keyed by part, from get_component), reset overrides back to the main, or detach. Instance ids come from get_frame's instances list. An override is sparse: everything else keeps following the main. Detaching keeps the look and cuts the link, for that instance only (instances nested inside it stay linked).",
+      'Edit linked instances in a single frame. Inspect each binding with get_frame or get_frame_html. Send up to 20 property_edit, slot_edit, part_edit, child_swap, part_reset or instance_reset entries together. Retry with the same bindings and order. Send a rich slot replacement (override_edit), slot_owner_reset or instance_detach alone. Use part_edit for unbound text or one style declaration. Use child_swap to replace a keyed child and clear its assignments. Detach preserves its appearance and keeps nested children linked.',
     readOnly: false,
+    destructive: true,
     shape: {
       frame_id: FRAME_ID,
       instances: z
         .array(
-          z.object({
+          z.strictObject({
             instance_id: z.string(),
+            property_edit: propertyEdit.optional(),
+            slot_edit: slotEdit.optional(),
+            part_edit: partEdit.optional(),
+            child_swap: childSwap.optional(),
+            part_reset: partReset.optional(),
+            instance_detach: instanceDetach.optional(),
+            override_edit: overrideEdit.optional(),
+            slot_owner_reset: slotOwnerReset.optional(),
+            instance_reset: instanceReset.optional(),
             props: keyed(z.string()).optional().describe('Merged over current props; "" clears one'),
-            overrides: keyed(z.any())
-              .optional()
-              .describe('By part key, e.g. { "abcd": { "style": { "color": "red" }, "text": "Hi", "hidden": true } }'),
+            overrides: keyed(z.any()).optional().describe('Only for canvases with property_edits disabled.'),
             reset: z
               .union([z.boolean(), z.array(z.string())])
               .optional()
@@ -528,7 +559,7 @@ export const COMPONENT_TOOLS: ComponentTool[] = [
         )
         .min(1),
     },
-    run(input, { canvas, actor }) {
+    async run(input, { canvas, actor, userId }) {
       const list = input.instances as {
         instance_id: string
         props?: Record<string, string>
@@ -536,10 +567,12 @@ export const COMPONENT_TOOLS: ComponentTool[] = [
         reset?: boolean | string[]
         detach?: boolean
       }[]
-      const { frame, missing } = changeInstances(
-        canvas.id,
-        String(input.frame_id),
-        list.map((entry) => ({
+      if (hasGuardedEdit(list)) return editAgentProperty(canvas.id, String(input.frame_id), list, actor, userId)
+      /* the instances are read back in the write's own step; a courtesy the budget may not cover */
+      const { frame, missing, instances } = await runCanvasWrite(canvas.id, {
+        type: 'change-instances',
+        frameId: String(input.frame_id),
+        changes: list.map((entry) => ({
           instanceId: entry.instance_id,
           props: entry.props,
           overrides: entry.overrides,
@@ -547,9 +580,8 @@ export const COMPONENT_TOOLS: ComponentTool[] = [
           detach: entry.detach,
         })),
         actor,
-      )
-      /* the change is in: reading the instances back is a courtesy the budget may not cover */
-      const instances = optional(() => instancesIn(frame))
+        view: true,
+      })
       return {
         data: { ok: true, ...(instances ? { instances } : {}), ...(missing.length ? { not_found: missing } : {}) },
         ...(instances ? {} : { note: 'The change was applied. Call get_frame to read the instances back.' }),
@@ -735,6 +767,7 @@ export const COMPONENT_TOOLS: ComponentTool[] = [
     description:
       "Share this canvas's components with every canvas in its workspace. Publishing snapshots them: other canvases use the published state, never work in progress, and a canvas already using one sees library_update_available and pulls it when it chooses, so publishing changes no other canvas by itself. The result's used_by lists the canvases using this library and which components each still has to pull (sync_component there, or update_library_everywhere when the human asks for the change on every canvas). Without components, everything this canvas owns is published; with them, only those (each with what it is built from). unpublish=true stops sharing instead (the named components, or all); canvases using them keep their definition and every instance. Publish when the human asks for it in any words (make this available to the team, share it with our other canvases), not on your own initiative: it is how a team's design system reaches their other canvases. Needs a canvas in a workspace on the Team plan, and a workspace can keep publishing to its owner and admins; when it is refused for either reason, tell the human rather than working around it.",
     readOnly: false,
+    destructive: true,
     shape: {
       components: z.array(z.string()).optional().describe('Component names or ids; omit for all'),
       unpublish: z.boolean().optional().describe('Stop sharing instead of publishing'),
@@ -803,38 +836,6 @@ async function readableConsumers(canvas: Canvas, canRead: ToolContext['canRead']
   return () => consumersAmong(canvas, inWorkspace).filter((consumer) => readable.has(consumer.canvas_id))
 }
 
-/** Every string a call submits (markup, css, find/replace, prop values), for the base64 check. */
-function submittedText(value: unknown): string {
-  if (typeof value === 'string') return value
-  if (Array.isArray(value)) return value.map(submittedText).join('\n')
-  if (value && typeof value === 'object') return Object.values(value).map(submittedText).join('\n')
-  return ''
-}
-
-/** What the call's targets already hold: the component (its stored template, styles and head, and
- *  its main frame) and the frame it writes to. Carrying those over is not a new upload. */
-function currentMarkup(input: Record<string, unknown>, context: ToolContext): string {
-  const parts: string[] = []
-  const html = (frameId: unknown) => {
-    if (typeof frameId !== 'string') return
-    try {
-      const frame = store.getFrame(frameId)
-      if (frame?.canvasId === context.canvas.id) parts.push(frame.html)
-    } catch {
-      /* not loaded: nothing to compare against */
-    }
-  }
-  if (typeof input.component === 'string') {
-    const def = findComponent(context.canvas.id, input.component)
-    if (def) {
-      parts.push(def.template, def.css, def.rawCss, ...def.head)
-      html(def.mainFrameId)
-    }
-  }
-  html(input.frame_id)
-  return parts.join('\n')
-}
-
 /** Run a tool's handler, turning a ComponentError into a message the agent can act on. */
 export async function runComponentTool(
   name: string,
@@ -843,8 +844,23 @@ export async function runComponentTool(
 ): Promise<{ ok: true; result: ToolResult } | { ok: false; error: string }> {
   const tool = COMPONENT_TOOLS.find((candidate) => candidate.name === name)
   if (!tool) return { ok: false, error: `unknown tool ${name}` }
-  const inline = inlineDataRefusal(submittedText(input), currentMarkup(input, context), context.surface)
+  const inline = inlineDataRefusal(
+    submittedText(name === 'update_component' ? componentUpdateFields(input) : input),
+    () => componentMarkup(context.canvas.id, input.component, input.frame_id),
+    context.surface,
+  )
   if (inline) return { ok: false, error: inline }
+  /* the canvas the tool was called on is loaded by its caller, and the one imported from here:
+     nothing to import without it. A tool that reads other canvases' components (a library
+     listing, the canvases using a library) loads them itself, leaving out one it cannot read */
+  if (name === 'import_component' && typeof input.source_canvas_id === 'string') {
+    try {
+      await store.loadOthers([input.source_canvas_id], { tolerant: false })
+    } catch (error) {
+      console.error('[components] a canvas a tool reads could not be read', name, error)
+      return { ok: false, error: 'that canvas could not be read just now; try again in a moment' }
+    }
+  }
   try {
     /* one unit (server/journal.ts): a refusal comes back as this call's error, not as a
        throw out of the operation, so what the tool had changed is undone here. Awaited

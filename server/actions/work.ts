@@ -1,11 +1,12 @@
+import { store } from '../store.ts'
 import * as persist from '../db/persist.ts'
 import { DEFAULT_ROLE_NAME } from '../../shared/agents.ts'
 import { runnerKey, type RunnerPick } from '../../shared/agentRunner.ts'
-import { canvasRoster, stageAgent, addressee } from './routing.ts'
-import { taskLog, feedbackLog, onTasks } from './taskLog.ts'
+import { tasksNow, feedbackNow, onTasks } from './taskLog.ts'
+import { canvasRoster, addressee, stageAgent } from './routing.ts'
+import { feedbackRunner, feedbackFor, awaitingOwner } from './feedback.ts'
 import { isOutsideCard } from './cards.ts'
-import { awaitingOwner, feedbackFor, feedbackRunner } from './feedback.ts'
-import { commentLog } from './commentLog.ts'
+import { loadedComments } from './commentLog.ts'
 
 /** Distinct resident agents with work waiting, in the order work arrived. */
 function pendingWorkAgentsNow(canvasId: string): string[] {
@@ -15,18 +16,18 @@ function pendingWorkAgentsNow(canvasId: string): string[] {
   }
   const roster = canvasRoster(canvasId)
   /* oldest first so a queue is worked in the order humans filled it */
-  for (const card of [...(taskLog.get(canvasId) ?? [])].reverse()) {
+  for (const card of [...tasksNow(canvasId)].reverse()) {
     if (card.queuedBy && !card.agentName && !card.failedAt && !card.endedAt && !isOutsideCard(card))
       add(stageAgent(card, roster))
   }
   const now = Date.now()
-  for (const f of [...(feedbackLog.get(canvasId) ?? [])].reverse()) {
+  for (const f of [...feedbackNow(canvasId)].reverse()) {
     /* feedback still waiting for the outside agent whose work it is about is
        no resident's yet: addTaskFeedback wakes them when the wait is over */
     if (!f.deliveredAt && !f.failedAt && !awaitingOwner(f, now))
       add(addressee(f.targetAgent, roster) ?? DEFAULT_ROLE_NAME)
   }
-  for (const c of [...(commentLog.get(canvasId) ?? [])].reverse()) {
+  for (const c of [...loadedComments(canvasId)].reverse()) {
     if (c.forAgent && !c.claimedBy && !c.failedAt && !c.resolvedAt)
       add(addressee(c.targetAgent, roster) ?? DEFAULT_ROLE_NAME)
   }
@@ -41,7 +42,10 @@ export async function canvasesWithWaitingWork(canvasIds: readonly string[]): Pro
     persist.canvasesWithWaitingFeedback(canvasIds),
     persist.canvasesWithWaitingComments(canvasIds),
   ])
-  return canvasIds.filter((id) => waiting.some((set) => set.has(id)) || pendingWorkAgentsNow(id).length > 0)
+  /* a canvas not in memory has nothing waiting there: it leaves memory only once its writes landed */
+  return canvasIds.filter(
+    (id) => waiting.some((set) => set.has(id)) || (!!store.canvasIfLoaded(id) && pendingWorkAgentsNow(id).length > 0),
+  )
 }
 
 /** The oldest claimable item's requester and the connection it asked for. */
@@ -86,7 +90,7 @@ function oldestWork(canvasId: string, agentName: string, passOver: (work: NextWo
     if (!oldest || at < oldest.at) oldest = { at, work: { payer, ...(runner ? { runner } : {}), key } }
   }
   const roster = canvasRoster(canvasId)
-  for (const card of taskLog.get(canvasId) ?? []) {
+  for (const card of tasksNow(canvasId)) {
     if (
       card.queuedBy &&
       !card.agentName &&
@@ -98,7 +102,7 @@ function oldestWork(canvasId: string, agentName: string, passOver: (work: NextWo
       consider(card.startedAt, card.queuedByUserId, card.runner)
     }
   }
-  for (const c of commentLog.get(canvasId) ?? []) {
+  for (const c of loadedComments(canvasId)) {
     if (
       c.forAgent &&
       !c.claimedBy &&
@@ -110,7 +114,7 @@ function oldestWork(canvasId: string, agentName: string, passOver: (work: NextWo
     }
   }
   const now = Date.now()
-  for (const f of feedbackLog.get(canvasId) ?? []) {
+  for (const f of feedbackNow(canvasId)) {
     if (!f.deliveredAt && !f.failedAt && feedbackFor(f, { name: agentName }, roster, now)) {
       consider(f.at, f.fromUserId, feedbackRunner(f))
     }
@@ -125,7 +129,5 @@ function nextWorkPayerNow(canvasId: string, agentName: string, skip?: ReadonlySe
 }
 
 export const pendingWorkAgents = onTasks(pendingWorkAgentsNow)
-
 export const nextWork = onTasks(nextWorkNow)
-
 export const nextWorkPayer = onTasks(nextWorkPayerNow)

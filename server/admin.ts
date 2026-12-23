@@ -37,7 +37,7 @@ adminRouter.get('/canvases', async (req, res) => {
   const { total, canvases: rows } = await readAllCanvases(200)
   const canvases = rows
     .map((row) => {
-      const held = store.getCanvas(row.id)
+      const held = store.canvasIfLoaded(row.id)
       return held
         ? {
             ...row,

@@ -1,0 +1,54 @@
+# TESTING - doop
+
+How the test suite is laid out and run: projects, the browser fixtures, the CI browser and the Linux container. Read on
+demand (not auto-imported): open it before writing or debugging a server or browser test. The tools and versions are in
+[TECHSTACK.md](TECHSTACK.md#8-testing-stack).
+
+- Vitest 5 - unit/integration tests across `server/` and `src/`; run via `bun run test`
+  (`vitest run`). Tests live in `tests/`, sorted into projects by name (`vite.config.ts`): a file
+  that starts a server is `*.server.test.ts`, one that drives Chromium `*.browser.test.ts`, one that
+  launches its own Chromium through the server's renderer `*.chrome.test.ts` (project `chrome-unit`),
+  one that runs without isolation `*.fast.test.ts` (project `unit-fast`, `isolate: false`: a worker
+  imports the modules once and runs file after file on them), and the rest are `unit`, isolated, where
+  a new file starts. A fast file runs in Node and mocks, stubs and fakes nothing; lint holds it to that
+  (`fast-tests/no-isolated-apis`, [LINT.md](LINT.md#js-plugins)), and dropping `.fast` from its name
+  moves it back to `unit`. A run starts only what its selected files' projects need (the migrated
+  database template, `tests/globalSetup.server.ts`; Chromium, `tests/globalSetup.browser.ts`), and
+  `startServer` / `pagePerTest` refuse a file in the wrong project.
+- The database template and the built fixtures are kept between local runs (`keptBuild()` in
+  `tests/globalSetup.server.ts`): a `doop-test-cache-*` temp folder named by a hash of what the build
+  reads, reused by the next run whose sources hash the same. A run works on its own copy, so a sweep
+  by another run cannot take it away mid-run. The servers' compile cache is kept beside the template,
+  under its key, and used in place (`keptCompileCache()`): a run that reuses the template boots warm,
+  and its servers have nothing to write as they exit.
+- A server test file that needs only a default-env server borrows one with `sharedServer()`
+  (`tests/harness.ts`) instead of booting its own with `startServer()`: the run keeps a pool of them
+  in vitest's main process (`servePool` in `tests/globalSetup.server.ts`), lends each to one file at a
+  time and stops them at the run's end. A shared server is not reset between files, so a file that
+  borrows one makes its own accounts under addresses no other file uses, asserts nothing about the
+  server as a whole and never reboots it. A file that fails on a shared server and passes with
+  `DOOP_TEST_OWN_SERVER=1` (a server of its own) was broken by a file before it; the run's end names
+  those files.
+- Browser tests drive one shared Chromium and one fixture server (`tests/browser.ts`), which
+  `tests/globalSetup.browser.ts` starts before any worker runs. The server hands out a production build:
+  `tests/fixtures.vite.config.ts` is the app's own build with every `tests/fixtures/*.html` as an
+  entry beside `index.html`, built as its own `vite build` process with `NODE_ENV=production` (and
+  kept between local runs, above) and served from a temp directory by `vite preview`; there is no dev
+  server and no live-reload client. A file calls `pagePerTest()` for a page per test in its own
+  context (focus emulated, 30s navigation bound) and `fixtureUrl()` for its page. A fixture
+  exposes what a test needs on `window`; a test cannot import `/src/...` from the page. A test of
+  what the canvas page itself does mounts the real `CanvasPage` with no backend
+  (`tests/canvasPageFixture.ts`: the room's socket stubbed, the session and API answered by the
+  test). Only a test about what the server does starts one, and serves the same build in front of
+  it with `serveBuilt(proxy)`: `pageControls.browser.test.ts`, whose subject is the room's broadcasts
+  racing the HTTP responses and undo against the stored pages.
+- CI runs the browser tests on the Chrome for Testing build named in `.chrome-version`, installed
+  by the `test` job and passed as `CHROME_PATH`, so a runner image update cannot change the
+  browser without a commit. `bun run test:linux [vitest args]` (`scripts/test-linux.sh`,
+  `tests/linux.Dockerfile`, needs Docker) runs the suite in a two-CPU Linux container, for a
+  test that fails on CI and passes on a Mac, and for the clipboard tests a Mac skips; on Apple
+  Silicon the container uses Debian's Chromium, since Chrome for Testing has no Linux arm64 build.
+- Canvas actor tests that need the local actor runtime run with `bun run test:actors`.
+- A run sweeps what killed runs left (`tests/leftovers.ts`): `doop-test-*` folders unused for three hours, old
+  PGlite dumps and, if it starts servers or Chromium, orphaned Chromiums and unused puppeteer profiles.
+  `bun run test:clean` sweeps all.

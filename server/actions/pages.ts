@@ -1,6 +1,7 @@
+import type { PrintColor } from '../../shared/printColors.ts'
 import { nanoid } from 'nanoid'
 import { atomic } from '../journal.ts'
-import { MAX_PAGES, PageLimitError, store } from '../store.ts'
+import { MAX_PAGES, PageLimitError, store, type PageCopy, type PageCopyPlan } from '../store.ts'
 import { canvasPages } from '../../shared/pages.ts'
 import type { Actor, CanvasGuide } from '../../shared/types.ts'
 import { broadcast, emitEvent, logActivity, touch } from './effects.ts'
@@ -53,13 +54,33 @@ export function setGuide(canvasId: string, guide: CanvasGuide, actor: Actor) {
   return saved
 }
 
+/** The canvas's print color map replaced; peers get the whole map. */
+export function setPrintColors(canvasId: string, colors: PrintColor[], actor: Actor) {
+  const saved = store.setPrintColors(canvasId, colors)
+  if (saved) broadcast(canvasId, { type: 'canvas:print-colors', printColors: saved, actor })
+  return saved
+}
+
 export function deleteGuide(canvasId: string, guideId: string, actor: Actor) {
   if (store.deleteGuide(canvasId, guideId)) broadcast(canvasId, { type: 'guide', id: guideId, guide: null, actor })
 }
 
-/** Copy a page with its frames; peers get the page list and each new frame. */
-export async function duplicatePage(canvasId: string, pageId: string, actor: Actor) {
-  const copy = await store.duplicatePage(canvasId, pageId, actor.name)
+/** Copy a page with its frames; peers get the page list and each new frame. The copies of one
+ *  canvas run one after another, whichever host makes them (the canvas write entry's
+ *  `copy-page`: this server's store, or the canvas's actor for one kept in an actor). */
+export function duplicatePage(canvasId: string, pageId: string, actor: Actor): Promise<PageCopy | undefined> {
+  return store.queuePageCopy(canvasId, async () => {
+    /* the source page first: on an actor canvas its first load settles which
+       frames there are against the actor, which a copy's plan reads (a row lost in a crash) */
+    await store.loadPages(canvasId, [pageId])
+    const { runCanvasWrite } = await import('../canvasWrites.ts')
+    return runCanvasWrite(canvasId, { type: 'copy-page', pageId, actor })
+  })
+}
+
+/** The page copy as the local host makes it: durable first, then memory and the room. */
+export async function copyPageLocally(canvasId: string, pageId: string, actor: Actor): Promise<PageCopy | undefined> {
+  const copy = await store.copyPage(canvasId, pageId, actor.name)
   if (!copy) return undefined
   broadcast(canvasId, { type: 'canvas:pages', pages: copy.pages, actor })
   for (const guide of copy.guides) broadcast(canvasId, { type: 'guide', id: guide.id, guide, actor })
@@ -71,3 +92,21 @@ export async function duplicatePage(canvasId: string, pageId: string, actor: Act
   touch(canvasId, actor)
   return copy
 }
+
+/** canvas-actors: the page of a copy whose frames the canvas's actor copies (or of a page with
+ *  none) joins the canvas: peers get the page list and the guides, and the activity feed its
+ *  line, as `copyPageLocally` says them. The frames follow from the actor's commit
+ *  (server/actorHost.ts). Undefined when the canvas is gone or already has the page. */
+export const adoptCopiedPage = atomic(function adoptCopiedPage(
+  canvasId: string,
+  plan: Pick<PageCopyPlan, 'source' | 'page' | 'guides'>,
+  actor: Actor,
+) {
+  const added = store.addCopiedPage(canvasId, plan)
+  if (!added) return undefined
+  broadcast(canvasId, { type: 'canvas:pages', pages: added.pages, actor })
+  for (const guide of added.guides) broadcast(canvasId, { type: 'guide', id: guide.id, guide, actor })
+  logActivity(canvasId, actor, `duplicated page “${plan.source.name}” as “${added.page.name}”`)
+  touch(canvasId, actor)
+  return added
+})

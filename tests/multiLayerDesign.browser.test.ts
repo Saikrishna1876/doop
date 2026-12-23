@@ -59,18 +59,20 @@ describe.skipIf(!findBrowserPath())('editing multiple selected layers', () => {
         await page.keyboard.sendCharacter('ffff00')
         await page.keyboard.press('Enter')
       } else {
-        await page.$eval('label:has(' + fill + ') input[type=color]', (picker) => {
-          const input = picker as HTMLInputElement
-          for (const color of ['#ff0000', '#ff9900', '#ffff00']) {
-            // Native picker changes bypass React's value tracker.
-            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, color)
-            input.dispatchEvent(new Event('input', { bubbles: true }))
-          }
-          input.dispatchEvent(new Event('change', { bubbles: true }))
-        })
+        await page.click('[aria-label="Pick fill color"]')
+        const area = (await (await page.waitForSelector('.react-colorful__saturation'))!.boundingBox())!
+        await page.mouse.move(area.x + area.width / 2, area.y + area.height / 2)
+        await page.mouse.down()
+        await page.mouse.move(area.x, area.y + area.height + 1, { steps: 5 })
+        expect(saved).toEqual([])
+        await page.mouse.up()
+        await page.keyboard.press('Escape')
+        await page.waitForSelector('.react-colorful', { hidden: true })
       }
       await expect.poll(() => saved.length).toBe(1)
-      expect(await colors(saved[0]!)).toEqual(Array(3).fill('rgb(255, 255, 0)'))
+      expect(await colors(saved[0]!)).toEqual(
+        Array(3).fill(control === 'hex field' ? 'rgb(255, 255, 0)' : 'rgb(0, 0, 0)'),
+      )
       await page.keyboard.down('Meta')
       await page.keyboard.press('z')
       await page.keyboard.up('Meta')

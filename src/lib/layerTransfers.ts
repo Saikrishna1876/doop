@@ -13,7 +13,14 @@ import {
   recordLayersTransfer,
   recordStack,
 } from './history'
-import { isLayerLocked, standaloneDocument, standaloneSelector, takesLayers } from './layerTargets'
+import {
+  linkedLayers,
+  linkedDrop,
+  isLayerLocked,
+  standaloneDocument,
+  standaloneSelector,
+  takesLayers,
+} from './layerTargets'
 import {
   buildLayerTree,
   elementFate,
@@ -79,11 +86,13 @@ function move(sources: Source[], over: Frame, target: DropTarget, mode: 'single'
   const frames = useStore.getState().canvas?.frames ?? []
   const dest = frames.find((f) => f.id === over.id)
   if (!dest || dest.html !== over.html || !takesLayers(dest, buildLayerTree(dest.html).length > 0)) return false
+  if (linkedDrop(dest, target)) return false
   const srcs: Removal[] = []
   for (const { pressed, selectors } of sources) {
     const source = frames.find((f) => f.id === pressed.id)
     if (!source || source.id === dest.id || source.html !== pressed.html) return false
     /* a picked element inside another picked one goes with it, not on its own */
+    if (linkedLayers(source, selectors) === 'internal') return false
     const members = outermostSelectors(source.html, selectors)
     if (!members?.length || members.some((sel) => isLayerLocked(source, sel))) return false
     const shell = members.length === 1 && members[0] === standaloneSelector(source)
@@ -258,7 +267,12 @@ async function lift(
 ): Promise<boolean> {
   const source = useStore.getState().canvas?.frames.find((f) => f.id === pressed.id)
   if (!source || source.html !== pressed.html) return false
-  if (isLayerLocked(source, selector) || standaloneSelector(source) === selector) return false
+  if (
+    linkedLayers(source, [selector]) === 'internal' ||
+    isLayerLocked(source, selector) ||
+    standaloneSelector(source) === selector
+  )
+    return false
   const markup = elementHtml(source.html, selector)
   const emptied = markup === null ? null : removeElements(source.html, [selector])
   if (!markup || !emptied) return false

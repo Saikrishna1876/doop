@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { Client, startServer, type Server } from './harness.ts'
+import { Client, sharedServer, type Server } from './harness.ts'
 
 /**
  * An annotation is not an edit, against the REAL server (see ./harness.ts): a comment that
@@ -19,7 +19,7 @@ let ownerKey: string
 const AGENT = 'Claude'
 
 beforeAll(async () => {
-  server = await startServer()
+  server = await sharedServer()
   owner = await new Client(server).signUp('annotation-owner@test.dev', 'Owner')
   commenter = await new Client(server).signUp('annotation-commenter@test.dev', 'Commenter')
   const canvas = await (await owner.post('/api/canvases', { name: 'Annotations' })).json()

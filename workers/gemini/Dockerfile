@@ -3,7 +3,7 @@ WORKDIR /app
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile --production --ignore-scripts
 
-FROM node:26.13.1-slim
+FROM node:26.15.1-slim
 # Pin the CLI surface exercised by this prototype. Google sign-in remains in
 # this unmodified official CLI; Doop never imports its authentication internals.
 RUN npm install --global @google/gemini-cli@0.61.0 \

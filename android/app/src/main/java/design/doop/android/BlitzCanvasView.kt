@@ -16,6 +16,7 @@ class BlitzCanvasView(context:Context):View(context) {
         var ptr=0L;var bitmap:Bitmap?=null;var region=RectF();var scale=0f;var rendering=false
         var loading=false;var animating=false;var dirty=true;var failed=false;var seen=0L;var lastPaint=0L
     }
+    private var requested:Viewport?=null
     private var cameraX=0f;private var cameraY=0f;private var zoom=1f
     private val dp=resources.displayMetrics.density
     private val labelFont=androidx.core.content.res.ResourcesCompat.getFont(context,R.font.inter)
@@ -62,12 +63,12 @@ class BlitzCanvasView(context:Context):View(context) {
         if(page!=value.activePage) { page=value.activePage;fitted=false }
         if(command!=value.viewportCommand) { command=value.viewportCommand;post { fit(value.selected) } }
         if(!fitted && frames.isNotEmpty() && width>0) { fit(null);fitted=true }
-        val state=frames.joinToString { "${it.id}:${it.html.hashCode()}:${it.width}:${it.height}" }
+        val state=frames.joinToString { "${it.id}:${it.content}:${it.html.hashCode()}:${it.width}:${it.height}" }
         if(lastState!=state) {
             lastState=state
             entries.keys.toList().forEach { id ->
                 val f=frames.find { it.id==id };val entry=entries[id]!!
-                if(f==null || f.html!=entry.frame.html || f.width!=entry.frame.width || f.height!=entry.frame.height) release(id)
+                if(f==null || !f.hasPreview || f.html!=entry.frame.html || f.width!=entry.frame.width || f.height!=entry.frame.height) release(id)
             }
         }
         invalidate()
@@ -118,7 +119,7 @@ class BlitzCanvasView(context:Context):View(context) {
             }
             val region=RectF(max(0f,(-rect.left)/zoom-40),max(0f,(-rect.top)/zoom-40),min(f.width,(width-rect.left)/zoom+40),min(f.height,(height-rect.top)/zoom+40))
             val animate=e.animating && drag==null && !pinching && rect.width()>100*dp && animations++<2
-            if(!e.rendering && !e.failed && region.width()>0 && region.height()>0 &&
+            if(f.hasPreview && !e.rendering && !e.failed && region.width()>0 && region.height()>0 &&
                 (e.dirty || abs(e.scale-zoom.coerceAtMost(8f))>zoom*.15f || !e.region.contains(region) || (e.loading && now-e.lastPaint>180) || (animate && now-e.lastPaint>45))) render(e,region,zoom.coerceAtMost(8f),animate)
             if(!e.failed && (e.loading || animate)) postInvalidateDelayed(if(animate) 50 else 200)
         }
@@ -135,6 +136,11 @@ class BlitzCanvasView(context:Context):View(context) {
             canvas.drawText(p.optString("name"),x+7*dp,y-7*dp,paint)
         } }
         entries.filterValues { now-it.seen>3000 && !it.rendering }.keys.toList().forEach(::release)
+        val current=Viewport(page,-cameraX/zoom,-cameraY/zoom,width/zoom,height/zoom)
+        if (requested!=current) {
+            requested=current
+            post { if(requested==current) model?.showViewport(current) }
+        }
         if(now-lastPresence>150) {lastPresence=now;model?.presence(-cameraX/zoom,-cameraY/zoom,zoom,width/zoom,height/zoom)}
     }
     private fun render(e:Entry,region:RectF,density:Float,animate:Boolean) {
@@ -160,9 +166,10 @@ class BlitzCanvasView(context:Context):View(context) {
         }
     }
     fun retryPreviews() {
-        entries.values.forEach { it.failed=false;it.dirty=true };model?.previewError=null;invalidate()
+        entries.values.forEach { it.failed=false;it.dirty=true };model?.previewError=null;model?.retryViews();invalidate()
     }
     private fun pick(frame:Frame,x:Float,y:Float) {
+        if(!frame.editableDocument) return
         val e=entries[frame.id] ?: return;val rect=bounds(frame)
         val px=(x-rect.left)/zoom;val py=(y-rect.top)/zoom
         scope.launch {

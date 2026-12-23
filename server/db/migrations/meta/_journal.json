@@ -138,19 +138,26 @@
     {
       "idx": 19,
       "version": "7",
+      "when": 1789991384407,
+      "tag": "0019_figma_integration",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
       "when": 1790153504847,
       "tag": "0020_image_prefs",
       "breakpoints": true
     },
     {
-      "idx": 20,
+      "idx": 21,
       "version": "7",
       "when": 1790243905493,
       "tag": "0021_agent_keys",
       "breakpoints": true
     },
     {
-      "idx": 21,
+      "idx": 22,
       "version": "7",
       "when": 1790243905494,
       "tag": "0022_linear_agent",
@@ -306,29 +313,29 @@
     {
       "idx": 44,
       "version": "7",
-      "when": 1793762567006,
-      "tag": "0044_design_tokens",
+      "when": 1793695493333,
+      "tag": "0044_posthog_api_base",
       "breakpoints": true
     },
     {
       "idx": 45,
       "version": "7",
-      "when": 1793826097552,
-      "tag": "0045_agent_runner_pick",
+      "when": 1793774511825,
+      "tag": "0045_onboarding_profiles",
       "breakpoints": true
     },
     {
       "idx": 46,
       "version": "7",
-      "when": 1793924448927,
-      "tag": "0046_multiple_model_accounts",
+      "when": 1793820155084,
+      "tag": "0046_design_tokens",
       "breakpoints": true
     },
     {
       "idx": 47,
       "version": "7",
-      "when": 1793932055532,
-      "tag": "0047_feedback_runner",
+      "when": 1793937240372,
+      "tag": "0047_agent_runner_and_model_accounts",
       "breakpoints": true
     },
     {
@@ -341,29 +348,29 @@
     {
       "idx": 49,
       "version": "7",
-      "when": 1794106479747,
-      "tag": "0049_image_descriptions",
+      "when": 1794260504070,
+      "tag": "0049_components",
       "breakpoints": true
     },
     {
       "idx": 50,
       "version": "7",
-      "when": 1794299332162,
-      "tag": "0050_instance_settings",
+      "when": 1794352691552,
+      "tag": "0050_image_descriptions",
       "breakpoints": true
     },
     {
       "idx": 51,
       "version": "7",
-      "when": 1794347436684,
-      "tag": "0051_custom_providers",
+      "when": 1794352707944,
+      "tag": "0051_instance_settings",
       "breakpoints": true
     },
     {
       "idx": 52,
       "version": "7",
-      "when": 1794352711304,
-      "tag": "0052_components",
+      "when": 1794352804551,
+      "tag": "0052_custom_providers",
       "breakpoints": true
     },
     {
@@ -411,113 +418,218 @@
     {
       "idx": 59,
       "version": "7",
-      "when": 1794783638191,
-      "tag": "0059_workspace_seats_bought",
+      "when": 1794552431652,
+      "tag": "0059_canvas_actor_flag",
       "breakpoints": true
     },
     {
       "idx": 60,
       "version": "7",
-      "when": 1794975071415,
-      "tag": "0060_skills",
+      "when": 1794783638191,
+      "tag": "0060_workspace_seats_bought",
       "breakpoints": true
     },
     {
       "idx": 61,
       "version": "7",
-      "when": 1795256823668,
-      "tag": "0061_agent_key",
+      "when": 1794787127671,
+      "tag": "0061_canvas_preview_frame",
       "breakpoints": true
     },
     {
       "idx": 62,
       "version": "7",
-      "when": 1795256824668,
+      "when": 1794992890140,
       "tag": "0062_component_revisions",
       "breakpoints": true
     },
     {
       "idx": 63,
       "version": "7",
-      "when": 1795256825668,
+      "when": 1794997089168,
       "tag": "0063_component_render_rev",
       "breakpoints": true
     },
     {
       "idx": 64,
       "version": "7",
-      "when": 1795256826668,
-      "tag": "0064_workspace_link_sharing",
+      "when": 1795061990429,
+      "tag": "0064_canvas_content_store",
       "breakpoints": true
     },
     {
       "idx": 65,
       "version": "7",
-      "when": 1795256886668,
-      "tag": "0065_storybook_sources",
+      "when": 1795129471874,
+      "tag": "0065_workspace_link_sharing",
       "breakpoints": true
     },
     {
       "idx": 66,
       "version": "7",
-      "when": 1796164926336,
-      "tag": "0066_agent_webhooks",
+      "when": 1795130092771,
+      "tag": "0066_storybook_sources",
       "breakpoints": true
     },
     {
       "idx": 67,
       "version": "7",
-      "when": 1796250113560,
-      "tag": "0067_oauth_provider",
+      "when": 1795130692771,
+      "tag": "0067_skills",
       "breakpoints": true
     },
     {
       "idx": 68,
       "version": "7",
-      "when": 1796293126019,
-      "tag": "0068_cli_agent_preferences",
+      "when": 1795256823668,
+      "tag": "0068_agent_key",
       "breakpoints": true
     },
     {
       "idx": 69,
       "version": "7",
-      "when": 1796677476496,
-      "tag": "0069_activity_canvas_at",
+      "when": 1795684396481,
+      "tag": "0069_folders_and_groups",
       "breakpoints": true
     },
     {
       "idx": 70,
       "version": "7",
-      "when": 1796678473602,
-      "tag": "0070_tasks_by_canvas",
+      "when": 1796147678043,
+      "tag": "0070_activity_canvas_at",
       "breakpoints": true
     },
     {
       "idx": 71,
       "version": "7",
-      "when": 1796690490081,
-      "tag": "0071_folders_and_groups",
+      "when": 1796170575597,
+      "tag": "0071_agent_webhooks",
       "breakpoints": true
     },
     {
       "idx": 72,
       "version": "7",
-      "when": 1796693736675,
-      "tag": "0072_canvas_previews",
+      "when": 1796171929134,
+      "tag": "0072_tasks_by_canvas",
       "breakpoints": true
     },
     {
       "idx": 73,
       "version": "7",
-      "when": 1796696237841,
+      "when": 1796398610734,
       "tag": "0073_describe_skipped",
       "breakpoints": true
     },
     {
       "idx": 74,
       "version": "7",
-      "when": 1797032518843,
-      "tag": "0074_workspace_frame_statuses",
+      "when": 1796519310340,
+      "tag": "0074_oauth_provider",
+      "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1796519381284,
+      "tag": "0075_cli_agent_preferences",
+      "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1796894961565,
+      "tag": "0076_canvases_access_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 77,
+      "version": "7",
+      "when": 1796972046542,
+      "tag": "0077_print_colors",
+      "breakpoints": true
+    },
+    {
+      "idx": 78,
+      "version": "7",
+      "when": 1796980677495,
+      "tag": "0078_agent_reply_ran_on",
+      "breakpoints": true
+    },
+    {
+      "idx": 79,
+      "version": "7",
+      "when": 1797137316270,
+      "tag": "0079_workspace_frame_statuses",
+      "breakpoints": true
+    },
+    {
+      "idx": 80,
+      "version": "7",
+      "when": 1797224920528,
+      "tag": "0080_property_edits",
+      "breakpoints": true
+    },
+    {
+      "idx": 81,
+      "version": "7",
+      "when": 1797225113207,
+      "tag": "0081_property_inverse",
+      "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "7",
+      "when": 1797264244168,
+      "tag": "0082_pending_actor_assets",
+      "breakpoints": true
+    },
+    {
+      "idx": 83,
+      "version": "7",
+      "when": 1797264506212,
+      "tag": "0083_drop_memory_references",
+      "breakpoints": true
+    },
+    {
+      "idx": 84,
+      "version": "7",
+      "when": 1797345941419,
+      "tag": "0084_community_component_origin",
+      "breakpoints": true
+    },
+    {
+      "idx": 85,
+      "version": "7",
+      "when": 1797495785148,
+      "tag": "0085_comment_edits",
+      "breakpoints": true
+    },
+    {
+      "idx": 86,
+      "version": "7",
+      "when": 1797506267891,
+      "tag": "0086_decision_capture",
+      "breakpoints": true
+    },
+    {
+      "idx": 87,
+      "version": "7",
+      "when": 1797521496130,
+      "tag": "0087_pending_actor_revoke",
+      "breakpoints": true
+    },
+    {
+      "idx": 88,
+      "version": "7",
+      "when": 1797585062627,
+      "tag": "0088_actor_tickets_and_memory",
+      "breakpoints": true
+    },
+    {
+      "idx": 89,
+      "version": "7",
+      "when": 1798024495995,
+      "tag": "0089_component_refs",
       "breakpoints": true
     }
   ]

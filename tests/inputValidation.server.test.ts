@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import WebSocket from 'ws'
 import { clientMessageSchema } from '../shared/roomSchemas.ts'
-import { Client, startServer, type Server } from './harness.ts'
+import { Client, sharedServer, type Server } from './harness.ts'
 
 /**
  * Input checked at the boundary, against the REAL server (see ./harness.ts): the frame routes
@@ -15,7 +15,7 @@ let owner: Client
 let canvasId: string
 
 beforeAll(async () => {
-  server = await startServer()
+  server = await sharedServer()
   owner = await new Client(server).signUp('boundary@test.dev', 'Boundary Owner')
   canvasId = (await (await owner.post('/api/canvases', { name: 'Boundary' })).json()).id
 }, 70_000)

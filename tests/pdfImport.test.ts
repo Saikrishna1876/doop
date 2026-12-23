@@ -2,10 +2,19 @@
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { importPdf, isPdfFile } from '../src/lib/pdfImport'
+import { importPdf, isPdfFile, storePictures } from '../src/lib/pdfImport'
 import { importSvgMarkup } from '../src/lib/svgImport'
 
 const report = new Uint8Array(readFileSync(path.join(import.meta.dirname, 'fixtures/pdf/report.pdf')))
+
+it('stores inline pictures and keeps their markup if a store fails', async () => {
+  const html = '<img src="data:image/png;base64,QQ=="><image href="data:image/jpeg;base64,Qg=="/>'
+  const result = await storePictures(html, async (bytes, mime) => {
+    if (mime !== 'image/png') throw new Error('offline')
+    return '/assets/' + bytes[0]
+  })
+  expect(result).toBe('<img src="/assets/65"><image href="data:image/jpeg;base64,Qg=="/>')
+})
 
 describe('importPdf', () => {
   it('recognises a PDF by type or by name', () => {

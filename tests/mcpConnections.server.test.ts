@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { Client, startServer, type Server } from './harness.ts'
+import { Client, sharedServer, type Server } from './harness.ts'
 
 /* People could not see or sign out the MCP clients they approved over OAuth,
    so a copied token file stayed valid until its refresh token expired. */
@@ -8,7 +8,7 @@ import { Client, startServer, type Server } from './harness.ts'
 let server: Server
 
 beforeAll(async () => {
-  server = await startServer()
+  server = await sharedServer()
 }, 70_000)
 
 afterAll(() => server?.stop())

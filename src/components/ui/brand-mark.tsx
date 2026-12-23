@@ -3,6 +3,8 @@ import { cn } from '@/lib/utils'
 import { CodeIcon, ImageIcon, PdfIcon, PuzzleIcon, RadioTowerIcon, ServerIcon, VectorIcon, WebIcon } from './icons'
 import canvaLogo from './brand/canva.svg'
 import linearLogo from './brand/linear.svg'
+import linearArt from './brand/app/linear.svg'
+import posthogArt from './brand/app/posthog.svg'
 import slackLogo from './brand/slack.svg'
 import storybookLogo from './brand/storybook.svg'
 
@@ -389,6 +391,10 @@ export type AppIconBrand =
   | 'canva'
   | 'website'
   | 'live-app'
+  | 'slack'
+  | 'linear'
+  | 'meta'
+  | 'posthog'
   | 'storybook'
   | 'pdf'
   | 'png'
@@ -409,6 +415,31 @@ type AppTile =
 /** A chrome glyph on a tile (white unless told), at the chrome's own hairline. */
 function chromeGlyph(Glyph: typeof WebIcon, color = '#fff') {
   return (side: number) => <Glyph size={Math.round(side * 0.56)} style={{ color }} />
+}
+
+/** Full-color app art, drawn edge to edge over the tile (its padding is in the art). */
+function fullArt(src: string) {
+  return (side: number) => <img src={src} alt="" width={side} height={side} />
+}
+
+/** A single-color mark used as a mask, so any CSS background (a gradient) can fill it. */
+function maskedMark(src: string, fill: string) {
+  return (side: number) => {
+    const glyph = Math.round(side * 0.56)
+    return (
+      <span
+        style={{
+          width: glyph,
+          height: glyph,
+          background: fill,
+          maskImage: `url("${src}")`,
+          maskSize: 'contain',
+          maskRepeat: 'no-repeat',
+          maskPosition: 'center',
+        }}
+      />
+    )
+  }
 }
 
 /** Each tile's fill and the glyph it carries, after doop.design's "Works with" row. */
@@ -503,6 +534,14 @@ const APP_TILES: Record<AppIconBrand, AppTile> = {
   jpg: { tile: '#0891b2', art: chromeGlyph(ImageIcon) },
   svg: { tile: '#d97706', art: chromeGlyph(VectorIcon) },
   html: { tile: '#2563eb', art: chromeGlyph(CodeIcon) },
+  /* Slack's four colors, one per quadrant of the mark */
+  slack: {
+    tile: '#fff',
+    art: maskedMark(slackLogo, 'conic-gradient(#2eb67d 0 25%,#ecb22e 0 50%,#e01e5a 0 75%,#36c5f0 0)'),
+  },
+  linear: { tile: 'linear-gradient(180deg,#34343a,#141417)', art: fullArt(linearArt) },
+  posthog: { tile: '#fff', art: fullArt(posthogArt) },
+  meta: { tile: 'linear-gradient(140deg,#0a8cff,#0064e0)', glyph: () => <path fill="#fff" d={META_PATH} /> },
 }
 
 export const APP_ICON_BRANDS = Object.keys(APP_TILES) as AppIconBrand[]
@@ -512,17 +551,37 @@ export const APP_ICON_BRANDS = Object.keys(APP_TILES) as AppIconBrand[]
  * agents it works with: the brand's tile (corners at 23% of the side) with its
  * glyph at 56%. 32px in a list row, 40px beside a modal title.
  */
-export function AppIcon({ brand, size = 32, className }: { brand: AppIconBrand; size?: number; className?: string }) {
+export function AppIcon({
+  brand,
+  size = 32,
+  flat = false,
+  className,
+}: {
+  /** An integration can supply its own image and background. */
+  brand: AppIconBrand | { tile: string; src: string }
+  size?: number
+  /** In a compact row, keep only the edge of a white tile. */
+  flat?: boolean
+  className?: string
+}) {
   const id = useId()
-  const tile = APP_TILES[brand]
+  const tile = typeof brand === 'string' ? APP_TILES[brand] : brand
   const inner = Math.round(size * 0.56)
   return (
     <span
       aria-hidden
       className={cn('grid flex-none place-items-center overflow-hidden', className)}
-      style={{ width: size, height: size, borderRadius: '23%', background: tile.tile, boxShadow: APP_TILE_SHADOW }}
+      style={{
+        width: size,
+        height: size,
+        borderRadius: '23%',
+        background: tile.tile,
+        boxShadow: !flat ? APP_TILE_SHADOW : tile.tile === '#fff' ? 'inset 0 0 0 1px var(--line)' : undefined,
+      }}
     >
-      {'art' in tile ? (
+      {'src' in tile ? (
+        <img src={tile.src} alt="" width={size} height={size} />
+      ) : 'art' in tile ? (
         tile.art(size)
       ) : (
         <svg width={inner} height={inner} viewBox="0 0 24 24">

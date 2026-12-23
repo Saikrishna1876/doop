@@ -6,7 +6,10 @@ import {
   copyFramePng,
   downloadElementExport,
   downloadFrameExport,
+  downloadFrameExports,
+  isFrameExporting,
   downloadFramesPdf,
+  downloadFramesPrintPdf,
 } from '../src/lib/frameExport'
 import { cropRaster, frameSvg, rasterizeFrame } from '../src/lib/frameRaster'
 import { inspectElement } from '../src/lib/frameBridge'
@@ -75,6 +78,61 @@ it('shows a busy toast while rendering, then saves through a download link named
   expect(clicked[0]!.download).toBe('Poster.jpg')
   expect(clicked[0]!.href).toBe('blob:export')
   expect(useStore.getState().notice).toMatchObject({ text: '“Poster.jpg” is ready', busy: false })
+})
+
+it('marks a batch busy and retries only a rate-limited file before moving to the next', async () => {
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ error: 'slow down' }, { status: 429, headers: { 'Retry-After': '0' } }))
+    .mockResolvedValueOnce(new Response('one'))
+    .mockResolvedValueOnce(new Response('two'))
+  vi.stubGlobal('fetch', request)
+  const pending = downloadFrameExports([frame, { ...frame, id: 'other' }], 'jpg')
+  expect(isFrameExporting(frame.id)).toBe(true)
+  expect(isFrameExporting('other')).toBe(true)
+  await pending
+  expect(request.mock.calls.map(([url]) => url)).toEqual([
+    '/i/export-frame.jpg?scale=2&download',
+    '/i/export-frame.jpg?scale=2&download',
+    '/i/other.jpg?scale=2&download',
+  ])
+  expect(clicked).toHaveLength(2)
+  expect(isFrameExporting(frame.id)).toBe(false)
+  expect(isFrameExporting('other')).toBe(false)
+})
+
+it('moves past a file after two failed retries and reports how many downloads succeeded', async () => {
+  const request = vi.fn(async (url: string) =>
+    url.startsWith('/i/other.')
+      ? new Response('two')
+      : Response.json({ error: 'slow down' }, { status: 429, headers: { 'Retry-After': '0' } }),
+  )
+  vi.stubGlobal('fetch', request)
+  await downloadFrameExports([frame, { ...frame, id: 'other' }], 'jpg')
+  expect(request).toHaveBeenCalledTimes(4)
+  expect(clicked).toHaveLength(1)
+  expect(useStore.getState().notice).toMatchObject({ text: 'Saved 1/2 JPG files — slow down', busy: false })
+  expect(isFrameExporting(frame.id)).toBe(false)
+})
+
+it('downloads a print PDF with the selected ink profile and reports its preflight warnings', async () => {
+  const warnings = Array.from({ length: 15 }, (_, i) => 'Photo ' + i + ' needs more resolution')
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(
+      async () =>
+        new Response('pdf', {
+          headers: { 'X-Doop-Export-Warnings': encodeURIComponent(JSON.stringify(warnings)) },
+        }),
+    ),
+  )
+  await downloadFramesPrintPdf('canvas', [frame], { bleedMm: 3, cropMarks: true, pdfx: 'x4', profile: 'coated paper' })
+  expect(fetch).toHaveBeenCalledWith(
+    '/api/canvases/canvas/export-print.pdf?frames=export-frame&bleed=3&marks=1&pdfx=x4&profile=coated%20paper',
+    expect.anything(),
+  )
+  expect(clicked[0]?.download).toBe('Poster-print.pdf')
+  expect(useStore.getState().notice?.details?.items).toEqual(warnings)
 })
 
 it('reports the server error instead of saving a failed render', async () => {
@@ -455,6 +513,15 @@ it('brings a scale the frame is too big for down to the largest it allows, and s
   expect(useStore.getState().notice?.text).toBe(
     `“Poster@${scale}x.png” is ready · exported at ${scale}x, the largest this frame allows`,
   )
+})
+
+it.each([1, 2])('keeps the reduced-scale notice after saving a batch of %i', async (count) => {
+  vi.mocked(rasterizeFrame).mockResolvedValue(new Blob(['png'], { type: 'image/png' }))
+  const large = { ...frame, width: 1440, height: 6000 }
+  await downloadFrameExports(count === 1 ? [large] : [large, { ...frame, id: 'small' }], 'png', 4)
+  const scale = vi.mocked(rasterizeFrame).mock.calls[0]![1].scale
+  expect(clicked).toHaveLength(count)
+  expect(useStore.getState().notice?.text).toContain(`exported at ${scale}x, the largest this frame allows`)
 })
 
 it('copies the PNG at the picked scale', async () => {

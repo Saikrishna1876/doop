@@ -14,11 +14,12 @@ export interface CliNativeStatus {
   installed: boolean
   /** this Doop account agreed, on this computer, to the agent running its tasks */
   enabled: boolean
-  /** older than the version whose lock-down to Doop's tools was checked */
+  /** The desktop cannot safely run this CLI. Older shells also set this when the version is unreadable. */
   outdated?: boolean
-  minVersion?: string
+  /** No minimum exists for a newer major the desktop does not support. */
+  minVersion?: string | null
   cliPath?: string
-  cliVersion?: string
+  cliVersion?: string | null
   /** the model ids its CLI lists, when the status was asked for them */
   models?: string[]
 }

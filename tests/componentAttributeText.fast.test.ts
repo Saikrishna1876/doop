@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { contextOfDefs, expandUses, tagBalance, unclosedUses } from '../server/componentEngine.ts'
+import { contextOfDefs, expandUses, tagBalance, unclosedUses } from '../shared/componentEngine.ts'
 import type { ComponentDef } from '../shared/components.ts'
 
 /**

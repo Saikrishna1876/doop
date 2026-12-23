@@ -161,4 +161,5 @@ export const home: Catalog['home'] = {
   moving: 'Перенос…',
   moveCanvas: 'Переместить холст',
   moveFailed: 'Не удалось переместить холст',
+  deleteFailed: 'Не удалось удалить холст',
 }

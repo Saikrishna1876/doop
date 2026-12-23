@@ -5,9 +5,9 @@ import { transaction } from './journal.ts'
 
 /**
  * How much one operation may make the component engine do. The engine is
- * synchronous on the server's one event loop, and what it costs is parsing: on
- * 2026-11-11 a single request parsed a canvas's frames over and over for
- * minutes. So every engine parse goes through `parse` / `parseFragment` here,
+ * synchronous on its thread, and what it costs is parsing. Large propagation turns
+ * run on a worker and report their parse counters back to the queue. All engine parses use the
+ * local parse and parseFragment functions,
  * which charge the operation in whose context they run (an AsyncLocalStorage
  * the HTTP middleware, the MCP tool wrapper, the resident agent's tool runner
  * and the propagation queue each open) for the bytes handed to parse5 and the
@@ -21,9 +21,19 @@ import { transaction } from './journal.ts'
  * Work outside any operation (a timer, a socket message) is counted per turn of
  * the event loop and only logged when it goes over: refusing it would throw
  * where nothing catches.
+ *
+ * Restyling frames after a token change costs string work more than parsing
+ * and needs a time limit of
+ * its own, charged frame by frame (`restyleWork`).
  */
 
-export type BudgetReason = 'bytes' | 'time'
+export type BudgetReason = 'bytes' | 'time' | 'restyle'
+
+const LIMITS: Record<BudgetReason, () => string> = {
+  bytes: () => `more than ${env.DOOP_WORK_BUDGET_PARSE_MB} MB of HTML to parse`,
+  time: () => `more than ${env.DOOP_WORK_BUDGET_MS} ms of parsing`,
+  restyle: () => `more than ${env.DOOP_WORK_BUDGET_RESTYLE_MS} ms restyling frames for a token change`,
+}
 
 export class WorkBudgetError extends Error {
   readonly operation: string
@@ -35,15 +45,12 @@ export class WorkBudgetError extends Error {
 
   constructor(operation: string, canvasId: string | undefined, reason: BudgetReason, done?: string) {
     const where = canvasId ? ` on canvas ${canvasId}` : ''
-    const limit =
-      reason === 'bytes'
-        ? `more than ${env.DOOP_WORK_BUDGET_PARSE_MB} MB of HTML to parse`
-        : `more than ${env.DOOP_WORK_BUDGET_MS} ms of parsing`
+    const steps = reason === 'restyle' ? 'fewer tokens at a time' : 'fewer or smaller frames at a time'
     const outcome = done
       ? `It stopped part of the way: ${done}. The rest was not done; run it again to continue.`
-      : 'Nothing was changed. Make the change in smaller steps (fewer or smaller frames at a time).'
+      : `Nothing was changed. Make the change in smaller steps (${steps}).`
     super(
-      `“${operation}”${where} was stopped: it needed ${limit}, the most one operation may do, so the server stays responsive for everyone else. ${outcome}`,
+      `“${operation}”${where} was stopped: it needed ${LIMITS[reason]()}, the most one operation may do, so the server stays responsive for everyone else. ${outcome}`,
     )
     this.operation = operation
     this.canvasId = canvasId
@@ -67,6 +74,8 @@ export interface Operation {
   startedAt: number
   parsedBytes: number
   parseMs: number
+  /** time spent restyling frames for token changes (`restyleWork`), parsing included */
+  restyleMs: number
   /** long-lived by design (an event stream): not one for the slow-operation ledger */
   quiet?: boolean
 }
@@ -92,7 +101,15 @@ export function onOperation(listener: OperationListener): () => void {
 }
 
 export function beginOperation(name: string, canvasId?: string): Operation {
-  const operation: Operation = { id: nextId++, name, canvasId, startedAt: Date.now(), parsedBytes: 0, parseMs: 0 }
+  const operation: Operation = {
+    id: nextId++,
+    name,
+    canvasId,
+    startedAt: Date.now(),
+    parsedBytes: 0,
+    parseMs: 0,
+    restyleMs: 0,
+  }
   for (const listener of listeners) listener.begin(operation)
   return operation
 }
@@ -124,6 +141,10 @@ export function runOperation<T>(name: string, canvasId: string | undefined, work
   return result
 }
 
+export function currentOperation(): Operation | undefined {
+  return context.getStore()
+}
+
 /** The canvas an operation turned out to be about, for one opened before that was known. */
 export function noteCanvas(canvasId: string) {
   const operation = context.getStore()
@@ -137,7 +158,15 @@ let unscoped: (Operation & { reported: boolean }) | undefined
 
 function unscopedWork(): Operation & { reported: boolean } {
   if (unscoped) return unscoped
-  unscoped = { id: 0, name: 'unscoped work', startedAt: Date.now(), parsedBytes: 0, parseMs: 0, reported: false }
+  unscoped = {
+    id: 0,
+    name: 'unscoped work',
+    startedAt: Date.now(),
+    parsedBytes: 0,
+    parseMs: 0,
+    restyleMs: 0,
+    reported: false,
+  }
   setImmediate(() => (unscoped = undefined))
   return unscoped
 }
@@ -146,6 +175,7 @@ function exceeded(operation: Operation): BudgetReason | undefined {
   const maxBytes = env.DOOP_WORK_BUDGET_PARSE_MB * 1024 * 1024
   if (maxBytes && operation.parsedBytes > maxBytes) return 'bytes'
   if (env.DOOP_WORK_BUDGET_MS && operation.parseMs > env.DOOP_WORK_BUDGET_MS) return 'time'
+  if (env.DOOP_WORK_BUDGET_RESTYLE_MS && operation.restyleMs > env.DOOP_WORK_BUDGET_RESTYLE_MS) return 'restyle'
   return undefined
 }
 
@@ -158,7 +188,7 @@ function enforce(operation: Operation, scoped: boolean) {
   if (loose.reported) return
   loose.reported = true
   console.error(
-    `[work-budget] work outside any operation went over the ${reason} budget in one turn (${Math.round(operation.parsedBytes / 1024)} KB parsed, ${Math.round(operation.parseMs)} ms)`,
+    `[work-budget] work outside any operation went over the ${reason} budget in one turn (${Math.round(operation.parsedBytes / 1024)} KB parsed, ${Math.round(operation.parseMs)} ms, ${Math.round(operation.restyleMs)} ms restyling)`,
     new Error('unscoped work').stack,
   )
 }
@@ -179,6 +209,34 @@ function timed<T>(bytes: number, run: () => T): T {
     result = run()
   } finally {
     operation.parseMs += performance.now() - started
+  }
+  enforce(operation, !!scoped)
+  return result
+}
+
+/** Worker time counts toward the same operation. Waiting for a worker does not. */
+export function chargeWorkerWork(work: Partial<Pick<Operation, 'restyleMs' | 'parseMs' | 'parsedBytes'>>) {
+  const scoped = context.getStore()
+  const operation = scoped ?? unscopedWork()
+  operation.restyleMs += work.restyleMs ?? 0
+  operation.parseMs += work.parseMs ?? 0
+  operation.parsedBytes += work.parsedBytes ?? 0
+  enforce(operation, !!scoped)
+}
+
+/** One frame's restyle after a token change, charged to the operation in progress by the time
+ *  it takes. Past the restyle limit it is refused once it has run, like a parse that took the
+ *  operation over its time, and the operation's write boundary undoes every frame the pass had
+ *  rewritten, so the token change is refused whole. */
+export function restyleWork<T>(run: () => T): T {
+  const scoped = context.getStore()
+  const operation = scoped ?? unscopedWork()
+  const started = performance.now()
+  let result: T
+  try {
+    result = run()
+  } finally {
+    operation.restyleMs += performance.now() - started
   }
   enforce(operation, !!scoped)
   return result

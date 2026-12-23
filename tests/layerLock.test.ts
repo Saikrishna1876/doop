@@ -124,6 +124,15 @@ describe('setLayerLocked', () => {
     expect(requestFrame).toHaveBeenLastCalledWith('f1', 'doop:lock', { selector: SECTION, locked: false })
   })
 
+  it('can clear a legacy child lock that prevents detach without allowing new child locks', () => {
+    const linked = frame(page('<section data-doop-instance="card"><p data-doop-locked="true">A</p></section>'))
+    useStore.setState({ canvas: { ...useStore.getState().canvas!, propertyWriter: 'server', frames: [linked] } })
+    expect(setLayerLocked(linked, INNER, false)).toBe(true)
+    expect(liveHtml()).not.toContain(DOOP_ATTR.locked)
+    expect(setLayerLocked(frame(liveHtml()), INNER, true)).toBe(false)
+    expect(updateFrame).toHaveBeenCalledTimes(1)
+  })
+
   it('touches nothing when the selector no longer resolves', () => {
     expect(setLayerLocked(frame(liveHtml()), 'body > nav:nth-of-type(9)', true)).toBe(false)
     expect(updateFrame).not.toHaveBeenCalled()

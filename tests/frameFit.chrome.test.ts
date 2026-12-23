@@ -1,6 +1,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ContentProbe } from '../server/screenshot.ts'
 import type { Frame } from '../shared/types.ts'
 
 /* fit_to_content (#532): a frame sized to its content, measured in the
@@ -23,9 +24,29 @@ vi.mock('../server/db/persist.ts', () => ({
   saveProposal: () => {},
   saveFrameVersion: async () => {},
 }))
-vi.mock('../server/screenshot.ts', async (importOriginal) =>
-  (await import('./measureGate.ts')).gatedScreenshot(await importOriginal()),
-)
+/* The tests about what happens around a measure (a frame changed meanwhile, the broadcasts, the
+   result's notes, sign-off) lay a frame out with this stand-in instead of Chromium: its content is
+   as tall as the tallest px height in its HTML and as wide as the viewport, and nothing overflows.
+   How a design lays out is the browser tests' subject, each of which measures in Chromium. */
+const standIn = vi.hoisted(() => ({ on: false }))
+vi.mock('../server/screenshot.ts', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../server/screenshot.ts')>()
+  const laidOut = (html: string): ContentProbe => {
+    const tallest = Math.max(0, ...Array.from(html.matchAll(/height:(\d+)px/g), (match) => Number(match[1])))
+    return {
+      height: async () => ({ painted: tallest, flow: tallest, right: 0, shell: false, spills: 0 }),
+      overflow: async () => ({ width: 0, height: 0 }),
+      width: async (width) => width,
+    }
+  }
+  function measureContent<T>(frame: Frame, settle: (probe: ContentProbe) => Promise<T>): Promise<T> {
+    return standIn.on ? settle(laidOut(frame.html)) : real.measureContent(frame, settle)
+  }
+  const freshFrameOverflow = (frame: Frame) =>
+    standIn.on ? Promise.resolve({ width: 0, height: 0 }) : real.freshFrameOverflow(frame)
+  /* held by holdNextMeasure in front of either */
+  return (await import('./measureGate.ts')).gatedScreenshot({ ...real, measureContent, freshFrameOverflow })
+})
 
 const actions = await import('../server/actions.ts')
 const { store } = await import('../server/store.ts')
@@ -49,27 +70,31 @@ let sent: Sent[]
 let client: Client
 let closeClient: () => Promise<void>
 
-beforeEach(async () => {
-  sent = []
-  actions.wire(
-    (_canvas, message) => void sent.push(message as Sent),
-    () => {},
-  )
-  canvasId = store.createCanvas('fit', OWNER).id
-  const server = buildMcpServer('Fit Owner', OWNER)
-  client = new Client({ name: 'fit-test', version: '1.0.0' })
-  const [a, b] = InMemoryTransport.createLinkedPair()
-  await server.connect(b)
-  await client.connect(a)
-  closeClient = async () => {
-    await client.close()
-    await server.close()
-  }
-})
-
-afterEach(async () => {
-  await closeClient()
-})
+/** A canvas, an MCP client on it and the room's messages, made for each test of the describe that
+ *  calls it, or once for all of them (`shared`, where its tests run at once and none reads
+ *  `sent`). */
+function session(shared = false) {
+  ;(shared ? beforeAll : beforeEach)(async () => {
+    sent = []
+    actions.wire(
+      (_canvas, message) => void sent.push(message as Sent),
+      () => {},
+    )
+    canvasId = store.createCanvas('fit', OWNER).id
+    const server = buildMcpServer('Fit Owner', OWNER)
+    client = new Client({ name: 'fit-test', version: '1.0.0' })
+    const [a, b] = InMemoryTransport.createLinkedPair()
+    await server.connect(b)
+    await client.connect(a)
+    closeClient = async () => {
+      await client.close()
+      await server.close()
+    }
+  })
+  ;(shared ? afterAll : afterEach)(async () => {
+    await closeClient()
+  })
+}
 
 const agent = () => actions.resolveActor({ name: 'Fitter', kind: 'agent' })
 
@@ -189,6 +214,8 @@ describe('settleHeight', () => {
 })
 
 describe('fit_to_content refusals', () => {
+  session()
+
   it('refuses height and a height fit together on update_frame', async () => {
     const frame = frameWith(doc(block(500)))
     const result = await fit(frame, { height: 200 })
@@ -233,7 +260,112 @@ describe('fit_to_content refusals', () => {
   })
 })
 
-describe.skipIf(!findBrowserPath())('fit_to_content in a browser', () => {
+describe('fit_to_content around the measure', () => {
+  session()
+  beforeAll(() => void (standIn.on = true))
+  afterAll(() => void (standIn.on = false))
+
+  it('refuses a width fit when the height changed while it was measured', async () => {
+    const frame = frameWith(doc(block(100)))
+    const measuring = holdNextMeasure()
+    const pending = fit(frame, { fit_to_content: 'width' })
+    await measuring.reached
+    actions.updateFrame(frame.id, { height: 500 }, agent())
+    measuring.release()
+    const result = await pending
+    expect(result.isError).toBe(true)
+    expect(texts(result)).toContain('changed while it was measured')
+    expect([frame.width, frame.height]).toEqual([400, 500])
+  })
+
+  it('refuses a fit when the design changed while it was measured', async () => {
+    const frame = frameWith(doc(block(500)))
+    const measuring = holdNextMeasure()
+    const pending = fit(frame)
+    await measuring.reached
+    actions.updateFrame(frame.id, { html: doc(block(900)) }, agent())
+    measuring.release()
+    const result = await pending
+    expect(result.isError).toBe(true)
+    expect(texts(result)).toContain('changed while it was measured')
+    expect(frame.height).toBe(300)
+  })
+
+  it('withdraws sign-off like any resize', async () => {
+    const frame = frameWith(doc(block(500)))
+    actions.setFrameApproval(frame.id, true, { id: OWNER, name: 'Fit Owner' })
+    await fit(frame)
+    expect(store.getFrame(frame.id)!.approval?.status).toBe('needs_review')
+  })
+
+  it('fits after create_frame and set_frame_html, with the fit note right after the data', async () => {
+    const created = await callTool('create_frame', {
+      canvas_id: canvasId,
+      name: 'Created',
+      html: doc(block(333)),
+      fit_to_content: 'height',
+    })
+    expect(created.isError).toBeFalsy()
+    const { frame } = JSON.parse(created.content[0]!.text!) as { frame: { id: string; height: number } }
+    expect(frame.height).toBe(333)
+    expect(created.content[1]!.text).toContain('now 333px tall')
+
+    const set = await callTool('set_frame_html', {
+      frame_id: frame.id,
+      html: doc(block(512)),
+      fit_to_content: 'height',
+    })
+    expect(set.isError).toBeFalsy()
+    expect(store.getFrame(frame.id)!.height).toBe(512)
+    expect(set.content[1]!.text).toContain('now 512px tall')
+  })
+
+  it('delivers the write before the browser wait and keeps metadata broadcasts at the current playback position', async () => {
+    const measuring = holdNextMeasure()
+    const pending = callTool('create_frame', {
+      canvas_id: canvasId,
+      name: 'Played',
+      html: doc(block(333)),
+      fit_to_content: 'height',
+    })
+    await measuring.reached
+    try {
+      const created = sent.find((message) => message.type === 'frame:created')?.frame
+      expect(created).toBeDefined()
+      const frame = store.getFrame(created!.id)!
+      const before = sent.length
+      actions.updateFrame(frame.id, { height: frame.height }, agent())
+      actions.setFrameApproval(frame.id, true, { id: OWNER, name: 'Fit Owner' })
+      actions.restackFrames(canvasId, [{ id: frame.id, z: 99 }], agent())
+      const updates = sent.slice(before).filter((message) => message.type === 'frame:updated')
+      expect(updates).toHaveLength(3)
+      for (const update of updates) expect(update.frame!.html.length).toBeLessThan(frame.html.length)
+    } finally {
+      measuring.release()
+    }
+    const result = await pending
+    expect(result.isError).toBeFalsy()
+    expect(result.content[1]!.text).toContain('now 333px tall')
+  })
+
+  it('sends a frame mid-stream healed when only its details change', async () => {
+    const frame = frameWith('')
+    actions.appendFrameHtml(frame.id, doc(block(100)).replace('</body>', '<script>let half ='), agent(), {
+      start: true,
+    })
+    const renaming = sent.length
+    actions.updateFrame(frame.id, { name: 'Renamed' }, agent())
+    const renamed = sent.slice(renaming).find((message) => message.type === 'frame:updated')
+    expect(renamed?.frame?.name).toBe('Renamed')
+    expect(renamed?.frame?.html).not.toContain('<script')
+  })
+})
+
+/* Each test fits its own frames, so they run at once, as many measuring together as the server's
+   renderer opens pages for (RENDER_CONCURRENCY): what each lays out is its own page's business. */
+describe.skipIf(!findBrowserPath())('fit_to_content in a browser', { concurrent: true }, () => {
+  session(true)
+
   it('grows a frame whose content is cut off', async () => {
     const frame = frameWith(doc(block(700) + block(584)))
     const result = await fit(frame)
@@ -490,19 +622,6 @@ describe.skipIf(!findBrowserPath())('fit_to_content in a browser', () => {
     expect([frame.width, frame.height]).toEqual([280, 180])
   }, 60_000)
 
-  it('refuses a width fit when the height changed while it was measured', async () => {
-    const frame = frameWith(doc(block(100)))
-    const measuring = holdNextMeasure()
-    const pending = fit(frame, { fit_to_content: 'width' })
-    await measuring.reached
-    actions.updateFrame(frame.id, { height: 500 }, agent())
-    measuring.release()
-    const result = await pending
-    expect(result.isError).toBe(true)
-    expect(texts(result)).toContain('changed while it was measured')
-    expect([frame.width, frame.height]).toEqual([400, 500])
-  }, 60_000)
-
   it('loads the page at the height the same call sets, for a script that reads it once', async () => {
     const frame = frameWith(
       doc(
@@ -691,91 +810,11 @@ describe.skipIf(!findBrowserPath())('fit_to_content in a browser', () => {
     await fit(frame, { fit_to_content: 'width' })
     expect(frame.width).toBe(300)
   }, 60_000)
-
-  it('refuses a fit when the design changed while it was measured', async () => {
-    const frame = frameWith(doc(block(500)))
-    const measuring = holdNextMeasure()
-    const pending = fit(frame)
-    await measuring.reached
-    actions.updateFrame(frame.id, { html: doc(block(900)) }, agent())
-    measuring.release()
-    const result = await pending
-    expect(result.isError).toBe(true)
-    expect(texts(result)).toContain('changed while it was measured')
-    expect(frame.height).toBe(300)
-  }, 60_000)
-
-  it('withdraws sign-off like any resize', async () => {
-    const frame = frameWith(doc(block(500)))
-    actions.setFrameApproval(frame.id, true, { id: OWNER, name: 'Fit Owner' })
-    await fit(frame)
-    expect(store.getFrame(frame.id)!.approval?.status).toBe('needs_review')
-  }, 60_000)
-
-  it('fits after create_frame and set_frame_html, with the fit note right after the data', async () => {
-    const created = await callTool('create_frame', {
-      canvas_id: canvasId,
-      name: 'Created',
-      html: doc(block(333)),
-      fit_to_content: 'height',
-    })
-    expect(created.isError).toBeFalsy()
-    const { frame } = JSON.parse(created.content[0]!.text!) as { frame: { id: string; height: number } }
-    expect(frame.height).toBe(333)
-    expect(created.content[1]!.text).toContain('now 333px tall')
-
-    const set = await callTool('set_frame_html', {
-      frame_id: frame.id,
-      html: doc(block(512)),
-      fit_to_content: 'height',
-    })
-    expect(set.isError).toBeFalsy()
-    expect(store.getFrame(frame.id)!.height).toBe(512)
-    expect(set.content[1]!.text).toContain('now 512px tall')
-  }, 60_000)
-
-  it('delivers the write before the browser wait and keeps metadata broadcasts at the current playback position', async () => {
-    const measuring = holdNextMeasure()
-    const pending = callTool('create_frame', {
-      canvas_id: canvasId,
-      name: 'Played',
-      html: doc(block(333)),
-      fit_to_content: 'height',
-    })
-    await measuring.reached
-    try {
-      const created = sent.find((message) => message.type === 'frame:created')?.frame
-      expect(created).toBeDefined()
-      const frame = store.getFrame(created!.id)!
-      const before = sent.length
-      actions.updateFrame(frame.id, { height: frame.height }, agent())
-      actions.setFrameApproval(frame.id, true, { id: OWNER, name: 'Fit Owner' })
-      actions.restackFrames(canvasId, [{ id: frame.id, z: 99 }], agent())
-      const updates = sent.slice(before).filter((message) => message.type === 'frame:updated')
-      expect(updates).toHaveLength(3)
-      for (const update of updates) expect(update.frame!.html.length).toBeLessThan(frame.html.length)
-    } finally {
-      measuring.release()
-    }
-    const result = await pending
-    expect(result.isError).toBeFalsy()
-    expect(result.content[1]!.text).toContain('now 333px tall')
-  }, 60_000)
-
-  it('sends a frame mid-stream healed when only its details change', async () => {
-    const frame = frameWith('')
-    actions.appendFrameHtml(frame.id, doc(block(100)).replace('</body>', '<script>let half ='), agent(), {
-      start: true,
-    })
-    const renaming = sent.length
-    actions.updateFrame(frame.id, { name: 'Renamed' }, agent())
-    const renamed = sent.slice(renaming).find((message) => message.type === 'frame:updated')
-    expect(renamed?.frame?.name).toBe('Renamed')
-    expect(renamed?.frame?.html).not.toContain('<script')
-  }, 60_000)
 })
 
 describe.skipIf(!findBrowserPath())('server renders', () => {
+  session(true)
+
   it('lay every design out in standards mode with the asset base inside the document', async () => {
     const shapes = {
       head: '<!doctype html><html><head><title>t</title></head><body>x</body></html>',

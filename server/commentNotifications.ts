@@ -97,7 +97,7 @@ async function tellMentioned(canvasId: string, item: PendingComment, ids: string
   try {
     const people = await mailableForComments(ids)
     /* access is read after the lookup: it may have changed meanwhile */
-    const canvas = store.getCanvas(canvasId)
+    const canvas = store.canvasIfLoaded(canvasId) ?? (await store.open(canvasId))
     if (!canvas) return
     const readers = new Set(
       await readersOf(
@@ -157,10 +157,16 @@ async function flush(key: string) {
        of which mean: send nothing. Access is checked here, not only when
        the batch opened, so a comment never reaches someone who could no
        longer open the canvas to read it. */
-    const canvas = store.getCanvas(batch.canvasId)
+    const canvas = store.canvasIfLoaded(batch.canvasId) ?? (await store.open(batch.canvasId))
     if (!canvas || !(await canAccessCanvas(batch.userId, canvas))) return
     const [person] = await mailableForComments([batch.userId])
     if (!person) return
+    /* A pin move replaces the object we queued. Use the latest wording
+       even when the author edited after moving it. */
+    for (const item of batch.items) {
+      const current = actions.commentThread(item.comment).find((c) => c.id === item.comment.id)
+      if (current?.editedAt) item.comment = current
+    }
     await sendMail(digest(person, canvas, batch.items))
   } catch (err) {
     console.error(`[comments] notification email to ${batch.userId} failed`, err)

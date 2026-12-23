@@ -6,34 +6,56 @@ import type { Browser, BrowserContext, Page } from 'puppeteer-core'
  * answering.
  *
  * Every server-side render (frame images, MCP screenshots, the resident
- * agent's checks, PDF exports, website imports) shares
- * one browser process. On 2026-11-05 that process wedged on prod: it kept its
- * DevTools socket open, so `connected` stayed true, but no new page ever
- * appeared and every render waited out puppeteer's 30s target timeout for
- * two hours, until a manual restart. Before that, ~45 full-size renders had
- * been started at once with no bound at all.
+ * agent's checks, PDF exports, website imports) goes
+ * through one renderer. A stalled browser can keep its DevTools socket open
+ * while failing to create pages, so a connection check alone is insufficient.
  *
- * So:
+ * The renderer holds a pool of browsers: up to `maxBrowsers` live ones, each
+ * serving at most `maxPagesPerBrowserAtOnce` pages at a time. A page goes to
+ * a live browser with room (a connected one before one still launching, the
+ * least loaded first, the oldest on a tie, so a quiet server keeps using one
+ * browser and the rest idle out); a browser is launched only when every live
+ * one is full. A local Chromium costs some 350 MB a launch, so its pool is
+ * one browser holding every page. A remote session captures its pages one
+ * after another (four heavy screenshots: 12s in one session, 3.3s on four),
+ * and when it stalls it takes every page on it down, so a remote pool is one
+ * page per browser. Launches are paced (`maxLaunchesPerWindow`) to stay
+ * inside a provider's rate limit.
+ *
+ * Every safeguard below is per browser; killing one leaves the others
+ * serving:
  *  - a gate bounds concurrent pages (background thumbnails get a smaller
  *    share, interactive callers are served first) and queues the rest for a
  *    bounded time, then refuses with `RendererBusyError` instead of piling up;
  *  - opening a page has a short deadline; a browser that cannot open one is
- *    killed (its whole process group) and the open retried once on a fresh
- *    launch, so a wedge costs one slow render, not an outage;
+ *    killed (its whole process group) and the open retried once on another
+ *    browser, so a wedge costs one slow render, not an outage;
  *  - a render that fails like a browser failure (a timeout, a closed target,
  *    a broken session) triggers a health probe outside the gate, and a
  *    browser that fails the probe is killed the same way;
  *  - every page has a lease: one held past it is closed and its slot
  *    returned, so a stuck caller cannot starve the gate;
  *  - a browser is recycled (drained, then closed) after a number of pages
- *    or an age, so slow leaks inside Chromium never accumulate for days.
+ *    or an age, so slow leaks inside Chromium never accumulate for days. A
+ *    draining browser is on its way out and no longer counts toward the
+ *    pool's size.
  */
 
 export type RenderPriority = 'interactive' | 'background'
 
 export interface RendererTuning {
-  /** pages open at once, across every caller */
+  /** pages open at once, across every caller and every browser; never more
+   *  than the pool can hold (`maxBrowsers` x `maxPagesPerBrowserAtOnce`) */
   maxConcurrent: number
+  /** live browsers at once */
+  maxBrowsers: number
+  /** pages one browser holds at the same time; unset spreads `maxConcurrent`
+   *  evenly over `maxBrowsers` (one browser: every page in it) */
+  maxPagesPerBrowserAtOnce?: number
+  /** browser launches started within one `launchWindowMs`; later ones wait
+   *  their turn. Unset is no limit */
+  maxLaunchesPerWindow?: number
+  launchWindowMs: number
   /** of those, how many background work (thumbnail revalidation) may hold */
   maxBackground: number
   /** callers waiting for a slot before new ones are refused */
@@ -60,6 +82,8 @@ export interface RendererTuning {
 
 const DEFAULT_RENDERER_TUNING: RendererTuning = {
   maxConcurrent: 4,
+  maxBrowsers: 1,
+  launchWindowMs: 1_000,
   maxBackground: 2,
   maxQueued: 48,
   queueTimeoutMs: 30_000,
@@ -246,19 +270,28 @@ export interface PageOptions {
 export interface Renderer {
   openPage(options?: PageOptions): Promise<RenderPage>
   /** open a page, run `work` under `timeoutMs`, always close; a browser
-   *  failure that kills the browser is retried once on a fresh launch */
+   *  failure that kills the browser is retried once on another browser */
   withPage<T>(step: string, timeoutMs: number, work: (page: Page) => Promise<T>, options?: PageOptions): Promise<T>
-  /** the live browser, launched if need be (tests and one-off callers) */
+  /** a live browser, launched if there is none (tests and one-off callers) */
   browser(): Promise<Browser>
   status(): RendererStatus
   shutdown(): Promise<void>
 }
 
 export interface RendererStatus {
+  /** the newest live browser's launch number */
   generation: number | null
+  /** 'live' while any browser is */
   state: GenerationState | null
+  /** live browsers, launching ones included */
+  browsers: number
+  /** browsers finishing their last pages before they close */
+  draining: number
+  /** pages held on every browser, draining ones included */
   pagesOpen: number
+  /** pages the live browsers have served between them */
   pagesServed: number
+  /** the oldest live browser's age */
   ageMs: number
   active: number
   background: number
@@ -283,18 +316,57 @@ export function createRenderer(deps: RendererDeps): Renderer {
   const tuning: RendererTuning = { ...DEFAULT_RENDERER_TUNING, ...deps.tuning }
   const now = deps.now ?? Date.now
   const log = deps.log ?? console
-  const gate = new RenderGate(tuning)
-  let current: Generation | null = null
+  const maxBrowsers = Math.max(1, tuning.maxBrowsers)
+  const pagesAtOnce = Math.max(1, tuning.maxPagesPerBrowserAtOnce ?? Math.ceil(tuning.maxConcurrent / maxBrowsers))
+  /* a page the gate admits always has a browser to go to */
+  const gate = new RenderGate({ ...tuning, maxConcurrent: Math.min(tuning.maxConcurrent, maxBrowsers * pagesAtOnce) })
+  /** every browser not yet dead, oldest first: the live ones and the draining */
+  const pool = new Set<Generation>()
+  /** when the last `maxLaunchesPerWindow` launches started */
+  const launchStarts: number[] = []
   let sequence = 0
   let kills = 0
   let recycles = 0
   let lastOpenedAt: number | null = null
   let failedOpensInARow = 0
 
+  /** How long until a launch may start without any window holding more
+   *  launches than the limit; 0 when it may start now. */
+  function launchWait(): number {
+    const limit = tuning.maxLaunchesPerWindow
+    if (limit === undefined || limit < 1) return 0
+    const oldest = launchStarts.length >= limit ? launchStarts[0] : undefined
+    return oldest === undefined ? 0 : Math.max(0, oldest + tuning.launchWindowMs - now())
+  }
+
+  function launchNow(): Promise<Browser> {
+    launchStarts.push(now())
+    if (launchStarts.length > (tuning.maxLaunchesPerWindow ?? 0)) launchStarts.shift()
+    return deps.launch()
+  }
+
+  /* the window is checked again each time the wait is over, against when the
+     launches before it really started: a timer that fires late must not let
+     the launches behind it bunch up */
+  async function launchInTurn(wait: number): Promise<Browser> {
+    for (let left = wait; left > 0; left = launchWait()) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, left)
+        timer.unref?.()
+      })
+    }
+    return launchNow()
+  }
+
+  function startBrowser(): Promise<Browser> {
+    const wait = launchWait()
+    return wait === 0 ? launchNow() : launchInTurn(wait)
+  }
+
   function launchGeneration(): Generation {
     const generation: Generation = {
       id: ++sequence,
-      browser: deps.launch(),
+      browser: startBrowser(),
       resolved: null,
       launchedAt: now(),
       pagesOpen: 0,
@@ -303,7 +375,7 @@ export function createRenderer(deps: RendererDeps): Renderer {
       probing: null,
       idleTimer: null,
     }
-    current = generation
+    pool.add(generation)
     generation.browser.then(
       (browser) => {
         generation.resolved = browser
@@ -313,7 +385,7 @@ export function createRenderer(deps: RendererDeps): Renderer {
         /* a failed launch (a cold start past its timeout) must not be handed
            to every later caller: the next one launches again */
         generation.state = 'dead'
-        if (current === generation) current = null
+        pool.delete(generation)
       },
     )
     return generation
@@ -325,25 +397,49 @@ export function createRenderer(deps: RendererDeps): Renderer {
     )
   }
 
-  function liveGeneration(): Generation {
-    const generation = current
-    if (generation && generation.state === 'live') {
+  /** The browsers a page may go to, after killing the disconnected ones and
+   *  sending the outlived ones to drain. */
+  function liveGenerations(): Generation[] {
+    const live: Generation[] = []
+    for (const generation of pool) {
+      if (generation.state !== 'live') continue
       if (generation.resolved && !generation.resolved.connected) {
         kill(generation, 'the browser disconnected')
       } else if (outlived(generation)) {
         recycles++
         drain(generation)
       } else {
-        return generation
+        live.push(generation)
       }
     }
-    return launchGeneration()
+    return live
+  }
+
+  /** the oldest of the browsers holding the fewest pages */
+  function leastLoaded(generations: Generation[]): Generation | null {
+    let choice: Generation | null = null
+    for (const generation of generations) {
+      if (!choice || generation.pagesOpen < choice.pagesOpen) choice = generation
+    }
+    return choice
+  }
+
+  /** A warm browser with room, else one still launching with room, else a
+   *  new launch while the pool has space for it. */
+  function generationForPage(): Generation {
+    const live = liveGenerations()
+    const roomy = live.filter((generation) => generation.pagesOpen < pagesAtOnce)
+    const choice = leastLoaded(roomy.filter((generation) => generation.resolved)) ?? leastLoaded(roomy)
+    if (choice) return choice
+    if (live.length < maxBrowsers) return launchGeneration()
+    /* the gate admits no more pages than the pool holds, so a full pool is
+       not expected here; share a browser rather than outgrow the pool */
+    return leastLoaded(live) ?? launchGeneration()
   }
 
   /** stop handing the browser out; close it once its last page is done */
   function drain(generation: Generation): void {
     generation.state = 'draining'
-    if (current === generation) current = null
     if (generation.pagesOpen === 0) retire(generation)
   }
 
@@ -358,7 +454,7 @@ export function createRenderer(deps: RendererDeps): Renderer {
   function retire(generation: Generation): void {
     if (generation.idleTimer) clearTimeout(generation.idleTimer)
     generation.state = 'dead'
-    if (current === generation) current = null
+    pool.delete(generation)
     if (generation.resolved) void terminate(generation.resolved)
   }
 
@@ -457,7 +553,7 @@ export function createRenderer(deps: RendererDeps): Renderer {
   }
 
   async function openOnLiveBrowser(): Promise<{ generation: Generation; context: BrowserContext; page: Page }> {
-    const generation = liveGeneration()
+    const generation = generationForPage()
     generation.pagesOpen++
     generation.pagesServed++
     try {
@@ -481,7 +577,7 @@ export function createRenderer(deps: RendererDeps): Renderer {
     try {
       opened = await openOnLiveBrowser().catch((error: unknown) => {
         if (!isBrowserFailure(error)) throw error
-        log.warn(`[renderer] retrying on a fresh browser after: ${describe(error)}`)
+        log.warn(`[renderer] retrying on another browser after: ${describe(error)}`)
         return openOnLiveBrowser()
       })
     } catch (error) {
@@ -533,37 +629,49 @@ export function createRenderer(deps: RendererDeps): Renderer {
       const healthy = generation ? await checkHealth(generation, failure) : false
       /* a healthy browser means the frame itself is too slow: no retry */
       if (healthy) throw failure
-      log.warn(`[renderer] ${step}: retrying on a fresh browser after: ${describe(failure)}`)
+      log.warn(`[renderer] ${step}: retrying on another browser after: ${describe(failure)}`)
     }
   }
 
-  /* only the current generation can be probed; an older one is already
-     draining or dead, and its failure says nothing about the live one */
+  /* only a live browser can be probed; a draining or dead one is already on
+     its way out, and its failure says nothing about the others */
   function findGeneration(id: number): Generation | null {
-    return current && current.id === id ? current : null
+    for (const generation of pool) {
+      if (generation.id === id) return generation.state === 'live' ? generation : null
+    }
+    return null
   }
 
-  return {
-    openPage,
-    withPage,
-    browser: () => liveGeneration().browser,
-    status: () => ({
-      generation: current?.id ?? null,
-      state: current?.state ?? null,
-      pagesOpen: current?.pagesOpen ?? 0,
-      pagesServed: current?.pagesServed ?? 0,
-      ageMs: current ? now() - current.launchedAt : 0,
+  function status(): RendererStatus {
+    const all = [...pool]
+    const live = all.filter((generation) => generation.state === 'live')
+    const sum = (generations: Generation[], count: (generation: Generation) => number) =>
+      generations.reduce((total, generation) => total + count(generation), 0)
+    return {
+      generation: live.at(-1)?.id ?? null,
+      state: live.length ? 'live' : null,
+      browsers: live.length,
+      draining: all.length - live.length,
+      pagesOpen: sum(all, (generation) => generation.pagesOpen),
+      pagesServed: sum(live, (generation) => generation.pagesServed),
+      ageMs: live[0] ? now() - live[0].launchedAt : 0,
       ...gate.stats,
       kills,
       recycles,
       lastOpenedAt,
       failedOpensInARow,
-    }),
+    }
+  }
+
+  return {
+    openPage,
+    withPage,
+    browser: () => (leastLoaded(liveGenerations()) ?? launchGeneration()).browser,
+    status,
     shutdown: async () => {
-      const generation = current
-      if (!generation) return
-      retire(generation)
-      await generation.browser.then(terminate, () => {})
+      const leaving = [...pool]
+      for (const generation of leaving) retire(generation)
+      await Promise.all(leaving.map((generation) => generation.browser.then(terminate, () => {})))
     },
   }
 }

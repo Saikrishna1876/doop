@@ -171,14 +171,17 @@ export async function fetchPinnedPublicUrl(
 const MAX_BROWSER_RESOURCE_BYTES = 10_000_000
 const MAX_BROWSER_PAGE_BYTES = 50_000_000
 
-async function readBodyBounded(
+export async function readBodyBounded(
   response: Response,
   maxBytes: number,
   accountChunk?: (bytes: number) => void,
 ): Promise<Buffer> {
   if (!response.body) return Buffer.alloc(0)
   const declared = Number(response.headers.get('content-length') || 0)
-  if (declared > maxBytes) throw new Error('remote resource is too large')
+  if (declared > maxBytes) {
+    await response.body.cancel().catch(() => {})
+    throw new Error('remote resource is too large')
+  }
   const reader = response.body.getReader()
   const chunks: Uint8Array[] = []
   let total = 0

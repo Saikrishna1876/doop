@@ -5,13 +5,21 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { ComponentLibrary } from '../src/lib/api'
 
 const mocks = vi.hoisted(() => ({
+  capture: vi.fn(),
+  copyCommunityComponents: vi.fn(),
   importComponent: vi.fn(),
   componentPreview: vi.fn(),
   notices: [] as string[],
   components: [] as { id: string; status?: 'deleted' }[],
 }))
+vi.mock('../src/lib/posthog', () => ({ posthog: { capture: mocks.capture } }))
 vi.mock('../src/lib/api', () => ({
-  api: { importComponent: mocks.importComponent, componentPreview: mocks.componentPreview },
+  api: {
+    importComponent: mocks.importComponent,
+    componentPreview: mocks.componentPreview,
+    communityPreview: mocks.componentPreview,
+    copyCommunityComponents: mocks.copyCommunityComponents,
+  },
 }))
 vi.mock('../src/lib/store', () => {
   const state = {
@@ -49,6 +57,7 @@ beforeEach(() => {
   document.body.append(container)
   root = createRoot(container)
   mocks.notices.length = 0
+  mocks.capture.mockClear()
   mocks.components = []
   mocks.importComponent.mockReset().mockResolvedValue({})
   mocks.componentPreview.mockReset().mockReturnValue(new Promise(() => {}))
@@ -88,6 +97,69 @@ it('filters canvases by name', () => {
   expect(names).toEqual(['X Posts'])
 })
 
+it('keeps Components as the back button and searches Community by author', () => {
+  const back = vi.fn()
+  const pick = vi.fn()
+  const source = { ...empty, authorName: 'Ada' }
+  act(() =>
+    root.render(
+      <ImportCanvasList community sources={[source, { ...landing, authorName: 'Vic' }]} onBack={back} onPick={pick} />,
+    ),
+  )
+  const search = document.querySelector<HTMLInputElement>('input[aria-label="Search Community"]')!
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'ada')
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const tiles = document.querySelectorAll<HTMLButtonElement>('[data-import-canvas]')
+  expect(tiles).toHaveLength(1)
+  act(() => tiles[0]!.click())
+  expect(pick).toHaveBeenCalledWith(source)
+  act(() => button('Components')!.click())
+  expect(back).toHaveBeenCalled()
+})
+
+it('counts a shared child once and sends just the explicit picks across filters', async () => {
+  const source = {
+    ...landing,
+    version: 'v1',
+    components: [
+      { ...entry('b', 'Button'), dependencies: [] },
+      { ...entry('c', 'Card'), dependencies: ['b'] },
+      { ...entry('f', 'Footer'), dependencies: ['b'] },
+      { ...entry('a', 'Avatar'), localName: 'Photo', dependencies: [] },
+      { ...entry('d', 'Incompatible parent'), dependencies: null, conflict: 'Photo' },
+    ],
+  }
+  const onDone = vi.fn()
+  mocks.copyCommunityComponents.mockResolvedValue({ count: 3 })
+  act(() => root.render(<ImportComponentsModal canvasId="here" source={source} onBack={() => {}} onDone={onDone} />))
+  const tick = (name: string) => document.querySelector<HTMLInputElement>(`[data-import-component="${name}"] input`)
+  expect(document.querySelector('[data-import-component="Avatar"]')?.textContent).toContain('Already on this canvas')
+  expect(tick('Avatar')).toBeNull()
+  expect(tick('Incompatible parent')).toBeNull()
+  expect(document.body.textContent).toContain('Your copy of Photo has incompatible properties.')
+  act(() => tick('Card')!.click())
+  expect(tick('Button')).toBeNull()
+  expect(document.body.textContent).toContain('1 selected · 1 included')
+  act(() => tick('Card')!.click())
+  expect(tick('Button')).not.toBeNull()
+  act(() => button('Select all')!.click())
+  expect(button('Copy 3 components')).toBeDefined()
+  act(() => button('Clear')!.click())
+  act(() => tick('Card')!.click())
+  const search = document.querySelector<HTMLInputElement>('input[aria-label="Search 5 components"]')!
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'foot')
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  act(() => button('Select results')!.click())
+  expect(document.body.textContent).toContain('2 selected · 1 included')
+  await act(async () => button('Copy 3 components')!.click())
+  expect(mocks.copyCommunityComponents.mock.calls).toEqual([['here', 'landing', ['c', 'f'], 'v1']])
+  expect(onDone).toHaveBeenCalled()
+})
+
 it('imports the picked components, skipping the ones already here', async () => {
   mocks.components = [{ id: 'claude' }]
   const onDone = vi.fn()
@@ -106,6 +178,7 @@ it('imports the picked components, skipping the ones already here', async () => 
     ['here', 'landing', 'canva'],
   ])
   expect(mocks.notices).toEqual(['2 components imported'])
+  expect(mocks.capture).toHaveBeenCalledExactlyOnceWith('component_interacted', { action: 'import' })
   expect(onDone).toHaveBeenCalled()
 })
 
@@ -116,6 +189,7 @@ it('keeps the modal open and says why when an import fails', async () => {
   act(() => document.querySelector<HTMLInputElement>('[data-import-component="Blog Cover"] input')!.click())
   await act(async () => button('Import 1 component')!.click())
   expect(mocks.notices).toEqual(['no component “Blog Cover” on canvas landing'])
+  expect(mocks.capture).toHaveBeenCalledExactlyOnceWith('component_interacted', { action: 'import' })
   expect(onDone).not.toHaveBeenCalled()
   expect(button('Import 1 component')).toBeDefined()
 })

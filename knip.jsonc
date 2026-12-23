@@ -5,8 +5,11 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "entry": [
+    "actors/actor.ts",
+    "actors/actor-db/migrations/migrations.d.ts", // Types for the SQL migration bundle
     // workers started as `new Worker(new URL('./x.mjs', import.meta.url))`
     "server/stallWatcher.mjs",
+    "addons/server/*Worker.mjs",
     // the Gemini cloud worker's own container (workers/gemini/Dockerfile)
     "server/geminiCloudWorkerMain.ts",
     // bundled by esbuild into every frame's srcdoc (src/frame-runtime/vitePlugin.ts)
@@ -17,23 +20,33 @@
     "vscode-extension/src/extension.ts",
     "chrome-extension/*.js",
     "scripts/**/*.{ts,mts,mjs}",
+    "addons/scripts/**/*.{ts,mts,mjs}",
     // the browser tests' fixture pages, built by tests/browser.ts through this config
     "tests/fixtures.vite.config.ts",
     "tests/fixtures/*.{html,ts}",
   ],
   "project": [
+    "actors/**/*.ts",
     "src/**/*.{ts,tsx,css,mdx}",
     "server/**/*.{ts,mjs}",
     "shared/**/*.ts",
     "cli/**/*.ts",
     "tests/**/*.{ts,tsx}",
+    "addons/{server,src,shared,tests,emails}/**/*.{tsx,ts,mjs}",
     "scripts/**/*.{ts,mts,mjs}",
+    "addons/scripts/**/*.{ts,mts,mjs}",
     "vscode-extension/src/**/*.ts",
     "chrome-extension/*.js",
   ],
   // An export only its own module uses is reported too: drop the `export` keyword instead.
   "ignoreExportsUsedInFile": false,
   "ignoreDependencies": [
+    // Optional integrations and deployment tools share the frozen install.
+    "ag-psd",
+    "fast-xml-parser",
+    "pptxgenjs",
+    "@figma/plugin-typings",
+    "terse-cli",
     // the VS Code extension host provides it at run time (types from @types/vscode)
     "vscode",
     // doop-storybook drives whichever of these the user's own project has installed
@@ -43,6 +56,7 @@
     "mcp-remote",
   ],
   "ignoreBinaries": [
+    "gs", // optional Ghostscript print preflight
     // system tools the CLI calls when present
     "diff",
     // @puppeteer/browsers' CLI (a puppeteer-core dependency), which CI installs Chrome with

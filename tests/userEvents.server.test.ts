@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { Client, startServer, type Server } from './harness.ts'
+import { Client, sharedServer, type Server } from './harness.ts'
 
 /**
  * GET /api/me/events end to end: a real server, a real stream, and the
@@ -9,7 +9,7 @@ import { Client, startServer, type Server } from './harness.ts'
 let server: Server
 
 beforeAll(async () => {
-  server = await startServer()
+  server = await sharedServer()
 }, 70_000)
 
 afterAll(() => server?.stop())

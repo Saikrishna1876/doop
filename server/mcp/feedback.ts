@@ -1,6 +1,16 @@
+import { isAgentsTask } from '../../shared/agentIdentity.ts'
 import * as actions from '../actions.ts'
 import type { Actor } from '../../shared/types.ts'
-import { whoseWork, type ToolContent } from './responses.ts'
+import type { ToolContent } from './responses.ts'
+
+/** Whose work a task is, as the agent reading about it should hear it: its
+ *  own, another agent's, or another agent going by its own name (two
+ *  people's agents may both be "Claude"). */
+function whoseWork(task: { agentName: string; agentKey?: string }, actor: Actor): string {
+  if (isAgentsTask(task, actor)) return 'your'
+  if (task.agentName === actor.name) return `another ${task.agentName}’s`
+  return `${task.agentName}’s`
+}
 
 /** Claimed feedback as an agent is handed it, by get_feedback and by the agent API
  *  (server/agentApi.ts): who asked, what for, and whose work it is about. */

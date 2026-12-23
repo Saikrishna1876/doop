@@ -1,0 +1,1 @@
+ALTER TABLE "frames" ADD COLUMN "asset_refs_pending" boolean;

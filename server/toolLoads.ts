@@ -1,4 +1,8 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { hasGuardedEdit } from './agentPropertyEdits.ts'
+import { isCompactCanvasView } from './canvasOverview.ts'
+import type { PageScope } from './canvasLifecycle.ts'
+import { loadOutlines } from './frameOutlines.ts'
 import { settleForRead } from './propagation.ts'
 import { store } from './store.ts'
 import { detached } from './journal.ts'
@@ -6,26 +10,84 @@ import { runOperation } from './workBudget.ts'
 import { WriteRefusedError } from './writeRefusal.ts'
 
 /** The canvases a tool call names: `canvas_id`, and the canvases of
- *  `frame_id` / `frame_ids`. */
-function argsCanvases(args: unknown): string[] {
-  if (!args || typeof args !== 'object') return []
+ *  `frame_id` / `frame_ids`, found in memory. The frames whose canvas is not
+ *  in memory are listed apart, for `withArgsCanvases` to find by their rows. */
+function argsCanvases(args: unknown): { canvasIds: Set<string>; unplaced: string[] } {
+  const canvasIds = new Set<string>()
+  const unplaced: string[] = []
+  if (!args || typeof args !== 'object') return { canvasIds, unplaced }
   const { canvas_id, frame_id, frame_ids } = args as Record<string, unknown>
-  const ids = new Set<string>()
-  if (typeof canvas_id === 'string') ids.add(canvas_id)
+  if (typeof canvas_id === 'string') canvasIds.add(canvas_id)
   for (const id of [frame_id, ...(Array.isArray(frame_ids) ? frame_ids : [])]) {
-    const canvasId = typeof id === 'string' ? store.getFrame(id)?.canvasId : undefined
-    if (canvasId) ids.add(canvasId)
+    if (typeof id !== 'string') continue
+    const canvasId = store.getFrame(id)?.canvasId
+    if (canvasId) canvasIds.add(canvasId)
+    else unplaced.push(id)
   }
-  return [...ids]
+  return { canvasIds, unplaced }
 }
+
+/** Tools that read the frame they name and no other. */
+const READS_ONE_FRAME = new Set([
+  'api frame.read',
+  'get_frame',
+  'get_frame_screenshot',
+  'inspect_frame',
+  'list_frame_versions',
+])
+
+/** Tools that write the frame they name and no other: they read it and the component mains
+ *  (`store.frameScope`). Deleting a frame looks through all of them for another copy of a main,
+ *  so it is not one of these. */
+const WRITES_ONE_FRAME = new Set([
+  'api frame.write',
+  'append_frame_html',
+  'edit_frame_html',
+  'restore_frame_version',
+  'set_frame_approval',
+  'set_frame_html',
+  'update_frame',
+])
+
+/** Tools that list the canvas's frames or components: what they say of a frame is on its row
+ *  (server/frameOutlines.ts). */
+const LISTS = new Set(['get_canvas', 'get_component', 'list_components'])
 
 /** Load the canvases a tool call names and hold them while `run` works, so
  *  tools keep reading the store synchronously and a slow one (an import
  *  waiting on another service) keeps its canvas (store.load, store.hold). */
 export async function withArgsCanvases<T>(args: unknown, run: () => T | Promise<T>, tool = ''): Promise<T> {
-  const canvasIds = argsCanvases(args)
-  await Promise.all(canvasIds.map((id) => store.load(id)))
-  const releases = canvasIds.map((id) => store.hold(id))
+  const named = argsCanvases(args)
+  /* a frame whose canvas left memory (or no such frame): found by its row, which opens its canvas */
+  for (const frameId of named.unplaced) {
+    const canvasId = (await store.openFrame(frameId))?.canvasId
+    if (canvasId) named.canvasIds.add(canvasId)
+  }
+  const canvasIds = [...named.canvasIds]
+  // A preview chooses one bounded slice after access has been checked.
+  const preview = tool === 'get_tokens' && !!args && typeof args === 'object' && 'impact_of' in args
+  // Ordinary instance updates still need the whole canvas.
+  const input = args as Record<string, unknown> | undefined
+  const indexOnly = tool === 'get_canvas' && isCompactCanvasView(input?.view)
+  const lists = LISTS.has(tool) && !indexOnly
+  const target = typeof input?.frame_id === 'string' ? input.frame_id : undefined
+  const targeted = READS_ONE_FRAME.has(tool) || (tool === 'update_instances' && hasGuardedEdit(input?.instances))
+  const scopeOn = (canvasId: string): PageScope | undefined => {
+    if (indexOnly) return { pages: [], frames: [] }
+    if (target === undefined) return undefined
+    if (targeted) return { pages: [], frames: [target] }
+    return WRITES_ONE_FRAME.has(tool) ? store.frameScope(canvasId, target) : undefined
+  }
+  await Promise.all(
+    canvasIds.map(async (id) => {
+      /* opened first: its components say which frames hold a main */
+      if (preview || !(await store.open(id))) return
+      if (lists) return loadOutlines(id)
+      const scope = scopeOn(id)
+      await (scope ? store.loadPages(id, scope.pages, scope.frames) : store.load(id))
+    }),
+  )
+  const releases = canvasIds.map((id) => store.hold(id, scopeOn(id)))
   try {
     /* a check right after a component change sees it, not the frame as it was queued */
     await settleForRead(tool, canvasIds)

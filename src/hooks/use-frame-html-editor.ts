@@ -22,7 +22,8 @@ function submit(session: EditorSession, id: string, change: { html: string; stat
   async function save() {
     try {
       const before = useStore.getState().canvas?.frames.find((f) => f.id === id)?.html
-      if (!session.disposed && before !== undefined) recordUpdate(id, { html: before }, { html: value })
+      if (!session.disposed && before !== undefined && frameHtmlReady(useStore.getState(), id))
+        recordUpdate(id, { html: before }, { html: value })
       const prior = writes.get(id)
       if (prior) await api.updateFrame(id, { html: value }, undefined, prior)
       else await api.updateFrame(id, { html: value })

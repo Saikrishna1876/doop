@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   duringFrameWrite: undefined as (() => Promise<unknown>) | undefined,
 }))
 vi.mock('../server/db/persist.ts', () => ({
+  frameCanvasId: async () => undefined,
   saveTask: () => {},
   saveFeedback: () => {},
   saveComment: (c: ElementComment) => {

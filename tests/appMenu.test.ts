@@ -149,6 +149,41 @@ describe('nativeStates', () => {
     expect(nativeStates().every(([, enabled, checked]) => !enabled && checked !== true)).toBe(true)
   })
 
+  it('keeps standalone placement commands that only change frame fields', async () => {
+    const { actionById, isEnabled } = await import('../src/lib/actions/registry')
+    const { standaloneSelector } = await import('../src/lib/layerTargets')
+    const prior = useStore.getState()
+    const shape = {
+      id: 'f1',
+      canvasId: 'c1',
+      html: '<body data-doop-canvas-element="true"><div data-doop-instance="card"><p data-doop-locked="true">Child</p></div></body>',
+    } as import('../shared/types').Frame
+    try {
+      setActionHost(stubHost())
+      useStore.setState({
+        canvas: {
+          id: 'c1',
+          name: 'Canvas',
+          createdAt: 0,
+          updatedAt: 0,
+          propertyWriter: 'server',
+          frames: [shape, { ...shape, id: 'f2' }],
+        },
+        selectedId: shape.id,
+        selectedIds: [shape.id, 'f2'],
+        selectedElement: { frameId: shape.id, selector: standaloneSelector(shape)! },
+      })
+      for (const id of ['align-left', 'rotate-right', 'round-to-pixel'])
+        expect(isEnabled(actionById(id)), id).toBe(true)
+      expect(isEnabled(actionById('flip-horizontal'))).toBe(false)
+      useStore.setState({ selectedElement: { frameId: shape.id, selector: 'p' } })
+      expect(isEnabled(actionById('toggle-locked'))).toBe(true)
+      expect(isEnabled(actionById('rotate-left'))).toBe(false)
+    } finally {
+      useStore.setState(prior, true)
+    }
+  })
+
   it('reports what a canvas allows and which toggles are on', () => {
     setActionHost(stubHost())
     useStore.setState({ rulers: true })

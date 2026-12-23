@@ -268,4 +268,5 @@ export const models: Catalog['models'] = {
   customTestPassed: '{model} 已正常返回工具调用，可以使用。',
   customSave: '保存',
   customAdd: '添加提供商',
+  cliAgentUnknownVersion: 'Doop 已找到 {agent}，但无法读取其版本。请检查 Doop 桌面端应用是否有更新，然后点击“刷新”。',
 }

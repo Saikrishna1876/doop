@@ -92,6 +92,65 @@ describe.skipIf(!findBrowserPath())('drawing on the canvas', { timeout: 30_000 }
     expect(saved).toMatchObject([source, other])
   })
 
+  it('drags selected frames together but picks a layer on a plain click', async () => {
+    const source = layerFrame(rectangle)
+    const other = { ...source, id: 'other', name: 'Other', x: 850 }
+    await seedFrames([source, other])
+    await page.evaluate(() => {
+      window.drawingHarness.viewport({ x: 40, y: 20, zoom: 1 })
+      window.drawingHarness.selectFrames(['layers', 'other'])
+    })
+    const rect = await visibleDrawing('Layers', '#rect')
+    await drag([rect.x + 40, rect.y + 40], [rect.x + 90, rect.y + 40])
+    await expect.poll(() => saved.map((f) => f.x)).toEqual([source.x + 50, other.x + 50])
+    expect(await page.evaluate(() => window.drawingHarness.state().selectedIds)).toEqual(['layers', 'other'])
+    await page.mouse.click(rect.x + 90, rect.y + 40)
+    await expect
+      .poll(() => page.evaluate(() => window.drawingHarness.state()), { timeout: 3000 })
+      .toMatchObject({
+        selectedIds: ['layers'],
+        selectedElement: { frameId: 'layers', selector: '#rect' },
+      })
+  })
+
+  it('still toggles layers with Shift inside one selected frame', async () => {
+    const second = rectangle.replace('id="rect"', 'id="second"').replace('left:50px', 'left:250px')
+    await seedFrames([layerFrame(rectangle + second)])
+    await page.evaluate(() => window.drawingHarness.viewport({ x: 40, y: 20, zoom: 1 }))
+    const a = await visibleDrawing('Layers', '#rect')
+    const b = await visibleDrawing('Layers', '#second')
+    await page.mouse.click(a.x + 40, a.y + 40)
+    await page.waitForFunction(() => window.drawingHarness.state().selectedElement?.selector === '#rect')
+    await page.keyboard.down('Shift')
+    await page.mouse.click(b.x + 40, b.y + 40)
+    await page.waitForFunction(() => window.drawingHarness.state().selectedElements.length === 2)
+    await page.mouse.click(a.x + 40, a.y + 40)
+    await page.keyboard.up('Shift')
+    await expect.poll(() => page.evaluate(() => window.drawingHarness.state().selectedElements)).toEqual(['#second'])
+  })
+
+  it.each(['doop:move-hit-result', 'doop:probe-result'] as const)(
+    'keeps a newer frame selection when a click receives a late %s',
+    async (reply) => {
+      const source = layerFrame(rectangle)
+      await seedFrames([source, { ...source, id: 'other', name: 'Other', x: 850 }])
+      await page.evaluate(() => window.drawingHarness.viewport({ x: 40, y: 20, zoom: 1 }))
+      const rect = await visibleDrawing('Layers', '#rect')
+      await holdReplies(reply)
+      await page.mouse.click(rect.x + 40, rect.y + 40)
+      await page.waitForFunction(() => !!window.heldReplies?.events.length)
+      await page.evaluate(async () => {
+        window.drawingHarness.selectFrames(['layers', 'other'])
+        window.releaseReplies()
+        await new Promise((resolve) => setTimeout(resolve, 350))
+      })
+      expect(await page.evaluate(() => window.drawingHarness.state())).toMatchObject({
+        selectedIds: ['layers', 'other'],
+        selectedElement: null,
+      })
+    },
+  )
+
   it.each(['svg', 'drawing'])('constrains a %s vertically when Shift is held before the drag', async (kind) => {
     const content =
       kind === 'svg'

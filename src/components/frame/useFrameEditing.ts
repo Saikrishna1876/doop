@@ -1,3 +1,4 @@
+import { linkedLayers } from '../../lib/layerTargets'
 import { setTextEditor, setOpenTextEdit } from '../../lib/textToolTarget'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Frame } from '../../../shared/types'
@@ -33,7 +34,7 @@ interface EditOptions {
   composed: string
   session: ReturnType<typeof useFrameEditSession>
   selection: ReturnType<typeof useFrameSelection>
-  elementMove: Pick<ReturnType<typeof useElementMove>, 'press' | 'cancel'>
+  elementMove: Pick<ReturnType<typeof useElementMove>, 'press'>
   setComposing: (value: boolean) => void
   clearHover: () => void
 }
@@ -115,7 +116,7 @@ export function useFrameEditing({
     cancelProbe()
     /* so would the double-click's own second press, when its hit test (asked
        with the group still picked) answers after this */
-    elementMove.cancel(press)
+    press?.cancel()
     useStore.getState().pickElement({ frameId: frame.id, selector: hit.selector })
     setProbe({ ...hit, point: at })
     return true
@@ -132,6 +133,7 @@ export function useFrameEditing({
     const live = state.canvas?.frames.find((f) => f.id === frame.id)
     if (
       !crop ||
+      linkedLayers(frame, [crop.selector]) ||
       request !== editRequest.current ||
       state.canvas?.id !== canvasId ||
       state.activePageId !== pageId ||
@@ -174,11 +176,15 @@ export function useFrameEditing({
     )
       return
     const request = ++editRequest.current
+    const press = elementMove.press()
     /* a double-click on a picked group goes into it, as in a design tool */
     if ('x' in where && (await enterGroup(where))) return
     const canvasId = useStore.getState().canvas?.id
     const pageId = useStore.getState().activePageId
     const path = await loadPathEdit(frame, where)
+    // The path can answer before the second press selects its frame. A later
+    // selection of the same frame must not revive a cancelled double-click.
+    if (path && !selected && press && !(await press.selectionHandled)) return
     const state = useStore.getState()
     const live = state.canvas?.frames.find((f) => f.id === frame.id)
     if (
@@ -193,6 +199,7 @@ export function useFrameEditing({
     )
       return
     if (path) {
+      if (linkedLayers(frame, [path.selector])) return
       select(frame.id)
       closePopovers()
       clearHover()
@@ -214,6 +221,7 @@ export function useFrameEditing({
     )
       return
     if (crop) {
+      if (linkedLayers(frame, [crop.selector])) return
       select(frame.id)
       closePopovers()
       clearHover()
@@ -250,7 +258,14 @@ export function useFrameEditing({
     iframeRef.current?.focus({ preventScroll: true })
     /* the point goes along so the runtime edits the text under it straight
        away, all of it selected, as a double-click does in Figma */
-    postToFrame(iframeRef.current?.contentWindow, { type: 'doop:edit', on: true, x: at?.x, y: at?.y, caret })
+    postToFrame(iframeRef.current?.contentWindow, {
+      type: 'doop:edit',
+      on: true,
+      x: at?.x,
+      y: at?.y,
+      caret,
+      protectInstances: !!useStore.getState().canvas?.propertyWriter,
+    })
   }
   /* focus held by the frame's document (a text edit) comes back to the page,
      so the canvas's keyboard shortcuts hear the next key */

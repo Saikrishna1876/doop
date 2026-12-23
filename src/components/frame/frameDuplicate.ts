@@ -1,7 +1,7 @@
 import { editorSession } from '../../lib/editorSession'
 import { frontOf } from '../../../shared/frameStack'
 import type { Frame } from '../../../shared/types'
-import { api } from '../../lib/api'
+import { createFrameCopies } from '../../lib/copiedFrames'
 import { recordCreates, trackSave } from '../../lib/history'
 import { posthog } from '../../lib/posthog'
 import { useStore } from '../../lib/store'
@@ -97,16 +97,18 @@ export function createDragCopies(frames: Frame[], group: { id: string; orig: Rec
     /* tracked whole, through the history entry: an undo pressed while
            the copies are still on their way waits for them, then undoes them */
     trackSave(
-      Promise.allSettled(
-        dropping.map(({ rect, srcFrame }) =>
-          api.createFrame(srcFrame.canvasId, {
+      createFrameCopies(
+        dropping.map(({ rect, srcFrame }) => ({
+          canvasId: srcFrame.canvasId,
+          sourceId: srcFrame.id,
+          frame: {
             name: srcFrame.name,
             html: srcFrame.html,
             ...(srcFrame.rotation ? { rotation: srcFrame.rotation } : {}),
             ...rect,
-          }),
-        ),
-      ).then((results) => {
+          },
+        })),
+      ).then(({ results, retryHtml }) => {
         if (session.disposed) {
           for (const copy of dropping) ephemeralFrames.delete(copy.temp)
           return
@@ -120,7 +122,8 @@ export function createDragCopies(frames: Frame[], group: { id: string; orig: Rec
             if (now.canvas?.id === d.srcFrame.canvasId) {
               created.push(result.value)
               /* the new frame first, then its stand-in out: one repaint */
-              now.upsertFrame(result.value)
+              const liveCopy = now.canvas.frames.find((f) => f.id === result.value.id)
+              if (!liveCopy || liveCopy.updatedAt < result.value.updatedAt) now.upsertFrame(result.value)
             }
             dropTemp(d.temp)
           } else {
@@ -149,7 +152,7 @@ export function createDragCopies(frames: Frame[], group: { id: string; orig: Rec
         })
         if (created.length) {
           posthog.capture('frame_duplicated', { via: 'drag' })
-          recordCreates(created)
+          recordCreates(created, retryHtml)
           const after = useStore.getState()
           const sameSelection =
             after.selectedIds.length === selectionAtRelease.length &&

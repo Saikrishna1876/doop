@@ -98,7 +98,7 @@ export function CanvasSearchModal({
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-body font-medium text-ink">{c.name}</span>
                 <span className="mt-px block text-caption text-ink-faint">
-                  {t('rail.frameCount', { count: c.frameCount })} · {t('rail.edited', { time: timeAgo(c.updatedAt) })}
+                  {t('rail.edited', { time: timeAgo(c.updatedAt) })}
                   {c.shared ? ` · ${t('rail.sharedWithYou')}` : ''}
                 </span>
               </span>

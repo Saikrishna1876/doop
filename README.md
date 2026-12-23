@@ -52,7 +52,7 @@ Doop Agent runs on **GPT, Claude, Gemini, DeepSeek, Kimi, Mistral or Qwen** mode
 - **True multiplayer** — live cursors, presence, follow mode, per-frame editing indicators,
   undo/redo, threaded comments on elements or the canvas, and an activity feed, all over one
   WebSocket room.
-- **Design memory** — pin exemplar frames, capture decisions, and let the distiller propose durable
+- **Design memory** — capture decisions and let the distiller propose durable
   style rules that every agent follows.
 - **Private by default** — invite collaborators by email or share a link that can view, comment
   or edit; agents inherit exactly their human's access.
@@ -796,6 +796,40 @@ This is the short list a self-hoster usually touches:
 | iOS push           | `DOOP_APNS_TEAM_ID`, `DOOP_APNS_KEY_ID`, `DOOP_APNS_PRIVATE_KEY`, `DOOP_APNS_BUNDLE_ID`                                                                              | No Live Activity pushes; the app polls                                             |
 | Gemini cloud pilot | `DOOP_GEMINI_CLOUD_WORKERS` ([pilot guide](docs/gemini-cloud-pilot.md))                                                                                              | Off                                                                                |
 
+### Optional canvas actors
+
+Doop stores canvases in Postgres or the embedded PGlite database by default. An opted-in
+account's new canvases can keep frames, component definitions, revisions and tokens in a
+Durable Actor. Postgres still holds pages, history and permissions. Existing canvases stay where
+they are.
+
+1. Run `bun run dev` and sign up locally. Stop the server before using the flags command with
+   PGlite, which can only be opened by one process at a time.
+2. Run `bun run flags enable canvas-actors editor@example.com` with the account's email.
+3. Run `bun run dev:actors` and create a canvas. The launcher starts a local runtime on port
+   7100 and keeps its state in `data/actors`. Back up this directory along with the database.
+   Set `DOOP_ACTORS_PORT` or `DOOP_ACTORS_DATA_DIR` to change those defaults.
+
+For an existing runtime, set `DURABLE_ACTORS_CONTROL_PLANE_URL`, `DURABLE_ACTORS_PROJECT_ID`
+and `DURABLE_ACTORS_API_KEY` on the server. Use HTTPS for remote connections. The browser
+needs WebSocket access to the runtime. Keep the project key on the server.
+
+With a runtime configured, set `CANVAS_ACTORS_SIGNUP_CAP` to enroll new accounts automatically.
+Enrollment stops when this many accounts have the flag, including those enabled by hand.
+The default is `0`. Lowering the cap leaves existing accounts and canvases unchanged.
+
+`bun run flags disable canvas-actors editor@example.com` stops assigning actors to new
+canvases. To move the account's existing actor canvases back to Postgres too, stop the server,
+keep the same runtime configuration and run `bun run actors:move-back editor@example.com`.
+When `DATABASE_URL` is set, you must also set `DURABLE_ACTORS_CONTROL_PLANE_URL` to the runtime
+that holds the canvases. The command only starts a local runtime automatically for the embedded database.
+Wait for the command to finish before restarting the server. Keep the runtime available while
+any account still has actor canvases.
+
+Run `bun run actors:check` to check the generated client, `bun run actors:generate` to refresh
+it, and `bun run test:actors -- tests/canvasActors.server.test.ts` for an isolated end-to-end
+test. The generated client includes the [Durable Actors license](generated/actors/LICENSE.md).
+
 ## Connect an AI agent
 
 The MCP endpoint (streamable HTTP, stateless) is at:
@@ -893,7 +927,7 @@ doop login                             # approve in the browser; in CI set DOOP_
 doop link --create "Onboarding v2"     # or an existing canvas: its id, name or URL
 doop pull                              # frames -> designs/*.html
 doop push                              # changed files -> the canvas, live
-doop screenshot designs/hero.html      # prints the path of a PNG
+doop screenshot designs/hero.html      # prints the path to the frame JPEG
 doop wait                              # blocks until a person leaves feedback
 ```
 
@@ -987,7 +1021,7 @@ read-only / destructive / idempotent annotations; the server registers no MCP pr
 | `delete_frame`           | Remove a frame                                                                                                      |
 | `list_frame_versions`    | Earlier states of a frame, newest first, with author and time                                                       |
 | `restore_frame_version`  | Put a frame back to an earlier state; the replaced design is kept as a version                                      |
-| `get_frame_screenshot`   | Render the frame headlessly and return a PNG — lets agents _see_ and iterate on their design                        |
+| `get_frame_screenshot`   | Render the frame as a JPEG so the agent can inspect it and refine the design                                        |
 | `export_frame`           | PNG/JPG URLs that re-render when the design changes, or a vector PDF                                                |
 | **Prototypes**           |                                                                                                                     |
 | `get_prototype`          | Each page's flow start and every interaction (trigger, action, target), flagging links to missing frames            |
@@ -1003,7 +1037,6 @@ read-only / destructive / idempotent annotations; the server registers no MCP pr
 | `list_guidelines`        | List a canvas's style guides (brand rules, style recipes) with one-line summaries                                   |
 | `get_guidelines`         | Read one style guide in full — the rules every frame on the canvas must follow                                      |
 | `set_guidelines`         | Write or revise a style guide (versioned, with history)                                                             |
-| `get_reference`          | Read a frame a human pinned as a "more like this" style reference                                                   |
 | `save_decision`          | Record a design decision so later agents don't re-litigate it; feeds the distiller                                  |
 | **Assets & inspiration** |                                                                                                                     |
 | `search_images`          | Stock photo search (Pexels) — returns thumbnails the agent picks from                                               |
@@ -1148,17 +1181,17 @@ better-auth session cookie (agents use [MCP](#connect-an-ai-agent) instead), and
 applies the same canvas access rules. Route handlers live in
 [`server/index.ts`](server/index.ts) plus the routers it mounts.
 
-| Prefix                                                      | What it covers                                                                                                                           |
-| ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `/api/canvases`                                             | Canvases and their members, pages, flow start, guides, guidelines, references, cards, comments, imports, sync keys, assets, `export.pdf` |
-| `/api/frames`                                               | Frames: edit, stream (`/append`), versions and restore, approval, comments, `screenshot.png`                                             |
-| `/api/comments`, `/api/tasks`, `/api/feedback`              | Replies, resolve and retry; task feedback                                                                                                |
-| `/api/workspaces`, `/api/billing`                           | Workspaces, people, roles, Stripe checkout                                                                                               |
-| `/api/automations`, `/api/integrations`, `/api/webhooks`    | Automations, connected tools, outbound webhooks                                                                                          |
-| `/api/model-account`, `/api/image-model`, `/api/agent-keys` | Model accounts and their catalogs, the image model, agent keys                                                                           |
-| `/api/community`, `/api/admin`, `/api/notifications`        | The gallery, instance admin, comment-email preferences                                                                                   |
-| `/i/<frameId>.png`, `/a/<id>.<ext>`, `/u/<token>`           | Public live frame images, stored assets, single-use upload tickets (15 minutes, 5 MB)                                                    |
-| `/ingest/<key>`, `/stripe/webhook`, `/healthz`              | Design-sync captures, Stripe events, health check                                                                                        |
+| Prefix                                                      | What it covers                                                                                                               |
+| ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `/api/canvases`                                             | Canvases and their members, pages, flow start, guides, guidelines, cards, comments, imports, sync keys, assets, `export.pdf` |
+| `/api/frames`                                               | Frames: edit, stream (`/append`), versions and restore, approval, comments, `screenshot.png`                                 |
+| `/api/comments`, `/api/tasks`, `/api/feedback`              | Replies, resolve and retry; task feedback                                                                                    |
+| `/api/workspaces`, `/api/billing`                           | Workspaces, people, roles, Stripe checkout                                                                                   |
+| `/api/automations`, `/api/integrations`, `/api/webhooks`    | Automations, connected tools, outbound webhooks                                                                              |
+| `/api/model-account`, `/api/image-model`, `/api/agent-keys` | Model accounts and their catalogs, the image model, agent keys                                                               |
+| `/api/community`, `/api/admin`, `/api/notifications`        | The gallery, instance admin, comment-email preferences                                                                       |
+| `/i/<frameId>.png`, `/a/<id>.<ext>`, `/u/<token>`           | Public live frame images, stored assets, single-use upload tickets (15 minutes, 5 MB)                                        |
+| `/ingest/<key>`, `/stripe/webhook`, `/healthz`              | Design-sync captures, Stripe events, health check                                                                            |
 
 The realtime protocol is plain JSON over `/ws`, one room per canvas; its message types are in
 [`shared/types.ts`](shared/types.ts).

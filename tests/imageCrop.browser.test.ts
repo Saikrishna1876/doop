@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { Page } from 'puppeteer-core'
+import { chooseSizing } from './imageSizing'
 import sharp from 'sharp'
 import { findBrowserPath, renderFrame } from '../server/screenshot'
+import { store } from '../server/store.ts'
 import { fixtureUrl, pagePerTest } from './browser'
 import type { Frame } from '../shared/types'
 
@@ -24,6 +26,9 @@ const PHOTO_2X1 =
       '<rect x="100" y="0" width="100" height="100" fill="#3b82f6"/>' +
       '</svg>',
   )
+
+/* the server render at the end composes the frame with its canvas's styles */
+store.init([{ id: 'c', name: 'Crop', createdAt: 0, updatedAt: 0, frames: [] }])
 
 describe.skipIf(!findBrowserPath())('image crop mode', () => {
   const pages = pagePerTest()
@@ -142,13 +147,13 @@ describe.skipIf(!findBrowserPath())('image crop mode', () => {
 
   it('opens crop mode from the Image popover Sizing menu on a background-image and applies on click outside', async () => {
     const frame = await seed(
-      `<!doctype html><html><head></head><body style="margin:0"><div id="hero" style="width:160px;height:120px;background-image:url('${PHOTO_2X1}');background-size:cover;background-position:50% 50%;background-repeat:no-repeat"></div></body></html>`,
+      `<!doctype html><html><head></head><body style="margin:0"><div id="hero" style="width:160px;height:120px;background-image:-webkit-cross-fade(linear-gradient(transparent,transparent),url('${PHOTO_2X1}'),0.6);background-size:cover;background-position:50% 50%;background-repeat:no-repeat"></div></body></html>`,
       { select: '#hero' },
     )
     await page.waitForSelector('[aria-label="Image fill"]')
     await page.click('[aria-label="Image fill"]')
     await page.waitForSelector('[aria-label="Image sizing"]')
-    await page.select('[aria-label="Image sizing"]', 'crop')
+    await chooseSizing(page, 'Crop')
     await page.waitForSelector('[data-crop-editor]')
 
     // Zoom SE corner outward so background-size switches to % auto, then click outside to apply
@@ -165,6 +170,7 @@ describe.skipIf(!findBrowserPath())('image crop mode', () => {
     await page.mouse.click(10, 10)
     await page.waitForSelector('[data-crop-editor]', { hidden: true })
     await expect.poll(() => saved.html).toMatch(/background-size:\s*[\d.]+%/)
+    expect(saved.html).toMatch(/cross-fade.*0\.6\)/)
     expect(saved.html).not.toContain('data-v-crop-bg-hidden')
 
     // Single undo step restores background-size: cover
@@ -217,7 +223,7 @@ describe.skipIf(!findBrowserPath())('image crop mode', () => {
     await page.waitForSelector('[aria-label="Image sizing"]')
 
     // Enter crop mode via the Sizing menu and verify crop box matches the content-box (160 - 32 = 128, 120 - 32 = 88)
-    await page.select('[aria-label="Image sizing"]', 'crop')
+    await chooseSizing(page, 'Crop')
     await page.waitForSelector('[data-crop-box]')
     const cropBox = await page.$eval('[data-crop-box]', (el) => {
       const r = el.getBoundingClientRect()
@@ -235,10 +241,8 @@ describe.skipIf(!findBrowserPath())('image crop mode', () => {
     )
     await page.waitForSelector('[aria-label="Image fill"]')
     await page.click('[aria-label="Image fill"]')
-    await page.waitForFunction(
-      () => document.querySelector<HTMLSelectElement>('[aria-label="Image sizing"]')?.value === 'crop',
-    )
-    await page.select('[aria-label="Image sizing"]', 'contain')
+    await page.waitForFunction(() => document.querySelector('[aria-label="Image sizing"]')?.textContent === 'Crop')
+    await chooseSizing(page, 'Fit')
     await frame.waitForFunction(() => {
       const style = getComputedStyle(document.querySelector('#photo')!)
       return style.objectFit === 'contain' && style.objectPosition === '50% 50%'
@@ -272,7 +276,7 @@ describe.skipIf(!findBrowserPath())('image crop mode', () => {
     await page.waitForSelector('[aria-label="Image fill"]')
     await page.click('[aria-label="Image fill"]')
     await page.waitForSelector('[aria-label="Image sizing"]')
-    await page.select('[aria-label="Image sizing"]', 'cover')
+    await chooseSizing(page, 'Fill')
     await frame.waitForFunction(() => {
       const img = document.querySelector('img')!
       const style = getComputedStyle(img)
@@ -306,7 +310,7 @@ describe.skipIf(!findBrowserPath())('image crop mode', () => {
     await page.waitForSelector('[aria-label="Image sizing"]')
 
     // Open crop mode on inline !important background -> live background must be hidden while cropping
-    await page.select('[aria-label="Image sizing"]', 'crop')
+    await chooseSizing(page, 'Crop')
     await page.waitForSelector('[data-crop-editor]')
     await frame.waitForFunction(() => getComputedStyle(document.querySelector('#hero')!).backgroundImage === 'none')
 

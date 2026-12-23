@@ -128,7 +128,7 @@ function ThreadRow({ thread }: { thread: CommentThreadGroup }) {
       s.setActivePage(root.pageId)
       s.requestFlyToPoint(root.x, root.y)
     }
-    if (!resolved) s.requestOpenThread(root.id)
+    if (!resolved) s.setOpenCommentThread(root.id)
   }
 
   async function reply() {
@@ -184,7 +184,10 @@ function ThreadRow({ thread }: { thread: CommentThreadGroup }) {
               </span>
               <b className="truncate font-medium text-ink">{root.from}</b>
             </span>
-            <span className="text-caption text-ink-faint tabular-nums">{timeAgo(root.at)}</span>
+            <span className="text-caption text-ink-faint tabular-nums">
+              {root.editedAt && <>{t('stage.commentEdited')} · </>}
+              {timeAgo(root.at)}
+            </span>
             {/* open threads clamp (the pin shows the whole conversation); a
             resolved one has no pin to open, so it reads in full here */}
             <span className={cn('col-span-2 min-w-0 break-words pl-[22px] text-ink-soft', !resolved && 'line-clamp-3')}>
@@ -229,7 +232,10 @@ function ThreadRow({ thread }: { thread: CommentThreadGroup }) {
               <li key={reply.id}>
                 <div className="flex items-center justify-between gap-2">
                   <span className="truncate font-medium text-ink">{reply.from}</span>
-                  <span className="shrink-0 text-caption text-ink-faint">{timeAgo(reply.at)}</span>
+                  <span className="shrink-0 text-caption text-ink-faint">
+                    {reply.editedAt && <>{t('stage.commentEdited')} · </>}
+                    {timeAgo(reply.at)}
+                  </span>
                 </div>
                 <p className="whitespace-pre-wrap break-words">
                   <MentionText text={reply.text} />

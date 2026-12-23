@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { Client, startServer, type Server } from './harness.ts'
+import { Client, sharedServer, type Server } from './harness.ts'
 
 /**
  * Integration tests for the canvas access model, run against the REAL server
@@ -12,7 +12,7 @@ let server: Server
 let BASE: string
 
 beforeAll(async () => {
-  server = await startServer()
+  server = await sharedServer()
   BASE = server.base
 }, 70_000)
 
@@ -116,7 +116,7 @@ describe('canvas access model', () => {
   })
 
   it('signs up three accounts and creates a canvas with a frame', async () => {
-    await owner.signUp('owner@test.dev', 'Owner')
+    await owner.signUp('access-owner@test.dev', 'Owner')
     await invited.signUp('invited@test.dev', 'Invited')
     await stranger.signUp('stranger@test.dev', 'Stranger')
     invitedId = (await (await invited.get('/api/me')).json()).id
@@ -152,7 +152,6 @@ describe('canvas access model', () => {
         })
       ).status,
     ).toBe(200)
-    expect((await owner.post(`/api/canvases/${canvasId}/references`, { frameId })).status).toBe(200)
   })
 
   it('is private by default: non-owners are blocked everywhere', async () => {
@@ -180,7 +179,7 @@ describe('canvas access model', () => {
 
     const people = await (await owner.get(`/api/canvases/${canvasId}/members`)).json()
     expect(people.map((p: { email: string; owner: boolean }) => [p.email, p.owner])).toEqual([
-      ['owner@test.dev', true],
+      ['access-owner@test.dev', true],
       ['invited@test.dev', false],
     ])
   })
@@ -219,11 +218,6 @@ describe('canvas access model', () => {
     expect(copy.frames.map((frame: { canvasId: string }) => frame.canvasId)).toEqual([copy.id, copy.id])
     expect(copy.frames.map((frame: { id: string }) => frame.id)).not.toContain(frameId)
     expect(copy.guidelines).toMatchObject([{ name: 'brand', markdown: 'Use the brand blue.', title: 'Brand' }])
-    expect(copy.references).toHaveLength(1)
-    expect(copy.references[0].id).not.toBe(
-      (await (await owner.get(`/api/canvases/${canvasId}`)).json()).references[0].id,
-    )
-    expect(copy.references[0].frameId).toBe(copy.frames.find((frame: { name: string }) => frame.name === 'F1').id)
     const copiedImage = copy.frames.find((frame: { name: string }) => frame.name === 'F1')
     expect(copiedImage.html).toMatch(/<img src="http:\/\/localhost:\d+\/a\/[A-Za-z0-9_-]+\.png"/)
     const copiedAsset = await fetch(copiedImage.html.match(/src="([^"]+)"/)![1])

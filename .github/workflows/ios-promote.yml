@@ -1,0 +1,82 @@
+# Submit an already tested build when the release archive cannot be signed.
+# Run on main with the numeric Actions run ID from the successful TestFlight upload.
+name: Submit iOS TestFlight build
+run-name: App Review from TestFlight run ${{ inputs.run_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'iOS Release run ID to submit for automatic release after approval'
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      commit: ${{ steps.upload.outputs.commit }}
+      tag: ${{ steps.upload.outputs.tag }}
+      build: ${{ steps.upload.outputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Match the successful TestFlight upload to the current release
+        id: upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          version=$(cat ios/version.txt)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="ios-v$version"
+          release=$(git rev-parse "refs/tags/$tag^{commit}")
+          git merge-base --is-ancestor "$release" "$GITHUB_SHA"
+
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" | jq -er '
+            select(.path == ".github/workflows/ios-release.yml" and .event == "push" and
+                   .head_repository.full_name == env.GITHUB_REPOSITORY and .conclusion == "success")
+            | [.head_branch, .head_sha, .run_number] | @tsv')
+          read -r candidate sha build <<< "$run"
+          [[ "$candidate" == "$tag-testflight."* && "${candidate#"$tag-testflight."}" =~ ^[0-9]+$ ]]
+          [[ "$build" =~ ^[1-9][0-9]*$ ]]
+          test "$(git rev-parse "refs/tags/$candidate^{commit}")" = "$sha"
+          # A squash merge changes the commit ID. Every tracked file must still match.
+          test "$(git rev-parse "$sha^{tree}")" = "$(git rev-parse "$release^{tree}")"
+          echo "Verified $tag build $build from $candidate ($sha)"
+          printf 'commit=%s\ntag=%s\nbuild=%s\n' "$release" "$tag" "$build" >> "$GITHUB_OUTPUT"
+
+  review:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: ios-release
+    concurrency: ios-app-review
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+      - name: Submit the verified build for automatic release after approval
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+          BUILD: ${{ needs.verify.outputs.build }}
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+        run: |
+          GITHUB_REF="refs/tags/$TAG" GITHUB_RUN_NUMBER="$BUILD" node scripts/ios-review.ts --submit

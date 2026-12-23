@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { Client, startServer, type Server } from './harness.ts'
+import { Client, sharedServer, type Server } from './harness.ts'
 
 /**
  * Agent keys: the account-scoped bearer credentials headless MCP clients
@@ -11,7 +11,7 @@ let server: Server
 let BASE: string
 
 beforeAll(async () => {
-  server = await startServer()
+  server = await sharedServer()
   BASE = server.base
 }, 70_000)
 

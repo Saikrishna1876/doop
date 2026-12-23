@@ -1,14 +1,13 @@
-import { PGlite } from '@electric-sql/pglite'
+import type { PGlite } from '@electric-sql/pglite'
 import { eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
-import { migrate } from 'drizzle-orm/pglite/migrator'
-import { fileURLToPath } from 'node:url'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import type { Db } from '../server/db/index.ts'
 import * as schema from '../server/db/schema.ts'
 import { resealSecrets } from '../server/secretBackfill.ts'
 import { isSealed, needsReseal, open, seal, sealedKeyId } from '../server/secretBox.ts'
 import { stubEnv, unstubAllEnvs } from './envStub.ts'
+import { migratedPglite } from './support/pgliteSnapshot.ts'
 
 const KEY_A = `a:${Buffer.alloc(32, 1).toString('base64')}`
 const KEY_B = `b:${Buffer.alloc(32, 2).toString('base64')}`
@@ -70,13 +69,12 @@ describe('seal / open', () => {
 })
 
 describe('sealed columns', () => {
-  const client = new PGlite()
-  const db = drizzle(client, { schema }) as unknown as Db
+  let client: PGlite
+  let db: Db
 
   beforeAll(async () => {
-    await migrate(drizzle(client, { schema }), {
-      migrationsFolder: fileURLToPath(new URL('../server/db/migrations', import.meta.url)),
-    })
+    client = await migratedPglite()
+    db = drizzle(client, { schema }) as unknown as Db
   }, 60_000)
   afterAll(() => client.close())
 
@@ -127,6 +125,25 @@ describe('sealed columns', () => {
       'sk-legacy',
       'sk-two',
     ])
+    expect(await resealSecrets(db)).toEqual({ resealed: 0, failed: 0 })
+  })
+  it('keeps connected accounts usable when the previous encryption key is retired', async () => {
+    stubEnv('SECRETS_ENCRYPTION_KEYS', KEY_A)
+    await db.insert(schema.integrations).values({
+      id: 'rotating',
+      userId: 'owner',
+      provider: 'example',
+      accessToken: 'access',
+      refreshToken: 'refresh',
+      accounts: [],
+      connectedAt: 1,
+      updatedAt: 1,
+    })
+    stubEnv('SECRETS_ENCRYPTION_KEYS', [KEY_B, KEY_A].join(','))
+    expect((await resealSecrets(db)).failed).toBe(0)
+    stubEnv('SECRETS_ENCRYPTION_KEYS', KEY_B)
+    const [row] = await db.select().from(schema.integrations).where(eq(schema.integrations.id, 'rotating'))
+    expect(row).toMatchObject({ accessToken: 'access', refreshToken: 'refresh' })
     expect(await resealSecrets(db)).toEqual({ resealed: 0, failed: 0 })
   })
 })

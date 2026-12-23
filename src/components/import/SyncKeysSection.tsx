@@ -1,15 +1,17 @@
 import { useEffect, useState } from 'react'
-import { api, ApiError, type SyncKeyInfo } from '../../lib/api'
+import { api, ApiError, errorMessage, type SyncKeyInfo } from '../../lib/api'
 import { AppIcon } from '../ui/brand-mark'
 import { ImportStepFooter, ImportStepHeader } from '../ImportSources'
 import { posthog } from '../../lib/posthog'
 import { Button } from '../ui/button'
-import { CopyIcon, XIcon } from '../ui/icons'
+import { AlertIcon, CopyIcon, XIcon } from '../ui/icons'
 import { Input } from '../ui/input'
 import { Field } from '../ui/field'
 import { Note } from '../ui/note'
 import { Textarea } from '../ui/textarea'
 import { useT } from '../../lib/i18n'
+import { cn } from '../../lib/utils'
+import { errorNoteCls } from './notes'
 
 /* Design sync: mint write-only snippet keys so an app pushes its live screens
    onto this canvas — the import path for products behind SSO/VPN where the
@@ -19,7 +21,8 @@ export function SyncKeysSection({ canvasId, onBack }: { canvasId: string; onBack
   const [keys, setKeys] = useState<SyncKeyInfo[] | null>(null)
   const [name, setAppName] = useState('')
   const [busy, setBusy] = useState(false)
-  const [copiedId, setCopiedId] = useState<string | null>(null)
+  const [copy, setCopy] = useState<{ id: string; status: 'pending' | 'copied' | 'failed' } | null>(null)
+  const [error, setError] = useState<string | null>(null)
   /* keys are owner/member-only (durable access) — link-edit visitors get a
      403 and shouldn't see the section at all */
   const [forbidden, setForbidden] = useState(false)
@@ -41,27 +44,49 @@ export function SyncKeysSection({ canvasId, onBack }: { canvasId: string; onBack
   async function create() {
     if (busy || !name.trim()) return
     setBusy(true)
+    setError(null)
     try {
       const key = await api.createSyncKey(canvasId, name.trim())
       setKeys((k) => [key, ...(k ?? [])])
       setAppName('')
       posthog.capture('sync_key_created')
     } catch (e) {
-      console.error(e)
+      setError(errorMessage(e, t('canvas.createKeyFailed')))
     }
     setBusy(false)
   }
 
-  function revoke(keyId: string) {
-    api.deleteSyncKey(canvasId, keyId).catch(console.error)
-    setKeys((k) => k?.filter((x) => x.id !== keyId) ?? null)
+  /* off the list at once; a key the server did not revoke still works, so it comes back and says so */
+  function revoke(key: SyncKeyInfo) {
+    setError(null)
+    setKeys((k) => k?.filter((x) => x.id !== key.id) ?? null)
+    api.deleteSyncKey(canvasId, key.id).catch((e: unknown) => {
+      setKeys((k) => (k?.some((x) => x.id === key.id) ? k : [key, ...(k ?? [])]))
+      setError(errorMessage(e, t('canvas.revokeKeyFailed')))
+    })
   }
 
+  useEffect(() => {
+    if (!copy || copy.status === 'pending') return
+    const timer = setTimeout(() => setCopy(null), 1500)
+    return () => clearTimeout(timer)
+  }, [copy])
+
   async function copySnippet(key: SyncKeyInfo) {
-    await navigator.clipboard.writeText(snippetFor(key.secret))
-    setCopiedId(key.id)
-    setTimeout(() => setCopiedId(null), 1500)
+    const attempt = { id: key.id, status: 'pending' } as const
+    setCopy(attempt)
+    let status: 'copied' | 'failed'
+    try {
+      await navigator.clipboard.writeText(snippetFor(key.secret))
+      status = 'copied'
+    } catch {
+      status = 'failed'
+    }
+    // A permission prompt can outlast a newer click, even on the same snippet.
+    setCopy((current) => (current === attempt ? { id: key.id, status } : current))
   }
+
+  const failedId = copy?.status === 'failed' ? copy.id : null
 
   if (forbidden) {
     return (
@@ -99,14 +124,14 @@ export function SyncKeysSection({ canvasId, onBack }: { canvasId: string; onBack
               className="-mr-1.5 hover:bg-accent-ink/10 hover:text-accent-ink"
               title={t('canvas.revokeKey')}
               aria-label={t('canvas.revokeKey')}
-              onClick={() => revoke(k.id)}
+              onClick={() => revoke(k)}
             >
               <XIcon size={14} />
             </Button>
           </div>
           <div className="relative">
             <Textarea
-              className="resize-none border-line-soft bg-ink/[0.04] py-2 pl-2.5 pr-[84px] font-mono text-caption/normal text-ink-faint focus:border-line focus:text-ink focus:ring-0 md:text-caption/normal [word-break:break-all]"
+              className="resize-none border-line-soft bg-ink/[0.04] py-2 pl-2.5 pr-24 font-mono text-caption/normal text-ink-faint focus:border-line focus:text-ink focus:ring-0 md:text-caption/normal [word-break:break-all]"
               readOnly
               rows={4}
               value={snippetFor(k.secret)}
@@ -114,11 +139,21 @@ export function SyncKeysSection({ canvasId, onBack }: { canvasId: string; onBack
             />
             <Button
               size="sm"
-              className="absolute top-3 right-3.5 gap-1.5 bg-surface px-2.5"
+              className={cn(
+                'absolute top-3 right-3.5 w-18 gap-1.5 bg-surface px-1',
+                failedId === k.id && 'border-accent-ink/30 bg-accent-ink/10 text-accent-ink',
+              )}
+              aria-live="polite"
+              aria-label={failedId === k.id ? t('canvas.copyFailed') : undefined}
               onClick={() => copySnippet(k)}
             >
-              {copiedId === k.id ? (
+              {copy?.id === k.id && copy.status === 'copied' ? (
                 t('canvas.copiedBang')
+              ) : failedId === k.id ? (
+                <>
+                  <AlertIcon className="size-3.5" />
+                  {t('canvas.copyFailedShort')}
+                </>
               ) : (
                 <>
                   <CopyIcon className="size-3.5" />
@@ -145,6 +180,7 @@ export function SyncKeysSection({ canvasId, onBack }: { canvasId: string; onBack
             {t('canvas.createKey')}
           </Button>
         </div>
+        {error && <p className={errorNoteCls}>{error}</p>}
       </Field>
       <ol className="mt-3 flex flex-col divide-y divide-line-soft rounded-pill border border-line">
         {[

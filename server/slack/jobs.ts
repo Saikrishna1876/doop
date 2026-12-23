@@ -256,7 +256,7 @@ async function dispatch(session: Session) {
         'Connect a model account in Doop Settings or restore your task allowance, then mention @Doop again.',
       )
     const now = Date.now()
-    const existing = session.followUp && session.canvasId ? store.getCanvas(session.canvasId) : undefined
+    const existing = session.followUp && session.canvasId ? await store.open(session.canvasId) : undefined
     if (session.followUp && (!existing || existing.ownerId !== session.userId))
       throw new Error('The design canvas for this thread is gone. Start a new request with @Doop.')
     const canvas: Canvas = existing ?? {

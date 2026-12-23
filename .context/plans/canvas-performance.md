@@ -9,7 +9,7 @@ their pull requests are worked out when the step starts, against the new baselin
 ## Every pull request
 
 - One cause, small enough to read in one sitting.
-- Opens with plain words: the problem, the fix and the trade-offs, through a scenario ("zoom out on Kevin's canvas
+- Opens with plain words: the problem, the fix and the trade-offs, through a scenario ("zoom out on the sample canvas
   and …").
 - The `bun run bench:canvas` table for `main` and the branch. Quick mode while working; full mode once the change is
   mature, pasted in the description.
@@ -28,14 +28,14 @@ their pull requests are worked out when the step starts, against the new baselin
      and server, on free ports and a throwaway database, never `data/pg`.
    - **The browser:** a real Chrome window, not headless, with frames out of process as Chrome, Edge and the desktop
      apps run them (puppeteer's defaults put them in process, which changes the numbers completely).
-   - **Canvases:** a copy of Kevin's canvas (`/c/pAEZOg2hMg`, read through the Doop MCP, its images and fonts served
+   - **Canvases:** a copy of the sample canvas (read through the Doop MCP, its images and fonts served
      locally so no run touches the network); 60 synthetic frames on one page; 400 synthetic frames on one page. The
      synthetic frames are landing pages, cards and phone screens with photos, made by a generator; the generator is
-     committed, not its output. The copy of Kevin's canvas weighs about 18 MB with its images and fonts, so it is not
+     committed, not its output. The copy of the sample canvas weighs about 18 MB with its images and fonts, so it is not
      committed either: each machine makes it once with an agent key (`capture.ts`), and keeps it for its before and
      after runs.
    - **Gestures:** open the canvas, zoom out and in, pan at a few zoom levels, zoom to fit, stay idle, drag a frame
-     and back, and switch pages (Kevin's canvas). Input is synthetic wheel and pointer events at 60 Hz.
+     and back, and switch pages (the sample canvas). Input is synthetic wheel and pointer events at 60 Hz.
    - **Numbers:** frames per second and the worst frame during each gesture; how long the camera keeps moving after
      the last input; blank frames on screen (a screen recording compared with a picture of each frame alone, so a
      frame that is white by design does not count); time until the screen is complete after opening; CPU while
@@ -69,13 +69,13 @@ change runs alone.
 
 ## Baseline
 
-Full runs (`bun run bench:canvas`, three rounds), `main` at `e6547329`, medians of `main`'s runs: Kevin's canvas from
+Full runs (`bun run bench:canvas`, three rounds), `main` at `e6547329`, medians of `main`'s runs: the sample canvas from
 its own run once the canvas copy kept its component stylesheets. Windows 11, i7-9700, Chrome 157, a 1600 x 1000 window,
 the machine busy with other work before some runs. Read these as the shape of the problem rather than exact figures, and
 compare a change against `main` on the same day, never against this table. Every row of the bench is in its output;
 these are the ones that say most.
 
-| row                                         | Kevin's canvas | 60 frames |        400 frames |
+| row                                         | Example canvas | 60 frames |        400 frames |
 | ------------------------------------------- | -------------: | --------: | ----------------: |
 | open: every frame in, ms                    |          1,945 |     1,370 |            17,316 |
 | open: screen complete, ms                   |          never |     never | 2 runs of 3 never |
@@ -94,10 +94,10 @@ these are the ones that say most.
 What stands out:
 
 - **Opening:** the screen is never complete. A frame partly on screen at the edge (60 frames) stays white after the
-  editor has settled. On Kevin's canvas the frame the link opens on, "Generative UI — landing", stays white with its
+  editor has settled. On the sample canvas the opening frame stays white with its
   Fill field on "Loading the frame"; rendered alone it brings Chrome down (it nests a sandboxed `srcdoc` iframe), so
   the bench has no reference for it and does not judge it; the screen still never completes.
-- **Kevin's canvas:** Chrome keeps more than two cores busy while nobody touches it (its animations) and holds 3.5 GB;
+- **Sample canvas:** Chrome keeps more than two cores busy while nobody touches it (its animations) and holds 3.5 GB;
   zooming out runs at 20 fps with only 28 frames on the page; going to another page and back shows about 11
   frame-seconds of blank frames.
 - **400 frames:** every gesture but ⇧1 runs at 13 to 16 fps, and the camera keeps moving one and a half to two seconds
@@ -106,4 +106,4 @@ What stands out:
 ## Done when
 
 - Each step's known causes are fixed, or left on purpose with the reason written here.
-- The full benchmark on `main` beats the baseline on Kevin's canvas, with no row worse.
+- The full benchmark on `main` beats the baseline on the sample canvas, with no row worse.

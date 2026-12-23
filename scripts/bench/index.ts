@@ -1,14 +1,14 @@
 /* `bun run bench [--scale=0.1] [--boots=3] [--fresh]`: how long people and agents wait on the server,
-   and how much memory it holds, on a database shaped like production's. Seeds a throwaway PGlite
+   and how much memory it holds, on a synthetic database. Seeds a throwaway PGlite
    database (cached in the temp directory per scale; --fresh rebuilds it), boots the real server on
    a copy of it on free ports, runs the scenarios (scenarios.ts), prints one Markdown table and exits.
-   --scale (or BENCH_SCALE) is the share of production's 18,652 canvases: 1 is production-sized.
-   Not part of `bun run test` or CI. How to read it: .context/reference/operations.md, "Bench". */
+   --scale (or BENCH_SCALE) controls the size of the synthetic data set.
+   Not part of `bun run test` or CI. */
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { cpus, tmpdir } from 'node:os'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
-import { PROBES, scenarios, table } from './scenarios.ts'
+import { COMPONENT_COPIES, PROBES, scenarios, table } from './scenarios.ts'
 import { copySeed, ensureSeed } from './seed.ts'
 import { boots } from './server.ts'
 
@@ -28,7 +28,7 @@ mkdirSync(compileCache, { recursive: true })
 const runDir = mkdtempSync(path.join(tmpdir(), 'doop-bench-run-'))
 let failed = false
 try {
-  const seed = await ensureSeed(scale, PROBES, compileCache, args.fresh)
+  const seed = await ensureSeed(scale, PROBES, COMPONENT_COPIES, compileCache, args.fresh)
   copySeed(seed, runDir)
   const booted = await boots(runDir, compileCache, Math.max(1, Number(args.boots)))
   try {

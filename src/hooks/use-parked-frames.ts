@@ -2,10 +2,12 @@ import { useCallback, useLayoutEffect, useRef, type RefObject } from 'react'
 import type { Frame } from '../../shared/types'
 import { iframeBleed } from '../lib/frameBleed'
 import { useCamera } from '../lib/camera'
+import { FRAME_DOCUMENTS_TAKE_ZOOM_AS_DENSITY, layoutZoomFor, MAX_ZOOM } from '../lib/layoutZoom'
+import { releaseFrameDensity, setFrameDensity } from '../lib/visibleFrameZoom'
 
 /*
- * Frames far off screen are parked: their iframe moves out of the world, which the camera moves, into a holder of
- * its own in the park, which stays still, and moves back when the view comes near.
+ * Frames off screen are parked: their iframe moves out of the world, which the camera moves, into a holder of
+ * its own in the park, which stays still, and moves back when the frame reaches the stage.
  *
  * Every frame is an iframe run outside the editor's process. Each camera step moves every iframe in the world, and
  * the browser tells each one where it now sits, through its own main thread, which also carries the input: on a
@@ -13,37 +15,33 @@ import { useCamera } from '../lib/camera'
  * it is told nothing. It keeps its document, size and layout (`moveBefore` moves it without reloading it): its
  * scripts run, what the editor measures in it answers as before, and it shows again as it was.
  *
- * The frame's box, which stays in the world (its name, ring, pins and grips), is switched off meanwhile
- * (`display: none`): left on, every zoom step restyles it and every wheel event hit-tests it, hundreds of boxes
- * nobody sees. Nothing the editor measures is in it: pins and picks are measured in the document, which is laid
- * out in the park.
+ * A frame's title or handles may still be visible when its document is just outside the stage. Leave the
+ * box in the world until it is a stage away, then switch it off to avoid restyling and hit-testing it.
  *
  * Where `moveBefore` is missing, nothing is parked.
  *
- * "Far" is more than one stage away from the stage on any side, so a frame is back well before a pan reaches it.
+ * Keep the park transparent and clipped to one pixel inside the viewport. Putting it off screen lets Chrome
+ * discard the contents of the sandboxed iframes. Moving them back while still far outside the viewport does
+ * the same thing, so wait until the document itself reaches the stage.
  */
 
 type Camera = { x: number; y: number; zoom: number }
 type Size = { width: number; height: number }
 
 const CAN_PARK = typeof Element !== 'undefined' && 'moveBefore' in Element.prototype
-/* the most frames off screen brought back in one animation frame: a crowd at once (a fast pan that turns back) is
-   one long frame, and such a frame is due back a stage before the screen reaches it */
-const BACK_PER_FRAME = 6
 
-/* a parked frame's iframe, by its home (FrameView's `data-frame-home`) */
-const parked = new WeakMap<HTMLElement, HTMLIFrameElement>()
+type ParkedFrame = { iframe: HTMLIFrameElement; box: HTMLElement | null }
+const parked = new WeakMap<HTMLElement, ParkedFrame>()
 
-/** The frame's box in the world, which is switched off while its iframe is parked. */
-const boxOf = (home: HTMLElement) => home.closest<HTMLElement>('[data-frame-box]')
-
-function parkFrame(home: HTMLElement, iframe: HTMLIFrameElement, into: HTMLElement): void {
+function parkFrame(home: HTMLElement, iframe: HTMLIFrameElement, into: HTMLElement): ParkedFrame {
   const holder = document.createElement('div')
   holder.className = 'absolute left-0 top-0'
   into.append(holder)
+  releaseFrameDensity(iframe, 'parked')
   holder.moveBefore(iframe, null)
-  parked.set(home, iframe)
-  boxOf(home)?.style.setProperty('display', 'none')
+  const entry = { iframe, box: home.closest<HTMLElement>('[data-frame-box]') }
+  parked.set(home, entry)
+  return entry
 }
 
 /**
@@ -52,11 +50,12 @@ function parkFrame(home: HTMLElement, iframe: HTMLIFrameElement, into: HTMLEleme
  * replays every effect in development) finds it at home, alive, and the next pass parks it again.
  */
 export function unpark(home: HTMLElement | null): void {
-  const iframe = home && parked.get(home)
-  if (!home || !iframe) return
+  const entry = home && parked.get(home)
+  if (!home || !entry) return
   parked.delete(home)
+  const { iframe, box } = entry
   const holder = iframe.parentElement
-  boxOf(home)?.style.removeProperty('display')
+  box?.style.removeProperty('display')
   if (home.isConnected) home.moveBefore(iframe, null)
   holder?.remove()
 }
@@ -91,8 +90,8 @@ export function farOffscreen(
 }
 
 /**
- * Park the iframes of frames far off the stage `stageRef` in `parkRef`, and bring them back to their home
- * (FrameView's `data-frame-home`, in the world `worldRef`) when they come near. Runs on every camera step, outside
+ * Park the iframes of frames off the stage `stageRef` in `parkRef`, and bring them back to their home
+ * (FrameView's `data-frame-home`, in the world `worldRef`) when they reach the stage. Runs on every camera step, outside
  * React. Returns what the world's frame list calls with the page's frames whenever it drew them: after React put a
  * new frame's box in, before the browser lays it out, so a far frame is parked before it is ever placed.
  */
@@ -108,51 +107,54 @@ export function useParkedFrames(
     const stage = stageRef.current
     const world = worldRef.current
     const park = parkRef.current
-    if (!CAN_PARK || !stage || !world || !park) return
+    if (!stage || !world || !park) return
+    if (!CAN_PARK && !FRAME_DOCUMENTS_TAKE_ZOOM_AS_DENSITY) return
+    const placed = new WeakSet<HTMLIFrameElement>()
     /* out of reach of Tab and of screen readers: a parked frame is nowhere to be seen (React 18 does not know the
        attribute) */
     park.inert = true
     let size: Size = { width: stage.clientWidth, height: stage.clientHeight }
     let byId = new Map<string, Frame>()
     let indexed: readonly Frame[] | undefined
-    /* frames due back, waiting for the next animation frame (see BACK_PER_FRAME) */
-    let pending = 0
     update.current = () => {
-      if (drawn.current !== indexed) {
+      const framesChanged = drawn.current !== indexed
+      if (framesChanged) {
         indexed = drawn.current
         byId = new Map(indexed.map((f) => [f.id, f]))
       }
       const vp = useCamera.getState().viewport
-      /* frames due back that are still off screen, which can wait their turn */
-      const back: { home: HTMLElement; distance: number }[] = []
       for (const home of world.querySelectorAll<HTMLElement>('[data-frame-home]')) {
         const frame = byId.get(home.dataset.frameHome ?? '')
         const away = parked.get(home)
-        const iframe = away ?? home.querySelector('iframe')
+        const iframe = away?.iframe ?? home.querySelector('iframe')
         if (!frame || !iframe) continue
+        const first = framesChanged && FRAME_DOCUMENTS_TAKE_ZOOM_AS_DENSITY && !placed.has(iframe)
+        if (first) placed.add(iframe)
+        if (!CAN_PARK && !first) continue
         const bleed = iframeBleed(iframe)
         const far = farOffscreen(frame, vp, size, bleed)
-        if (far && !away) {
-          parkFrame(home, iframe, park)
-        } else if (!far && away && !farOffscreen(frame, vp, size, bleed, 0)) {
-          unpark(home)
-        } else if (!far && away) {
-          const cx = vp.x + (frame.x + frame.width / 2) * vp.zoom - size.width / 2
-          const cy = vp.y + (frame.y + frame.height / 2) * vp.zoom - size.height / 2
-          back.push({ home, distance: Math.hypot(cx, cy) })
-        }
+        if (far || farOffscreen(frame, vp, size, bleed, 0)) {
+          if (!CAN_PARK) continue
+          const { box } = away ?? parkFrame(home, iframe, park)
+          const display = far ? 'none' : ''
+          if (box && box.style.display !== display) box.style.display = display
+        } else if (first && vp.zoom > 1) {
+          // A new document has no previous pixels to preserve. Start it sharp
+          // so a delayed stage capture cannot swallow the next drawing press.
+          setFrameDensity(iframe, layoutZoomFor(vp.zoom, MAX_ZOOM))
+        } else if (away) unpark(home)
+        else releaseFrameDensity(iframe, vp.zoom)
       }
-      /* the nearest first */
-      back.sort((a, b) => a.distance - b.distance)
-      for (const { home } of back.slice(0, BACK_PER_FRAME)) unpark(home)
-      if (back.length > BACK_PER_FRAME && !pending)
-        pending = requestAnimationFrame(() => {
-          pending = 0
-          update.current()
-        })
     }
     update.current()
-    const unsub = useCamera.subscribe(() => update.current())
+    const unsub = useCamera.subscribe(({ viewport }, prev) => {
+      if (CAN_PARK) return update.current()
+      // Older Chromium can still drop the high density on a deep zoom out.
+      if (viewport.zoom >= prev.viewport.zoom) return
+      for (const frame of world.querySelectorAll<HTMLIFrameElement>('[data-frame-home] > iframe')) {
+        releaseFrameDensity(frame, viewport.zoom)
+      }
+    })
     const resize = new ResizeObserver(() => {
       size = { width: stage.clientWidth, height: stage.clientHeight }
       update.current()
@@ -161,7 +163,6 @@ export function useParkedFrames(
     return () => {
       unsub()
       resize.disconnect()
-      cancelAnimationFrame(pending)
       update.current = () => {}
     }
   }, [stageRef, worldRef, parkRef])

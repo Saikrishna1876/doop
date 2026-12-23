@@ -3,6 +3,7 @@ import type { Canvas, Frame } from '../shared/types'
 
 const api = vi.hoisted(() => ({
   setPages: vi.fn(),
+  setFlowStart: vi.fn(),
   updateFrame: vi.fn(),
   createFrame: vi.fn(),
   deleteFrame: vi.fn(),
@@ -11,6 +12,7 @@ const api = vi.hoisted(() => ({
 }))
 vi.mock('../src/lib/api', () => ({
   api,
+  errorMessage: (err: Error) => err.message,
   ApiError: class extends Error {
     status: number
     body: Record<string, unknown>
@@ -381,4 +383,70 @@ it('does not replay the copy response over a newer broadcast of a copied frame',
   await duplicatePage(useStore.getState().canvas!, 'second')
   expect(useStore.getState().canvas!.frames.find((f) => f.id === 'f2')!.html).toBe('<h1>Edited</h1>')
   expect(useStore.getState().activePageId).toBe('copy')
+})
+
+it('keeps late page results out of a fresh visit to the same canvas', async () => {
+  const renamed = [{ ...pages[0]!, name: 'Old visit' }, pages[1]!]
+  const copy = { id: 'third', name: 'Copy' }
+  api.duplicatePage.mockResolvedValueOnce({ page: copy, pages: [...pages, copy], frames: [] })
+  const pending = [
+    savePages(canvas, renamed),
+    duplicatePage(canvas, 'second'),
+    moveFramesToPage(canvas, ['f'], 'first'),
+  ]
+  clearHistory()
+  useStore.getState().setCanvas(structuredClone(canvas))
+  await Promise.all(pending)
+  await undo()
+  expect(useStore.getState().canvas?.pages).toEqual(pages)
+  expect(useStore.getState().canvas?.frames[0]?.pageId).toBe('second')
+  expect(api.setPages).toHaveBeenCalledTimes(1)
+  expect(api.updateFrame).toHaveBeenCalledTimes(1)
+})
+
+it('keeps a newer room update when a flow start fails', async () => {
+  const { setFlowStart } = await import('../src/lib/prototype')
+  api.setFlowStart.mockRejectedValueOnce(new Error('Offline'))
+  setFlowStart('c', 'second', 'f')
+  const newer = [pages[0]!, { ...pages[1]!, startFrameId: 'another' }]
+  useStore.getState().setPages(newer, 'c')
+  await undo()
+  expect(useStore.getState().canvas?.pages).toEqual(newer)
+})
+
+it('rolls back only the rejected flow start after a background change', async () => {
+  const { setFlowStart } = await import('../src/lib/prototype')
+  api.setFlowStart.mockRejectedValueOnce(new Error('Offline'))
+  setFlowStart('c', 'second', 'f')
+  useStore.getState().setPageBackgroundLocal('second', '#123456')
+  await undo()
+  expect(useStore.getState().canvas?.pages).toEqual([pages[0], { ...pages[1], background: '#123456' }])
+})
+
+it('retries only the page after a partial undo and redoes the frame under its new id', async () => {
+  const page = { id: 'copy', name: 'Exploration copy' }
+  api.duplicatePage.mockResolvedValueOnce({
+    page,
+    pages: [...pages, page],
+    frames: [{ ...frame, id: 'f2', pageId: page.id }],
+  })
+  await duplicatePage(useStore.getState().canvas!, 'second')
+  api.setPages.mockRejectedValueOnce(new Error('Page busy'))
+  await undo()
+  expect(api.deleteFrame).toHaveBeenCalledWith('f2')
+  expect(useStore.getState().canvas?.pages).toContainEqual(page)
+  expect(useStore.getState().canvas?.frames.map((f) => f.id)).toEqual(['f'])
+
+  await undo()
+  expect(api.deleteFrame).toHaveBeenCalledTimes(1)
+  expect(useStore.getState().canvas?.pages).toEqual(pages)
+
+  await redo()
+  expect(useStore.getState().canvas?.pages).toContainEqual(page)
+  expect(api.createFrame).not.toHaveBeenCalled()
+  await redo()
+  expect(api.createFrame).toHaveBeenCalledWith('c', expect.objectContaining({ pageId: page.id }))
+  expect(useStore.getState().selectedIds).toEqual(['restored'])
+  await undo()
+  expect(api.deleteFrame).toHaveBeenLastCalledWith('restored')
 })

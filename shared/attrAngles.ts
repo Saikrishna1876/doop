@@ -1,5 +1,6 @@
-import { DOOP_ATTR } from './doopAttrs.ts'
 import { htmlTokens } from './htmlTokens.ts'
+import { holdsOverrides, readValue, valuesInTag, writeValue, type QuotedValue } from './quotedValues.ts'
+import { withoutSlotKeys } from './slotKeys.ts'
 
 /**
  * `<` and `>` inside an attribute's value, the one thing two serializers of the same DOM write
@@ -18,45 +19,6 @@ import { htmlTokens } from './htmlTokens.ts'
  * Read with shared/htmlTokens.ts, whose simplification applies: markup inside an SVG `<title>` or
  * `<style>` is taken for raw text and left as it is, so two such texts compare as different.
  */
-
-const isSpace = (code: number) => code === 32 || code === 9 || code === 10 || code === 12 || code === 13
-
-interface QuotedValue {
-  /** the tag it is in, and its attribute, both in ASCII lowercase */
-  tag: string
-  name: string
-  /** the value, between its quotes */
-  start: number
-  end: number
-}
-
-/* every quoted attribute value of the start tag from `start` to `end` */
-function* valuesInTag(html: string, tag: string, start: number, end: number): Generator<QuotedValue> {
-  let value = false
-  let nameStart = -1
-  let nameEnd = -1
-  let inName = false
-  /* the tokenizer's rule (shared/htmlTokens.ts): a quote opens a value only right after `=` */
-  for (let i = start + 1 + tag.length; i < end - 1; i++) {
-    const code = html.charCodeAt(i)
-    if (value && (code === 34 || code === 39)) {
-      const close = html.indexOf(html[i]!, i + 1)
-      if (close === -1 || close >= end) return
-      yield { tag, name: html.slice(nameStart, nameEnd).toLowerCase(), start: i + 1, end: close }
-      i = close
-      value = false
-      inName = false
-    } else if (code === 61 /* = */ || isSpace(code)) {
-      if (inName) nameEnd = i
-      inName = false
-      if (code === 61) value = true
-    } else {
-      value = false
-      if (!inName) nameStart = i
-      inName = true
-    }
-  }
-}
 
 /** Every quoted attribute value that holds an `&`, in document order. Text, comments and raw text
  *  (a script's source, a stylesheet) hold none: there an escape is content. */
@@ -79,23 +41,6 @@ function* valuesWithEscapes(html: string): Generator<QuotedValue> {
 const ESCAPED_ANGLE = /&(lt|gt);/g
 
 const withLiteralAngles = (value: string) => value.replace(ESCAPED_ANGLE, (_, name) => (name === 'lt' ? '<' : '>'))
-
-/* the attributes the component engine keeps markup in, as JSON: an instance's overrides on its
-   root, and a `<doop-use>`'s in a template, a slot or a frame at rest */
-const holdsOverrides = (value: QuotedValue) =>
-  value.name === DOOP_ATTR.overrides || (value.tag === 'doop-use' && value.name === 'overrides')
-
-const ENTITIES: Record<string, string> = {
-  amp: '&',
-  quot: '"',
-  lt: '<',
-  gt: '>',
-  nbsp: '\u00a0',
-  apos: "'",
-  '#39': "'",
-}
-const KNOWN_ENTITY = /&(amp|quot|lt|gt|nbsp|apos|#39);/g
-const OTHER_AMPERSAND = /&(?!(?:amp|quot|lt|gt|nbsp|apos|#39);)/
 
 type Json = Record<string, unknown>
 const isRecord = (value: unknown): value is Json => !!value && typeof value === 'object' && !Array.isArray(value)
@@ -127,28 +72,27 @@ function comparableParts(parts: Json): Json {
  * Undefined for a value that is not such JSON (an agent's hand-written one, mid-edit).
  */
 function comparableOverridesValue(raw: string, quote: string): string | undefined {
-  if (OTHER_AMPERSAND.test(raw)) return undefined
+  const json = readValue(raw)
+  if (json === undefined) return undefined
   let parts: unknown
   try {
-    parts = JSON.parse(raw.replace(KNOWN_ENTITY, (_, name: string) => ENTITIES[name]!))
+    parts = JSON.parse(json)
   } catch {
     return undefined
   }
   if (!isRecord(parts)) return undefined
-  return JSON.stringify(comparableParts(parts))
-    .replace(/&/g, '&amp;')
-    .replace(/\u00a0/g, '&nbsp;')
-    .replace(quote === '"' ? /"/g : /'/g, quote === '"' ? '&quot;' : '&#39;')
+  return writeValue(JSON.stringify(comparableParts(parts)), quote)
 }
 
 /**
  * Markup in the one form it is compared in: every `&lt;` and `&gt;` of a quoted attribute value as
- * the character itself, in the markup an overrides attribute holds too, and nothing else touched.
- * Two serializations of one DOM that differ only in that escaping give the same text. It is what
- * parse5 wrote up to 8.0, so a fingerprint taken of it equals one kept from then. For comparing
- * and fingerprinting only: never stored.
+ * the character itself, and slot content without the key of its slot (shared/slotKeys.ts), in the
+ * markup an overrides attribute holds too, and nothing else touched. Two serializations of one DOM
+ * that differ only in that give the same text. It is what parse5 wrote up to 8.0, so a fingerprint
+ * taken of it equals one kept from then. For comparing and fingerprinting only: never stored.
  */
-export function comparableMarkup(html: string): string {
+export function comparableMarkup(markup: string): string {
+  const html = withoutSlotKeys(markup)
   let out = ''
   let from = 0
   for (const value of valuesWithEscapes(html)) {

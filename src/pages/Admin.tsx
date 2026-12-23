@@ -1,3 +1,4 @@
+import { useUrlParam } from '../hooks/use-url-param'
 import { useEffect, useState } from 'react'
 import {
   adminApi,
@@ -65,6 +66,9 @@ const LINK_TITLE = {
 } as const satisfies Record<SharedAccess, PlainMessageKey>
 
 type Tab = 'canvases' | 'users' | 'feedback' | 'signin'
+function isTab(value: string | null): value is Tab {
+  return value === 'canvases' || value === 'users' || value === 'feedback' || value === 'signin'
+}
 
 /* the header's search, for the tabs that are lists */
 const SEARCH_LABEL: Partial<Record<Tab, PlainMessageKey>> = {
@@ -88,7 +92,7 @@ export function Admin() {
   const [data, setData] = useState<{ total: number; canvases: AdminCanvas[] } | null>(null)
   const [users, setUsers] = useState<AdminUser[] | null>(null)
   const [stats, setStats] = useState<AdminStats | null>(null)
-  const [tab, setTab] = useState<Tab>('canvases')
+  const [tab, setTab] = useUrlParam('pane', { defaultValue: 'canvases', validate: isTab })
   /* the ban/unban awaiting "are you sure" — an in-app dialog, since
      window.confirm is a silent "cancel" in the desktop shell's webview */
   const [confirmBan, setConfirmBan] = useState<{ user: AdminUser; banned: boolean } | null>(null)
@@ -291,7 +295,6 @@ export function Admin() {
                         }
                       >
                         <span>{c.owner ? c.owner.name : t('admin.unclaimed')}</span>
-                        <span>{t('admin.frameCount', { count: c.frameCount })}</span>
                         <span>{timeAgo(c.updatedAt)}</span>
                         {c.memberCount > 0 && <span>{t('admin.invited', { count: c.memberCount })}</span>}
                       </MetaLine>

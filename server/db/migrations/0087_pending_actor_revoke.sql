@@ -1,0 +1,2 @@
+ALTER TABLE "canvases" ADD COLUMN "pending_actor_revoke" text;--> statement-breakpoint
+CREATE INDEX "canvases_pending_actor_revoke_idx" ON "canvases" USING btree ("id") WHERE "canvases"."pending_actor_revoke" is not null;

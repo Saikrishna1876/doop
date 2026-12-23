@@ -52,7 +52,10 @@ const TOOLS = {
       artboards: artboards.map(({ jsx: _jsx, ...artboard }) => artboard),
     }),
   ),
-  get_jsx: needsFile(({ nodeId }) => {
+  get_jsx: needsFile(({ nodeId, styles, fileId: _fileId, ...extra }) => {
+    if (styles !== 'inline' || Object.keys(extra).length) return undefined
+    // An artboard on another page, absent from get_basic_info and sized by its parent.
+    if (nodeId === '4-0') return '(<div style={{ width: "100%", height: "100%" }}>Notes</div>)'
     const jsx = artboards.find((artboard) => artboard.id === nodeId)?.jsx
     return jsx === undefined ? undefined : `(\n${jsx}\n)`
   }),

@@ -16,8 +16,11 @@ import {
 } from 'node:fs'
 import { createServer, type Server as HttpServer } from 'node:http'
 import path from 'node:path'
-import { boot, freePort } from '../../tests/harness.ts'
-import { signedIn } from '../bench/server.ts'
+import { boot, freePort, type Client, type Server } from '../../tests/harness.ts'
+import { ICON_FRAME, buildComponentCanvas, screenName } from '../bench/componentCanvas.ts'
+import { mcpCall, signedIn } from '../bench/server.ts'
+import { canvasPages } from '../../shared/pages.ts'
+import type { CanvasPageInfo } from '../../shared/types.ts'
 import { ROOT, WORK_DIR, lastMigration } from './builds.ts'
 import { photos, syntheticFrames } from './synthetic.ts'
 
@@ -31,9 +34,14 @@ export const PASSWORD = 'password12345'
 
 export interface SeededCanvas {
   id: string
-  /** the page ids in order; frames open on the first */
+  /** the page ids in order */
   pages: string[]
   frames: { id: string; pageId: string; x: number; y: number; width: number; height: number; html: string }[]
+  /** the frame a run opens the canvas on */
+  openFrame: string
+  /** the frame whose heading the edit gesture changes. The component canvas's views are opened
+   *  (and one edited), not panned or zoomed */
+  editFrame?: string
 }
 
 export interface Seed {
@@ -41,10 +49,16 @@ export interface Seed {
   canvases: Record<string, SeededCanvas>
 }
 
-/** The canvases a seed holds: Kevin's doop.design canvas once its fixture is captured (capture.ts), and two
- *  synthetic ones. */
+/** The component canvas, opened two ways: on the 84-icon frame, and on its first screen, where the edit gesture
+ *  changes the heading above the linked components.
+ *  Not fit to the screen: at the 12% a whole page shows at, a screen's fine text is too small for blank.ts to tell
+ *  from a blank frame, so its screen is never complete. */
+export const COMPONENT_VIEWS = ['components-icons', 'components-page']
+
+/** The canvases a seed holds: a sample canvas once its fixture is captured (capture.ts), two synthetic
+ *  ones, and the component canvas's views. */
 export function canvasNames(): string[] {
-  return [...(existsSync(SITE) ? ['doop-site'] : []), 'synthetic-60', 'synthetic-400']
+  return [...(existsSync(SITE) ? ['doop-site'] : []), 'synthetic-60', 'synthetic-400', ...COMPONENT_VIEWS]
 }
 
 interface FixtureCanvas {
@@ -55,7 +69,8 @@ interface FixtureCanvas {
 /** The seed for the working tree's schema, built when missing. */
 export async function ensureSeed(): Promise<Seed> {
   const inputs = createHash('sha1')
-  for (const file of ['seed.ts', 'synthetic.ts']) inputs.update(readFileSync(path.join(import.meta.dirname, file)))
+  for (const file of ['seed.ts', 'synthetic.ts', '../bench/componentCanvas.ts'])
+    inputs.update(readFileSync(path.join(import.meta.dirname, file)))
   if (existsSync(SITE)) inputs.update(readFileSync(SITE))
   inputs.update(`${lastMigration(ROOT)}|${ASSETS}`)
   const dir = path.join(WORK_DIR, 'seeds', inputs.digest('hex').slice(0, 12))
@@ -67,14 +82,15 @@ export async function ensureSeed(): Promise<Seed> {
   rmSync(building, { recursive: true, force: true })
   mkdirSync(building, { recursive: true })
   console.log('[bench] seeding the canvases, kept for later runs')
-  const server = await boot({ PORT: String(await freePort()), TERSE_ACTOR_URL: '' }, building)
+  const server = await boot({ PORT: String(await freePort()), DURABLE_ACTORS_CONTROL_PLANE_URL: '' }, building)
   try {
     const user = await signedIn(server, 'sign-up', { email: EMAIL, password: PASSWORD, name: 'Bench User' })
-    /* the questionnaire a new account is asked first would cover the canvas: skipped, as a person would */
+    /* Skip the questionnaire on versions that offer it. */
     const skipped = await user.put('/api/me/onboarding', { role: null, intent: null })
-    if (!skipped.ok) throw new Error(`onboarding: ${skipped.status} ${await skipped.text()}`)
+    if (!skipped.ok && skipped.status !== 404) throw new Error(`onboarding: ${skipped.status} ${await skipped.text()}`)
     const canvases: Record<string, SeededCanvas> = {}
     for (const name of canvasNames()) {
+      if (COMPONENT_VIEWS.includes(name)) continue
       const fixture: FixtureCanvas =
         name === 'doop-site'
           ? (JSON.parse(readFileSync(SITE, 'utf8').replaceAll('{{assets}}', `${ASSETS}/doop-site`)) as FixtureCanvas)
@@ -116,9 +132,12 @@ export async function ensureSeed(): Promise<Seed> {
           html: made.html ?? f.html,
         })
       }
-      canvases[name] = { id, pages: [...pageIds.values()], frames }
+      /* on the first page's first frame */
+      const opening = frames.filter((f) => f.pageId === first).sort((a, b) => a.y - b.y || a.x - b.x)[0]!
+      canvases[name] = { id, pages: [...pageIds.values()], frames, openFrame: opening.id }
       console.log(`[bench]   ${name}: ${frames.length} frames on ${fixture.pages.length} page(s)`)
     }
+    Object.assign(canvases, await seedComponents(server, user))
     await server.settleWrites()
     writeFileSync(path.join(building, 'seed.json'), JSON.stringify({ canvases }))
   } finally {
@@ -127,6 +146,36 @@ export async function ensureSeed(): Promise<Seed> {
   rmSync(dir, { recursive: true, force: true })
   renameSync(building, dir)
   return ensureSeed()
+}
+
+/** The component canvas, built by an agent key as the server bench builds it (`buildComponentCanvas`), and its
+ *  views. Each frame keeps the document its iframe shows, copies written out and component stylesheets in, which
+ *  blank.ts renders as its reference. */
+async function seedComponents(server: Server, user: Client): Promise<Record<string, SeededCanvas>> {
+  const key = ((await (await user.post('/api/agent-keys', { name: 'bench' })).json()) as { secret: string }).secret
+  const id = ((await (await user.post('/api/canvases', { name: 'components' })).json()) as { id: string }).id
+  await buildComponentCanvas(server, key, id)
+  const listed = (await (await user.get(`/api/canvases/${id}`)).json()) as {
+    /* the components' mains are on a page of their own, after the first; a canvas of one page lists none */
+    pages?: CanvasPageInfo[]
+    frames: { id: string; pageId?: string; name: string; x: number; y: number; width: number; height: number }[]
+  }
+  const pages = canvasPages({ id, pages: listed.pages }).map((p) => p.id)
+  const frames: SeededCanvas['frames'] = []
+  for (const f of listed.frames) {
+    const read = await mcpCall(server, key, 'get_frame', { frame_id: f.id, expand_components: true })
+    /* the frame is the first block, printed with its closing brace alone on a line; a notice may follow it */
+    const { html } = JSON.parse(read.slice(0, read.indexOf('\n}') + 2)) as { html: string }
+    frames.push({ id: f.id, pageId: f.pageId ?? pages[0]!, x: f.x, y: f.y, width: f.width, height: f.height, html })
+  }
+  const named = (name: string) => listed.frames.find((f) => f.name === name)!.id
+  const canvas = { id, pages, frames }
+  const screen = named(screenName(0))
+  console.log(`[bench]   components: ${frames.length} frames on ${pages.length} pages`)
+  return {
+    'components-icons': { ...canvas, openFrame: named(ICON_FRAME) },
+    'components-page': { ...canvas, openFrame: screen, editFrame: screen },
+  }
 }
 
 const TYPES: Record<string, string> = {

@@ -1,5 +1,17 @@
 import type { ElementComment } from './types.ts'
 
+/** Only people start threads. Older replies could have been sent by an
+ *  external agent using the same account, so require a known human author. */
+export function canEditComment(c: ElementComment, userId: string | undefined): boolean {
+  return (
+    !!userId &&
+    c.fromUserId === userId &&
+    !c.resolvedAt &&
+    !c.forAgent &&
+    (c.authorKind === 'user' || (!c.authorKind && !c.parentId))
+  )
+}
+
 /** A comment pinned to a point on the canvas rather than to an element. */
 export type CanvasComment = ElementComment & { frameId?: undefined; pageId: string; x: number; y: number }
 

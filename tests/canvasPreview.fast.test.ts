@@ -39,6 +39,14 @@ function canvas(frames: Frame[], fields: Partial<Canvas> = {}): Canvas {
 
 const preview = (c: Canvas) => previewFrameOf(c, (f) => isCanvasElementHtml(f.html))
 
+it('tells a standalone shape by its body tag alone', () => {
+  expect(isCanvasElementHtml(STANDALONE)).toBe(true)
+  expect(isCanvasElementHtml(STANDALONE.replace('<body', '<BODY class="a"'))).toBe(true)
+  expect(isCanvasElementHtml('<body><p data-doop-canvas-element="rect"></p></body>')).toBe(false)
+  expect(isCanvasElementHtml('<p data-doop-canvas-element="rect"></p>')).toBe(false)
+  expect(isCanvasElementHtml('<body')).toBe(false)
+})
+
 it('previews the first frame of the first page, in reading order', () => {
   const c = canvas([
     frame('right', { x: 500 }),

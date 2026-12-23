@@ -29,6 +29,10 @@ import { store } from '../server/store.ts'
 import type { Actor } from '../shared/types.ts'
 import { stubEnv, unstubAllEnvs } from './envStub.ts'
 
+/* the canvases stay in memory, as with someone in their room (their rows are not in this stand-in
+   database): only their pages leave when idle */
+store.setRoomOpen(() => true)
+
 /*
  * Instances a propagation never reached (the queue lives in memory, so a restart
  * mid-drain dropped it) used to be found by a query over every stored frame at boot

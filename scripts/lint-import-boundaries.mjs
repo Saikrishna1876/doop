@@ -2,17 +2,19 @@ import { realpathSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-/* The layer boundaries between shared/, src/ and server/, as an oxlint JS plugin (`jsPlugins` in
-   .oxlintrc.json; .context/CODESTYLE.md#layer-boundaries). Each import is resolved to the file it
-   names, both ends are put in a layer, and an edge FORBIDDEN lists is reported with what to do
-   instead. It resolves paths, so `../../server/env.ts` and `@/…` are caught at any depth, which
-   oxlint's own no-restricted-imports, matching only the import string, cannot do.
+/* The layer boundaries between shared/, src/, actors/ and server/, as an oxlint JS plugin
+   (`jsPlugins` in .oxlintrc.json; .context/CODESTYLE.md#layer-boundaries). Each import is
+   resolved to the file it names, both ends are put in a layer (the top folder), and an import the
+   importing layer may not make is reported with what to do instead: ONLY lists all that shared/
+   and actors/ may import, FORBIDDEN what src/ and server/ may not. It resolves paths, so an import is judged
+   by the file it names, however many `../` or which alias spell it: oxlint's own
+   no-restricted-imports only matches the import string.
 
    It checks `import` and `export … from` (type-only when written `import type` / `export type`:
    `import { type X }` stays a runtime import under verbatimModuleSyntax), `import()`, the type
    `import('…').T` and `require()`, through relative paths and the `@/` alias. Packages are not
    its concern, nor `import.meta.glob`; `import x = require()` cannot occur (erasableSyntaxOnly).
-   tests/importBoundariesLint.test.ts runs it through oxlint. */
+   tests/importBoundariesLint.fast.test.ts runs it through oxlint. */
 
 /** The real path, so a checkout opened through a symlink or junction is still inside ROOT. */
 function real(file) {
@@ -25,31 +27,68 @@ function real(file) {
 
 const ROOT = real(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'))
 
-const LAYERS = ['shared', 'src', 'server']
+const LAYERS = ['shared', 'src', 'actors', 'server', 'generated']
 const NAMES = {
   shared: 'shared/',
   src: 'src/ (the browser app)',
+  actors: 'actors/ (the canvas actor)',
   server: 'server/',
+  generated: 'generated/ (the actor client)',
 }
 
-/** The layer of a repo-relative path, or undefined outside the three. */
+/** The layer of a repo-relative path (a file, or a layer's folder itself as `'../server'`
+ *  names it): its top folder, or undefined outside the five. */
 function layerOf(file) {
-  const [top] = file.split('/')
-  return file.includes('/') && LAYERS.includes(top) ? top : undefined
+  const [top = ''] = file.split('/')
+  return LAYERS.includes(top) ? top : undefined
 }
 
 const FROM_SHARED =
-  'shared/ runs in the browser and on the server, so it imports only shared/ and packages. Move the piece you need into shared/, or have the caller pass it in.'
+  'shared/ runs in the browser, on the server and in the canvas actor, so it imports only shared/ and packages. Move the piece you need into shared/, or have the caller pass it in.'
 const BROWSER_TO_SERVER =
   'The browser app reaches the server over HTTP and the canvas room socket, never by import. Move what both sides need into shared/.'
+const FROM_ACTOR =
+  'The canvas actor is built independently: it imports only actors/, shared/ and packages. Move what it needs into shared/.'
 
-/* importer layer -> imported layer -> what to do instead. An edge not listed is allowed: each
-   layer imports itself and shared/. `types: true` would let `import type` through and stop
-   everything else. */
+/* The layers that run outside the server and the browser, which may import only the folders
+   listed (and packages): anything else in the repository is reported, a folder outside the five
+   or a file at the root such as package.json among them. shared/ is loaded by every side, and
+   the actor is deployed on its own with only what it imports. */
+const ONLY = {
+  shared: { allowed: ['shared'], message: FROM_SHARED },
+  actors: { allowed: ['actors', 'shared'], message: FROM_ACTOR },
+}
+
+/* For src/ and server/: imported layer -> what to do instead. An edge not listed is allowed:
+   each imports itself, shared/ and the folders beside the five, and server/ imports the
+   generated actor client. `types: true` lets `import type` through and stops everything else:
+   the types of what goes to and from the actor are declared in actors/actor.ts, beside the
+   methods that take and answer them, because Durable Actors’ client generator copies a public method's
+   types only from the actor's own file (bun run actors:generate refuses one declared elsewhere). */
 const FORBIDDEN = {
-  shared: { src: FROM_SHARED, server: FROM_SHARED },
-  src: { server: BROWSER_TO_SERVER },
-  server: { src: 'server/ does not import the browser app. Move what both sides need into shared/.' },
+  src: {
+    server: BROWSER_TO_SERVER,
+    generated:
+      'generated/actors is the server-side client of the canvas actors: the browser talks to its actor over the actor socket (src/lib/actorFrames.ts).',
+    /* the browser talks to its canvas's actor over the actor's socket (src/lib/actorFrames.ts,
+       src/lib/actorReads.ts) and needs only the shapes of what goes over it */
+    actors: {
+      types: true,
+      message:
+        'The canvas actor runs in Durable Actors, not in the browser: import its types with `import type` and talk to it over its socket (src/lib/actorFrames.ts). Logic both need goes in shared/.',
+    },
+  },
+  server: {
+    src: 'server/ does not import the browser app. Move what both sides need into shared/.',
+    /* the server calls canvas actors through the generated client (generated/actors), typed with
+       the actor's own types (server/actorHost.ts and the other actor*.ts files); the actor's code
+       never runs in the server process */
+    actors: {
+      types: true,
+      message:
+        'server/ calls the canvas actor through its generated client (generated/actors) and imports only its types from actors/, with `import type`.',
+    },
+  },
 }
 
 /** The repo-relative path an import names, or undefined for a package or a path out of the repo. */
@@ -63,29 +102,62 @@ function resolveImport(filename, specifier) {
   return relative.startsWith('..') ? undefined : relative
 }
 
+// scripts/register-addons.mjs forwards each optional entry to its counterpart.
+const REGISTRATIONS = new Set([
+  'server/optionalExtensions.ts',
+  'server/optionalEnv.ts',
+  'shared/optionalExtensions.ts',
+  'src/integrations/optionalFormats.ts',
+  'src/integrations/optionalIntegrations.tsx',
+  'src/integrations/optionalMessages.ts',
+])
+
+/** What an import from layer `from` of the repo-relative `target` crosses into and what to do
+ *  instead, or undefined when it may import it. */
+function crossing(from, target, file) {
+  const [top = ''] = target.split('/')
+  if (top === 'addons') {
+    if (target === `addons/${file}` && REGISTRATIONS.has(file)) return undefined
+    return { to: top, message: 'Use the extension list for this layer instead.' }
+  }
+  const only = ONLY[from]
+  if (only) return only.allowed.includes(top) ? undefined : { to: top, message: only.message }
+  const to = layerOf(target)
+  const edge = to && FORBIDDEN[from]?.[to]
+  if (!edge) return undefined
+  return typeof edge === 'string' ? { to, message: edge } : { to, ...edge }
+}
+
+/** How a report names what was imported: the layer, another folder, or a file at the root
+ *  (a name with an extension; `'../tests'` names the folder). */
+function nameOf(to, target) {
+  if (NAMES[to]) return NAMES[to]
+  if (!target) return 'the repository root'
+  return target.includes('/') || !/\.[^.]+$/.test(target) ? `${to}/` : target
+}
+
 const layers = {
   meta: {
     type: 'problem',
-    docs: { description: 'Keep the shared/, src/ and server/ layers apart.' },
+    docs: { description: 'Keep the shared/, src/, actors/ and server/ layers apart.' },
     schema: [],
   },
   create(context) {
     const filename = real(context.filename)
-    const from = layerOf(path.relative(ROOT, filename).split(path.sep).join('/'))
-    const forbidden = from && FORBIDDEN[from]
-    if (!forbidden) return {}
+    const file = path.relative(ROOT, filename).split(path.sep).join('/')
+    const from = layerOf(file)
+    if (!ONLY[from] && !FORBIDDEN[from]) return {}
 
     function check(source, typeOnly) {
       if (source?.type !== 'Literal' || typeof source.value !== 'string') return
       const target = resolveImport(filename, source.value)
-      const to = target && layerOf(target)
-      const edge = to && forbidden[to]
-      if (!edge) return
-      const { types = false, message } = typeof edge === 'string' ? { message: edge } : edge
+      const crossed = target !== undefined && crossing(from, target, file)
+      if (!crossed) return
+      const { to, types = false, message } = crossed
       if (types && typeOnly) return
       context.report({
         node: source,
-        message: `'${source.value}' crosses from ${NAMES[from]} into ${NAMES[to]}. ${message}`,
+        message: `'${source.value}' crosses from ${NAMES[from]} into ${nameOf(to, target)}. ${message}`,
       })
     }
 

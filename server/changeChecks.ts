@@ -27,6 +27,8 @@ export interface ComponentChange {
 export interface CheckState {
   /** every frame the run wrote */
   mutatedFrames: Set<string>
+  /** how many frame writes the run made, a frame written again included */
+  frameWrites: number
   /** frames the run must look at without having written them (imported sources) */
   verificationFrames: Set<string>
   verifiedFrames: Set<string>
@@ -46,6 +48,7 @@ export interface Unchecked {
 /** A frame the run wrote: any earlier look at it no longer counts. */
 export function noteFrameChange(state: CheckState, frameId: string) {
   state.mutatedFrames.add(frameId)
+  state.frameWrites += 1
   unverifyFrame(state, frameId)
 }
 

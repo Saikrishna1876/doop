@@ -1,4 +1,4 @@
-import { normalizeRotation } from '../shared/frameRotation.ts'
+import { checkFrameMetaPatch, type FrameMetaPatch, type FrameMetaRefusal } from '../shared/frameFields.ts'
 import * as actions from './actions.ts'
 import { PageLimitError } from './store.ts'
 import { canvasPages, framePageId, samePages } from '../shared/pages.ts'
@@ -13,9 +13,7 @@ import type { Actor, Canvas, CanvasPageInfo, Frame } from '../shared/types.ts'
 
 export type PageToolResult<T> = { ok: true; value: T } | { ok: false; error: string }
 
-export type FrameMetaPatch = Partial<
-  Pick<Frame, 'name' | 'pageId' | 'x' | 'y' | 'width' | 'height' | 'locked' | 'rotation'>
->
+export type { FrameMetaPatch } from '../shared/frameFields.ts'
 
 /** The canvas's pages as a tool reports them: id and name, in order. */
 export function pageList(canvas: Canvas): CanvasPageInfo[] {
@@ -64,23 +62,21 @@ export function savePages(
   return { ok: true, value: actions.setCanvasPages(canvas.id, pages, actor) }
 }
 
-/** A frame metadata patch as the store takes it: unset fields dropped, the
- *  page checked against the canvas and the rotation normalised. Empty is
- *  refused unless `allowEmpty` (a fit adds the height afterwards). */
+/** A frame metadata patch as the store takes it (shared/frameFields.ts `checkFrameMetaPatch`):
+ *  unset fields dropped, the page checked against the canvas and the rotation normalised.
+ *  Empty is refused unless `allowEmpty` (a fit adds the height afterwards). */
 export function checkFrameMeta(
   canvas: Canvas,
   patch: FrameMetaPatch,
   { allowEmpty = false } = {},
 ): PageToolResult<FrameMetaPatch> {
-  const clean = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)) as FrameMetaPatch
-  if (!allowEmpty && !Object.keys(clean).length) return { ok: false, error: 'nothing to update' }
-  if (clean.pageId !== undefined && !canvasPages(canvas).some((p) => p.id === clean.pageId))
-    return { ok: false, error: frameMetaError({ unknownPage: clean.pageId }, canvas) }
-  if (clean.rotation !== undefined) {
-    if (!Number.isFinite(clean.rotation)) return { ok: false, error: 'rotation must be a finite number of degrees' }
-    clean.rotation = normalizeRotation(clean.rotation)
-  }
-  return { ok: true, value: clean }
+  const checked = checkFrameMetaPatch(
+    patch,
+    canvasPages(canvas).map((page) => page.id),
+  )
+  if ('patch' in checked) return { ok: true, value: checked.patch }
+  if (allowEmpty && 'nothing' in checked.refusal) return { ok: true, value: {} }
+  return { ok: false, error: frameMetaError(checked.refusal, canvas) }
 }
 
 /** Rename, move, resize or (un)lock a frame, or move it to another page. */
@@ -97,6 +93,9 @@ export function updateFrameMeta(
 }
 
 /** A refused metadata patch in the words the tools answer it with. */
-export function frameMetaError(refusal: { unknownPage: string }, canvas: Canvas): string {
-  return `no page ${refusal.unknownPage} on this canvas — the pages are: ${pageListText(canvas)}`
+export function frameMetaError(refusal: FrameMetaRefusal, canvas: Canvas): string {
+  if ('nothing' in refusal) return 'nothing to update'
+  if ('unknownPage' in refusal)
+    return `no page ${refusal.unknownPage} on this canvas — the pages are: ${pageListText(canvas)}`
+  return 'rotation must be a finite number of degrees'
 }

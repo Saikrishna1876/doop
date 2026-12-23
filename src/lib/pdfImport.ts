@@ -605,7 +605,7 @@ function fromBase64(text: string): Uint8Array {
 }
 
 /** Every inline picture in the markup, stored and referenced by URL instead. */
-async function storePictures(html: string, store: NonNullable<PdfImportOptions['storeImage']>): Promise<string> {
+export async function storePictures(html: string, store: NonNullable<PdfImportOptions['storeImage']>): Promise<string> {
   const pattern = /((?:xlink:href|href|src)=")data:(image\/[a-z+]+);base64,([^"]+)"/g
   const matches = [...html.matchAll(pattern)]
   if (!matches.length) return html

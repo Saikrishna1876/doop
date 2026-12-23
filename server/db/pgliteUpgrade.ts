@@ -88,8 +88,9 @@ function flushTree(dir: string): void {
   flushDir(dir)
 }
 
+/** Opened for writing: Windows refuses to flush a file opened read-only (EPERM). */
 function flushFile(target: string): void {
-  const fd = fs.openSync(target, 'r')
+  const fd = fs.openSync(target, 'r+')
   try {
     fs.fsyncSync(fd)
   } finally {

@@ -22,16 +22,16 @@ export function paperOf(
   return { background, tone: background ? backgroundTone(background) : theme }
 }
 
-/** The paper of the page being viewed, following the theme and the page. */
+/** The paper of the page being viewed, following the theme and the page. It
+ *  reads only the page's color, so an edit to a frame does not draw it again. */
 export function usePaper(): Paper {
-  const canvas = useStore((s) => s.canvas)
-  const activePageId = useStore((s) => s.activePageId)
-  const preview = useStore((s) => s.pageBackgroundPreview)
   const { resolved } = useTheme()
-  if (preview && preview.canvasId === canvas?.id && preview.pageId === activePageId) {
-    return { background: preview.color, tone: backgroundTone(preview.color) }
-  }
-  return paperOf(canvas, activePageId, resolved)
+  const background = useStore((s) => {
+    const preview = s.pageBackgroundPreview
+    if (preview && preview.canvasId === s.canvas?.id && preview.pageId === s.activePageId) return preview.color
+    return paperOf(s.canvas, s.activePageId, resolved).background
+  })
+  return { background, tone: background ? backgroundTone(background) : resolved }
 }
 
 /** The paper of one page of the open canvas, read once (a save queued now

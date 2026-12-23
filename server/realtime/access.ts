@@ -1,10 +1,15 @@
-import { WebSocket } from 'ws'
 import { store } from '../store.ts'
+import * as actions from '../actions.ts'
 import { connectionsAccess } from '../access.ts'
-import { forgetPeopleAccess } from '../accessReads.ts'
+import { forgetPeopleAccess, readActorRevocations } from '../accessReads.ts'
 import { roleAllows } from '../../shared/canvasRole.ts'
-import { connectionFor, connections, openRooms } from './rooms.ts'
-import { send, broadcast } from './delivery.ts'
+import * as workspaces from '../workspaces.ts'
+import * as folders from '../folders.ts'
+import { actorTicketHolders, resumeActorRevocations, revokeActorAccess, revokeAllActorAccess } from '../actorFrames.ts'
+import * as userEvents from '../userEvents.ts'
+import { openRooms, connectionFor, connections } from './rooms.ts'
+import { release, holdMessages, messagesHeld, discardMessages, send } from './delivery.ts'
+import { broadcast } from './broadcast.ts'
 
 /* After an access change (a share link, an invite, a workspace or folder): every connection in
    these rooms is decided again from one read of the canvases and one of the people, learns its
@@ -13,14 +18,13 @@ import { send, broadcast } from './delivery.ts'
 /* how many access changes each room was handed, and how many workspace-wide ones there were: a
    join that read across one reads again (`joinMark`) */
 const accessChanges = new Map<string, number>()
-
 let workspaceAccessChanges = 0
 
 export function joinMark(canvasId: string): string {
   return `${accessChanges.get(canvasId) ?? 0}/${workspaceAccessChanges}`
 }
 
-export function refreshRoomRoles(...canvasIds: string[]): Promise<void> {
+function refreshRoomRoles(...canvasIds: string[]): Promise<void> {
   const ids = new Set(canvasIds)
   for (const id of ids) accessChanges.set(id, (accessChanges.get(id) ?? 0) + 1)
   /* until each connection is decided again it is sent nothing: what the room sends meanwhile
@@ -31,7 +35,7 @@ export function refreshRoomRoles(...canvasIds: string[]): Promise<void> {
   for (const conn of connections())
     if (ids.has(conn.canvasId)) {
       conn.recheck = seq
-      if (!held.has(conn.ws)) held.set(conn.ws, [])
+      holdMessages(conn.ws)
     }
   return recheckConnections(canvasIds, seq).catch((error: unknown) => {
     /* a role must not outlive a change it could not read: the connections rejoin, and their join
@@ -41,26 +45,11 @@ export function refreshRoomRoles(...canvasIds: string[]): Promise<void> {
   })
 }
 
-/* the messages for each connection whose access is being decided again (`refreshRoomRoles`) */
-export const held = new Map<WebSocket, string[]>()
-
-/** what one held connection may keep waiting; past it, it is closed and joins again */
-export const MAX_HELD_CHARS = 8 * 1024 * 1024
-
-export const heldChars = new Map<WebSocket, number>()
-
-/** Send what a re-decided connection was held from, then let it through again. */
-function release(ws: WebSocket) {
-  const waiting = held.get(ws)
-  held.delete(ws)
-  heldChars.delete(ws)
-  if (ws.readyState === WebSocket.OPEN) for (const data of waiting ?? []) ws.send(data)
-}
-
-/* A change made in the database itself has nobody to announce it: every 30 s every open room is
-   decided again from one read of their canvases and one of their people. A connection hears only
-   a role that changed. */
-export const ACCESS_RECHECK_MS = 30_000
+/* A change made in the database itself has nobody to announce it: every 30 s every open room and
+   every actor ticket is decided again from one read of their canvases and one of their people.
+   A connection hears only a role that changed; an actor canvas where anyone's role changed closes
+   its sockets, which reconnect with their new role. */
+const ACCESS_RECHECK_MS = 30_000
 
 export async function recheckOpenAccess() {
   /* what this finds is what every request reads from now on: the people's cached access goes too,
@@ -75,9 +64,17 @@ export async function recheckOpenAccess() {
        since it took its number: one it could not decide rejoins, and its join reads its access,
        rather than waiting, unheard, for a later check */
     for (const conn of connections())
-      if (conn.recheck === seq && held.has(conn.ws)) conn.ws.close(1011, 'access re-check failed')
+      if (conn.recheck === seq && messagesHeld(conn.ws)) conn.ws.close(1011, 'access re-check failed')
     throw error
   }
+  revokeActorAccess(...(await changedActorRoles()))
+}
+
+/* A ticket outlives its room. Compare every role issued, without opening any canvas. */
+async function changedActorRoles() {
+  const tickets = actorTicketHolders()
+  const decided = await connectionsAccess(tickets)
+  return new Set(tickets.filter((ticket, i) => decided[i]!.role !== ticket.role).map((t) => t.canvasId))
 }
 
 /* each re-check numbered as it starts: one that finishes after a newer one began for the same
@@ -92,8 +89,8 @@ async function recheckConnections(canvasIds: readonly string[], seq: number, { q
   const open = [...connections()].filter((conn) => ids.has(conn.canvasId) && conn.recheck === seq)
   const checked = open.flatMap((conn) => {
     const canvas = store.getCanvas(conn.canvasId)
-    if (!canvas) held.delete(conn.ws)
-    return canvas ? [{ conn, canvas, userId: conn.userId }] : []
+    if (!canvas) discardMessages(conn.ws)
+    return canvas ? [{ conn, canvasId: canvas.id, userId: conn.userId }] : []
   })
   const decided = await connectionsAccess(checked)
   checked.forEach(({ conn }, i) => {
@@ -131,6 +128,44 @@ export function sharingClosed(canvasId: string): Promise<void> {
   return refreshRoomRoles(canvasId)
 }
 
-export function invalidateWorkspaceAccess() {
-  workspaceAccessChanges++
+export function startAccessChecks(): void {
+  resumeActorRevocations()
+  /* a canvas's owner, link, workspace, folder or invites changed (server/store.ts): its room is
+     decided again, and only then hears its new team, so a connection that lost access never does */
+  store.onAccessChanged((canvasId, teamChanged) => {
+    void refreshRoomRoles(canvasId).then(() => teamChanged && actions.announceTeam(canvasId))
+  })
+
+  setInterval(
+    () => void recheckOpenAccess().catch((error: unknown) => console.error('[access] re-check failed', error)),
+    ACCESS_RECHECK_MS,
+  ).unref()
+
+  workspaces.onCanvasSharingClosed(sharingClosed)
+  workspaces.onFrameStatusesChanged(actions.broadcastFrameStatuses)
+
+  /* Who may see what inside a workspace changed (a folder's sharing, a group, a
+     member's role or departure, its approval setting): every open room hears each
+     connection's role (all of them, in one read: the database may have moved a canvas
+     into the workspace that the server's copy still files elsewhere), the workspace's
+     actor sockets reconnect with theirs, and the members' dashboards refetch. */
+  folders.onAccessChanged((workspaceId) => {
+    /* a join still reading its access may be into a canvas of this workspace: it reads again */
+    workspaceAccessChanges++
+    void refreshRoomRoles(...openRooms())
+    /* The rows cover sockets from before boot. Checking tickets also catches a canvas moved
+       out of the workspace behind our back, without waking unrelated actors. */
+    Promise.all([readActorRevocations({ workspaceId }), changedActorRoles()]).then(
+      ([rows, changed]) => {
+        for (const { id } of rows) changed.delete(id)
+        revokeActorAccess(...rows, ...changed)
+      },
+      /* not knowing which canvases the workspace holds, every actor canvas's sockets close */
+      (error: unknown) => {
+        console.error('[access] could not determine which actor sockets to close', workspaceId, error)
+        revokeAllActorAccess()
+      },
+    )
+    userEvents.notifyUsers(workspaces.workspaceMemberIds(workspaceId), { type: 'canvases' })
+  })
 }

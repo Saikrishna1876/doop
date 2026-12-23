@@ -21,7 +21,7 @@ import {
 } from './ui/icons'
 import { t as translate, useT, type PlainMessageKey } from '@/lib/i18n'
 
-/** What a link without a connector says, as its action badge shows it: a
+/** What a link without a connector says, as Figma's action badges do: a
  *  glyph for the kind of jump, and the place it lands for the tooltip — a
  *  name or URL from the design as `text`, or a word of the editor's own as a
  *  `message` translated on render. A `missing` target wears the failure tint. */
@@ -74,7 +74,7 @@ function badgeArc(from: { x: number; y: number }, badge: Rect, peak: number): st
   return `M ${from.x} ${from.y} C ${from.x + span * 0.2} ${lift}, ${to.x - span * 0.3} ${lift}, ${to.x} ${to.y}`
 }
 
-/* The marks in screen px: the action badge's side, its distance from the
+/* Figma's marks in screen px: the action badge's side, its distance from the
    hotspot, how far its middle sits above the hotspot's, the space kept
    between two badges, and the radius of the hollow node links leave from */
 const BADGE = 24
@@ -216,7 +216,7 @@ function Connectors({ frames, startFrameId }: { frames: Frame[]; startFrameId?: 
   /* every hotspot drawn, once each: badges and nodes keep clear of them */
   const spots = useMemo(() => [...new Set(links.map((link) => link.box))], [links])
 
-  /* the links without a connector get an action badge beside their
+  /* the links without a connector get Figma's action badge beside their
      hotspot, laid out so no two badges overlap */
   const badges = useMemo(() => {
     const anchors: LinkAnchor[] = []
@@ -336,7 +336,7 @@ function Connectors({ frames, startFrameId }: { frames: Frame[]; startFrameId?: 
               })}
               {anchors.map((a) => node(nodeOf(a.box), a.key))}
               {/* like the rest of the overlay, the badge never takes a click: one
-                  near it acts on the design beneath */}
+                  near it acts on the design beneath, as in Figma */}
               <g role="img" aria-label={label} data-proto-badge="">
                 <title>{label}</title>
                 <rect x={x} y={y} width={size} height={size} rx={5 / zoom} fill="currentColor" />

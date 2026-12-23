@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { readdir, rm, stat } from 'node:fs/promises'
+import { readdir, rename, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
@@ -7,20 +7,30 @@ import { promisify } from 'node:util'
 /* What killed test runs leave behind. A run that ends normally removes its folders and closes its
    Chromium, but one that is killed (a stopped session, a command timeout, Ctrl+C) never reaches its
    teardown, and killing node does not kill the Chromium it launched. This sweeps them at the start of
-   the next run (globalSetup) and from `bun run test:clean`:
+   the next run and from `bun run test:clean`:
 
    - a headless Chromium on a puppeteer profile whose parent is not a node (or bun) process is ended.
      Every Chromium the suite or the app launches is launched by node, and keeps that parent while the
      launcher lives; once it dies the parent is gone (Windows) or whatever took the orphan in: pid 1,
      or a subreaper such as a user's systemd or a container's tini (Linux, macOS);
    - a `doop-test-*` folder in the temp directory older than FOLDER_MIN_AGE_MS is deleted: no run
-     lasts that long, so a live run's server data, template, compile cache or fixtures are never hit;
+     lasts that long, so a live run's server data, template, compile cache or fixtures are never hit.
+     The builds kept between runs (`doop-test-cache-*`, tests/globalSetup.server.ts) are touched by
+     every run that uses one, so they go once no run has used them for that long;
+   - a pre-migrated PGlite dump of the unit tests (`doop-pglite-unit-*.tar`, and a `.tmp` a killed
+     write left) unchanged for SNAPSHOT_MIN_AGE_MS is deleted; one still in use is made again;
    - a puppeteer profile no running process names is deleted once it is PROFILE_MIN_AGE_MS old (the
-     age covers a Chromium that is being launched and has not shown up in the process list yet). */
+     age covers a Chromium that is being launched and has not shown up in the process list yet).
+
+   Listing the processes is the slow part (a PowerShell on Windows, most of a second), so a run
+   sweeps the temp folders at its start (tests/globalSetup.ts), and only a run that starts servers
+   or Chromium sweeps the Chromiums and their profiles (runSetup() in tests/globalSetup.server.ts). */
 
 const FOLDER_MIN_AGE_MS = 3 * 60 * 60_000
+const SNAPSHOT_MIN_AGE_MS = 24 * 60 * 60_000
 const PROFILE_MIN_AGE_MS = 10 * 60_000
 const TEST_FOLDER = /^doop-test-/
+const PGLITE_SNAPSHOT = /^doop-pglite-unit-[0-9a-f]+\.tar(\.[0-9a-f-]+\.tmp)?$/
 const PROFILE = /puppeteer_dev_chrome_profile-[A-Za-z0-9]+/
 /* the runtimes that launch Chromium for the suite and the app (`nodejs` is Debian's name for node) */
 const LAUNCHERS = new Set(['node', 'nodejs', 'bun'])
@@ -63,14 +73,17 @@ export function planCleanup(processes: RunningProcess[], folders: TempFolder[], 
     }),
   )
   const remove = folders
-    .filter(({ name, modifiedMs }) => {
-      const age = now - modifiedMs
-      if (TEST_FOLDER.test(name)) return age > FOLDER_MIN_AGE_MS
-      const profile = PROFILE.exec(name)?.[0]
-      return profile === name && !inUse.has(profile) && age > PROFILE_MIN_AGE_MS
-    })
+    .filter(({ name, modifiedMs }) => expired(name, now - modifiedMs, inUse))
     .map(({ name }) => name)
   return { end, remove }
+}
+
+/* whether a temp entry of `age` ms is one to delete; a puppeteer profile only when no live process names it */
+function expired(name: string, age: number, profilesInUse: Set<string>): boolean {
+  if (TEST_FOLDER.test(name)) return age > FOLDER_MIN_AGE_MS
+  if (PGLITE_SNAPSHOT.test(name)) return age > SNAPSHOT_MIN_AGE_MS
+  const profile = PROFILE.exec(name)?.[0]
+  return profile === name && !profilesInUse.has(profile) && age > PROFILE_MIN_AGE_MS
 }
 
 /* the browser process itself: its renderers and helpers carry a --type and go when it does */
@@ -124,11 +137,19 @@ function programOf(commandLine: string): string {
   return file.replace(/\.exe$/i, '').toLowerCase()
 }
 
-async function listFolders(dir: string): Promise<TempFolder[]> {
+/** What a sweep looks at: `temp` the test folders and PGlite dumps, `chromium` the orphaned
+ *  Chromiums and the puppeteer profiles, `all` both. */
+export type SweepScope = 'temp' | 'chromium' | 'all'
+
+/* the temp directory's entries this sweep may delete */
+async function listFolders(dir: string, scope: SweepScope): Promise<TempFolder[]> {
   const entries = await readdir(dir, { withFileTypes: true })
-  const candidates = entries.filter(
-    (entry) => entry.isDirectory() && (TEST_FOLDER.test(entry.name) || PROFILE.test(entry.name)),
-  )
+  const candidates = entries.filter((entry) => {
+    const temp =
+      (entry.isDirectory() && TEST_FOLDER.test(entry.name)) || (entry.isFile() && PGLITE_SNAPSHOT.test(entry.name))
+    const profile = entry.isDirectory() && PROFILE.test(entry.name)
+    return scope === 'all' ? temp || profile : scope === 'temp' ? temp : profile
+  })
   const folders = await Promise.all(
     candidates.map(async ({ name }) => {
       try {
@@ -175,6 +196,16 @@ function isRunning(pid: number): boolean {
   }
 }
 
+const NO_PROFILES = new Set<string>()
+const KEPT_BUILD = /^doop-test-cache-/
+
+/* renamed to a name no run looks for, which the next sweep still deletes if this one cannot */
+async function moveAside(dir: string, name: string): Promise<string> {
+  const aside = `doop-test-removing-${Math.random().toString(36).slice(2)}`
+  await rename(path.join(dir, name), path.join(dir, aside))
+  return aside
+}
+
 /* a few at a time: the backlog can be thousands of folders, and the disk is shared with the run */
 async function removeFolders(dir: string, names: string[]): Promise<number> {
   let removed = 0
@@ -182,7 +213,11 @@ async function removeFolders(dir: string, names: string[]): Promise<number> {
   const worker = async () => {
     for (let name = queue.shift(); name !== undefined; name = queue.shift()) {
       try {
-        await rm(path.join(dir, name), { recursive: true, force: true, maxRetries: 3, retryDelay: 200 })
+        /* a backlog takes a while, and a run may have touched a kept build since the listing */
+        if (!expired(name, Date.now() - (await stat(path.join(dir, name))).mtimeMs, NO_PROFILES)) continue
+        /* a kept build is moved aside first, so a run never starts on one half deleted */
+        const target = KEPT_BUILD.test(name) ? await moveAside(dir, name) : name
+        await rm(path.join(dir, target), { recursive: true, force: true, maxRetries: 3, retryDelay: 200 })
         removed += 1
       } catch {
         /* a file still held open: the next sweep gets it */
@@ -198,11 +233,15 @@ interface Cleaned {
   removed: number
 }
 
-/** Ends orphaned test Chromiums and deletes old test folders in `dir`; never throws. A test passes
- *  its own `list`, so it never ends this machine's processes. */
-export async function cleanUpLeftovers(dir = tmpdir(), list = listProcesses): Promise<Cleaned> {
+/** Ends orphaned test Chromiums and deletes old test folders in `dir`, or only one of the two
+ *  (`scope`); never throws. A test passes its own `list`, so it never ends this machine's processes. */
+export async function cleanUpLeftovers(
+  dir = tmpdir(),
+  list = listProcesses,
+  scope: SweepScope = 'all',
+): Promise<Cleaned> {
   try {
-    const [processes, folders] = await Promise.all([list(), listFolders(dir)])
+    const [processes, folders] = await Promise.all([scope === 'temp' ? [] : list(), listFolders(dir, scope)])
     const { end, remove } = planCleanup(processes, folders, Date.now())
     const ended = await endProcesses(end)
     return { ended, removed: await removeFolders(dir, remove) }
@@ -212,9 +251,9 @@ export async function cleanUpLeftovers(dir = tmpdir(), list = listProcesses): Pr
   }
 }
 
-/** The sweep a run starts with: cleans up, and says so in one line when there was something. */
-export async function sweepLeftovers(): Promise<void> {
-  const { ended, removed } = await cleanUpLeftovers()
+/** Cleans up what `scope` names, and says so in one line when there was something. */
+export async function sweepLeftovers(scope: SweepScope = 'all'): Promise<void> {
+  const { ended, removed } = await cleanUpLeftovers(tmpdir(), listProcesses, scope)
   if (ended || removed)
     console.log(`[tests] cleaned up after killed runs: ended ${ended} Chromium(s), deleted ${removed} temp folder(s)`)
 }

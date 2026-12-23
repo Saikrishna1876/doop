@@ -8,8 +8,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 /* The database as a switch: every query resolves, or every one is refused. */
 const database = vi.hoisted(() => {
-  const state = { refuse: false }
-  const settle = () => (state.refuse ? Promise.reject(new Error('database refused')) : Promise.resolve([]))
+  const state = { refuse: false, pending: undefined as Promise<unknown[]> | undefined }
+  const settle = () =>
+    state.refuse ? Promise.reject(new Error('database refused')) : (state.pending ?? Promise.resolve([]))
   type Then = (ok: (value: unknown) => unknown, fail: (error: unknown) => unknown) => Promise<unknown>
   /* any chain of builder calls (update().set().where()) is a query that settles when awaited */
   const query = (): unknown =>
@@ -29,12 +30,31 @@ const database = vi.hoisted(() => {
 vi.mock('../server/db/index.ts', () => ({ db: database.db }))
 
 const folders = await import('../server/folders.ts')
-const persist = await import('../server/db/persist.ts')
 const { AccessNotSaved } = await import('../server/accessReads.ts')
 
 describe('folder writes that take access away', () => {
   beforeEach(() => {
     database.state.refuse = false
+  })
+
+  it('keeps shutdown pending until the database acknowledges a rename', async () => {
+    const { waitForWrites } = await import('../server/db/writes/lifecycle.ts')
+    const target = await folders.createFolder('ws', 'Before', null, 'admin')
+    let release!: () => void
+    database.state.pending = new Promise<unknown[]>((resolve) => {
+      release = () => resolve([])
+    })
+    try {
+      folders.renameFolder(target, 'After')
+      const drain = waitForWrites().then(() => 'drained')
+      const turn = new Promise<string>((resolve) => setImmediate(() => resolve('pending')))
+      expect(await Promise.race([drain, turn])).toBe('pending')
+      release()
+      expect(await drain).toBe('drained')
+    } finally {
+      release()
+      database.state.pending = undefined
+    }
   })
 
   async function sharedWithExec() {
@@ -75,23 +95,5 @@ describe('folder writes that take access away', () => {
     expect(folder.access).toBe('none')
     expect(folders.grantsOn(folder.id)).toEqual([])
     expect(folders.getGroup(group.id)).toBeUndefined()
-  })
-})
-
-/* A rename takes effect in memory at once and is written behind the commit, unawaited
-   (server/folders.ts `renameFolder`). Written through `swallow` in db/persist.ts it joins the
-   writes a shutdown drains; a module-local copy would leave it to the process exit. */
-describe('a rename nobody awaits', () => {
-  it('is a background write the shutdown waits for', async () => {
-    const folder = await folders.createFolder('ws', 'Board', null, 'admin')
-    const group = await folders.createGroup('ws', 'Exec', 'admin')
-    const before = persist.pendingWrites().background
-
-    folders.renameFolder(folder, 'Plans')
-    folders.renameGroup(group, 'Council')
-
-    expect(folder.name).toBe('Plans')
-    /* both sit in the set the shutdown drains: a module-local copy would leave it at zero */
-    expect(persist.pendingWrites().background).toBe(before + 2)
   })
 })

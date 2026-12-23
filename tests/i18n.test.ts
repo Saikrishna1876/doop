@@ -53,6 +53,14 @@ function placeholders(message: Message): string[] {
 }
 
 describe('catalogs', () => {
+  it('lists the supported integrations and file formats on the default plan cards', () => {
+    for (const { plans, tools } of [en, ptBR, zhCN, ru]) {
+      expect(plans.rowIntegrations).toContain('PostHog')
+      if (!tools.planRowImportTools) expect(tools.planImport).toBe(plans.rowImportWeb)
+      if (!tools.planRowExportTools) expect(tools.planExport).toBe(plans.rowExportFiles)
+    }
+  })
+
   /* the type already demands every key; this catches what it cannot see */
   it.each([
     ['pt-BR', ptBR],

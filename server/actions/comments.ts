@@ -1,18 +1,24 @@
-import type { ResolvedMentions } from '../../shared/personMentions.ts'
+import { findMentions, type Mentionable, type ResolvedMentions } from '../../shared/personMentions.ts'
 import { nanoid } from 'nanoid'
 import { atomic, recordUndo } from '../journal.ts'
 import { store } from '../store.ts'
-import { DEFAULT_ROLE_NAME, mentionedRole } from '../../shared/agents.ts'
+import { DEFAULT_ROLE_NAME, mentionedRole, mentionedRoles, mentionsFor } from '../../shared/agents.ts'
 import { canvasPages } from '../../shared/pages.ts'
-import { isCanvasComment, type CommentAnchorInput } from '../../shared/comments.ts'
+import { canEditComment, isCanvasComment, type CommentAnchorInput } from '../../shared/comments.ts'
 import type { ActorKind, ElementComment, Frame } from '../../shared/types.ts'
-import { type FrameAnchorInput, frameAnchor, type CommentAnchor, anchorFields } from './annotations.ts'
-import { loadComments, locateComment, loadedComment, commentLog } from './commentLog.ts'
-import { stored, broadcast, logActivity, resolveActor, prepend, kickResident, emitEvent, edit } from './effects.ts'
-import { canvasRoster, addressee } from './routing.ts'
+import { broadcast, stored, emitEvent, kickResident, edit, logActivity, resolveActor } from './effects.ts'
 import { captureDecision } from './memory.ts'
-
-export const MAX_ELEMENT_SELECTOR_CHARS = 1_000
+import { canvasRoster, addressee } from './routing.ts'
+import {
+  loadComments,
+  locateComment,
+  loadedComments,
+  loadedComment,
+  prependComment,
+  commentLists,
+  requireComments,
+} from './commentLog.ts'
+import { type CommentAnchor, type FrameAnchorInput, frameAnchor, anchorFields } from './annotations.ts'
 
 export async function addElementComment(
   frameId: string,
@@ -55,7 +61,7 @@ export const moveComment = atomic(async function moveComment(
     anchor = { pageId: input.pageId, x: input.x, y: input.y }
   }
   const fields = anchorFields(anchor)
-  const list = commentLog.get(root.canvasId) ?? []
+  const list = loadedComments(root.canvasId)
   let moved = root
   list.forEach((c, i) => {
     if (c.id !== root.id && c.parentId !== root.id) return
@@ -87,6 +93,39 @@ export const moveComment = atomic(async function moveComment(
   )
   return moved
 })
+
+/** Re-read after the route's access and people lookups. A move replaces the
+ *  object, and another tab may have saved or resolved it in the meantime. */
+export function editComment(
+  original: ElementComment,
+  userId: string,
+  text: string,
+  expectedEditedAt: number | undefined,
+  people: readonly Mentionable[],
+): ElementComment | 'conflict' | 'mentions_changed' {
+  const c = loadedComments(original.canvasId).find((item) => item.id === original.id)
+  if (!c || !canEditComment(c, userId) || c.editedAt !== expectedEditedAt) return 'conflict'
+  if (text === c.text) return c
+  if (c.text.includes('@') || text.includes('@')) {
+    /* Compare the written names, including repetitions. The picker ids used
+       to disambiguate names when posting are never stored or re-sent. */
+    const roster = canvasRoster(c.canvasId)
+    const names = [...people, ...roster.flatMap((role) => mentionsFor(role).map((name) => ({ id: role.id, name })))]
+    /* The agent matcher also accepts spellings like @@doop. */
+    const mentions = (body: string) => [
+      ...findMentions(body, names).map((m) => m.person.name),
+      ...mentionedRoles(body, roster).map((role) => role.id),
+    ]
+    const before = mentions(c.text)
+    const after = mentions(text)
+    if (before.length !== after.length || before.some((name, i) => name !== after[i])) return 'mentions_changed'
+  }
+  edit(c).text = text
+  c.editedAt = Math.max(Date.now(), (c.editedAt ?? c.at) + 1)
+  stored.saveComment(c)
+  broadcast(c.canvasId, { type: 'comment', comment: c })
+  return c
+}
 
 /** A comment pinned to a point on the canvas (world coordinates on one of
  *  its pages) rather than to an element — a note about the layout, a gap
@@ -183,9 +222,7 @@ function postComment(
   /* @Doop, @brand, @a11y… — whichever resident agent is mentioned picks it
      up; a person's name (`@Brand Smith`) is not an agent's */
   const mentioned = mentionedRole(mentions?.roleText ?? clean, canvasRoster(canvasId))
-  const list = commentLog.get(canvasId)
-  /* with the canvas's comments not in memory, this one would stand for all of them */
-  if (!list) throw new Error(`the comments of canvas ${canvasId} are not in memory: loadComments first`)
+  const list = requireComments(canvasId)
   /* strictly increasing per canvas: thread order is reconstructed from `at`
      after a restart, so two messages must never share a timestamp */
   const at = Math.max(Date.now(), (list[0]?.at ?? 0) + 1)
@@ -196,12 +233,13 @@ function postComment(
     ...anchorFields(anchor),
     from,
     ...(fromUserId ? { fromUserId } : {}),
+    authorKind: kind,
     text: clean,
     at,
     ...(mentioned ? { forAgent: true, targetAgent: mentioned.name } : {}),
     ...(parentId ? { parentId } : {}),
   }
-  prepend(commentLog, canvasId, comment)
+  prependComment(canvasId, comment)
   stored.saveComment(comment)
   broadcast(canvasId, { type: 'comment', comment })
   const excerpt = clean.length > 80 ? clean.slice(0, 77) + '…' : clean
@@ -236,7 +274,7 @@ export function commentThread(comment: ElementComment): ElementComment[] {
   const rootId = comment.parentId ?? comment.id
   /* the log is newest-first; reverse before the (stable) sort so replies
      posted within the same millisecond keep their arrival order */
-  return [...(commentLog.get(comment.canvasId) ?? [])]
+  return [...loadedComments(comment.canvasId)]
     .reverse()
     .filter((c) => c.id === rootId || c.parentId === rootId)
     .sort((a, b) => a.at - b.at)
@@ -253,7 +291,7 @@ export function takeAgentCommentsFor(
 ): ElementComment[] {
   if (runner) return []
   const roster = canvasRoster(canvasId)
-  const pending = (commentLog.get(canvasId) ?? []).filter(
+  const pending = loadedComments(canvasId).filter(
     (c) =>
       c.forAgent &&
       !c.claimedBy &&
@@ -272,7 +310,7 @@ export function takeAgentCommentsFor(
 }
 
 export function failComment(commentId: string, reason: string): ElementComment | undefined {
-  for (const [canvasId, list] of commentLog) {
+  for (const [canvasId, list] of commentLists()) {
     const comment = list.find((c) => c.id === commentId)
     if (!comment || comment.resolvedAt) continue
     edit(comment).failedAt = Date.now()
@@ -286,7 +324,7 @@ export function failComment(commentId: string, reason: string): ElementComment |
 
 export async function retryComment(commentId: string, by: string): Promise<ElementComment | undefined> {
   await locateComment(commentId)
-  for (const [canvasId, list] of commentLog) {
+  for (const [canvasId, list] of commentLists()) {
     const comment = list.find((c) => c.id === commentId)
     if (!comment || comment.resolvedAt) continue
     if (!comment.failedAt) return comment
@@ -311,7 +349,7 @@ export async function retryComment(commentId: string, by: string): Promise<Eleme
  * conversation, and nothing is resolved behind their back.
  */
 export function handBackComment(commentId: string, by: string): ElementComment | undefined {
-  for (const [canvasId, list] of commentLog) {
+  for (const [canvasId, list] of commentLists()) {
     const comment = list.find((c) => c.id === commentId)
     if (!comment || comment.resolvedAt) continue
     edit(comment)
@@ -335,7 +373,7 @@ export async function resolveComment(commentId: string, by: string): Promise<Ele
 }
 
 const resolveLoadedComment = atomic(function resolveComment(commentId: string, by: string): ElementComment | undefined {
-  for (const [canvasId, list] of commentLog) {
+  for (const [canvasId, list] of commentLists()) {
     const c = list.find((x) => x.id === commentId)
     if (!c) continue
     if (c.resolvedAt) return c

@@ -12,6 +12,8 @@ vi.mock('../src/lib/api', () => ({
     updateFrame: (id: string, patch: Partial<Frame>) => updateFrame(id, patch),
   },
   errorMessage: (_err: unknown, fallback: string) => fallback,
+  req: () => Promise.reject(new Error('offline')),
+  ApiError: class extends Error {},
 }))
 vi.mock('../src/lib/posthog', () => ({ posthog: { capture: vi.fn() } }))
 const requestFrame = vi.fn(() => Promise.resolve(null))

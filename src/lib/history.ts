@@ -1,12 +1,15 @@
+import { push } from './history/push'
 import { beginMutation, settleSaves, trackSave } from './editorMutation'
 import { editorSession } from './editorSession'
 import { stackOf, type StackWrite } from '../../shared/frameStack'
 import { samePages } from '../../shared/pages'
+import { relinkHistory } from './history/frameCommands'
 import type { CanvasGuide, CanvasPageInfo, Frame } from '../../shared/types'
-import type { Entry, Patch, Snapshot, Direction } from './history/entries'
+import type { Command, Entry, Patch, Snapshot, Direction } from './history/entries'
 import { apply, PrerequisiteFailed } from './history/replay'
 import { t } from './i18n'
 import { api } from './api'
+import { relinkCopies } from './copiedFrames'
 import { settleFrames } from './frameBridge'
 import { useStore } from './store'
 import { frameHtmlReady } from './pages'
@@ -20,7 +23,6 @@ export { guidesLeaving } from './history/pageCommands'
  *  inverse through the normal API, so every collaborator sees it live —
  *  remote actors' work is never undone from here. */
 
-const MAX = 100
 /* consecutive edits to the same fields land as one entry within this window
    (the Inspector autosaves every 700ms while typing) */
 const COALESCE_MS = 1500
@@ -31,19 +33,12 @@ export function clearHistory() {
   editorSession().dispose()
 }
 
-function push(entry: Entry) {
-  const { undo, redo } = editorSession().history
-  undo.push(entry)
-  if (undo.length > MAX) undo.shift()
-  redo.length = 0
-}
-
-function snapshot(f: Frame): Snapshot {
+function snapshot(f: Frame, html = f.html): Snapshot {
   return {
     canvasId: f.canvasId,
     pageId: f.pageId,
     name: f.name,
-    html: f.html,
+    html,
     x: f.x,
     y: f.y,
     width: f.width,
@@ -351,9 +346,13 @@ export function recordPageCopy(
 }
 
 /** Several frames created together (a multi-frame paste): one undo step. */
-export function recordCreates(frames: Frame[]) {
+export function recordCreates(frames: Frame[], retryHtml?: ReadonlyMap<string, string>) {
   if (!frames.length) return
-  const entries: Entry[] = frames.map((f) => ({ type: 'create', frameId: f.id, snapshot: snapshot(f) }))
+  const entries: Entry[] = frames.map((f) => ({
+    type: 'create',
+    frameId: f.id,
+    snapshot: snapshot(f, retryHtml?.get(f.id)),
+  }))
   const [first] = entries
   push(entries.length === 1 && first ? first : { type: 'group', entries })
 }
@@ -375,6 +374,7 @@ export function replaceFramesTracked(replacements: { target: Frame; created: Fra
   const entry: Entry & { type: 'transfer' } = {
     type: 'transfer',
     canvasId: first.canvasId,
+    replacement: { cleanup: [] },
     entries: [
       ...created.map((f): Entry => ({ type: 'create', frameId: f.id, snapshot: snapshot(f) })),
       ...removed.map((f): Entry => ({ type: 'delete', frameId: f.id, snapshot: snapshot(f) })),
@@ -445,6 +445,29 @@ function pagesCanvasId(e: Entry): string | undefined {
   return first ? pagesCanvasId(first) : undefined
 }
 
+function recreations(e: Entry, direction: Direction): { entry: Command<'create' | 'delete'>; sourceId: string }[] {
+  if (e.type === 'transfer' && e.replacement) return []
+  if (e.type === 'group' || e.type === 'transfer') return e.entries.flatMap((child) => recreations(child, direction))
+  return e.type === (direction === 'redo' ? 'create' : 'delete') ? [{ entry: e, sourceId: e.frameId }] : []
+}
+
+async function relinkRecreations(pending: ReturnType<typeof recreations>) {
+  const session = editorSession()
+  const copies = pending.flatMap(({ entry, sourceId }) =>
+    entry.frameId !== sourceId && entry.version !== undefined
+      ? [{ sourceId, frame: { id: entry.frameId, html: entry.snapshot.html, updatedAt: entry.version } }]
+      : [],
+  )
+  const { ids, saved, retryHtml } = await relinkCopies(copies)
+  if (session.disposed) return
+  relinkHistory(ids)
+  for (const { entry } of pending) {
+    const frame = saved.get(entry.frameId)
+    entry.snapshot.html = frame?.html ?? retryHtml.get(entry.frameId) ?? entry.snapshot.html
+    if (frame) entry.version = frame.updatedAt
+  }
+}
+
 async function step(direction: Direction) {
   const session = editorSession()
   const { history } = session
@@ -458,7 +481,9 @@ async function step(direction: Direction) {
     const from = direction === 'undo' ? history.undo : history.redo
     entry = from.pop()
     if (!entry) return
+    const pending = recreations(entry, direction)
     const applied = await apply(entry, direction)
+    if (applied && !session.disposed && pending.length) await relinkRecreations(pending)
     if (applied && !session.disposed) {
       const to = direction === 'undo' ? history.redo : history.undo
       to.push(applied)

@@ -1,4 +1,4 @@
-/* `node scripts/bench-canvas/capture.ts [--canvas=pAEZOg2hMg] [--base=https://doop.design]`, with an agent key
+/* `node scripts/bench-canvas/capture.ts --canvas=<id> --base=<origin>`, with an agent key
    (Settings → Agent keys) in DOOP_AGENT_KEY: copies a real canvas into the bench's fixtures, read only, over MCP.
 
    Every frame is read with its components written out (get_frame expand_components), so the copy renders as
@@ -13,11 +13,12 @@ import { parseArgs } from 'node:util'
 
 const { values: args } = parseArgs({
   options: {
-    canvas: { type: 'string', default: 'pAEZOg2hMg' },
-    base: { type: 'string', default: 'https://doop.design' },
+    canvas: { type: 'string' },
+    base: { type: 'string' },
     out: { type: 'string', default: path.join(import.meta.dirname, 'fixtures', 'doop-site') },
   },
 })
+if (!args.canvas?.trim() || !args.base?.trim()) throw new Error('Specify --canvas=<id> and --base=<origin>')
 const key = process.env.DOOP_AGENT_KEY
 if (!key) throw new Error('DOOP_AGENT_KEY is not set: an agent key from Settings → Agent keys')
 

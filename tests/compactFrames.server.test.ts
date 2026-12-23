@@ -1,3 +1,13 @@
+import { exerciseFrameViews } from './support/frameViews.ts'
+import {
+  agentEditedSource,
+  legacyDetachSample,
+  agentControls,
+  agentEmblem,
+  agentSeal,
+  agentUse,
+  exerciseAgentEdit,
+} from './support/agentPropertyEdit'
 import { spawnSync } from 'node:child_process'
 import path from 'node:path'
 import sharp from 'sharp'
@@ -33,7 +43,9 @@ type Statement = [sql: string, params?: unknown[]]
 
 const QUERY = `
 import { PGlite } from '@electric-sql/pglite'
-const [dir, statements] = process.argv.slice(1)
+import { readFileSync } from 'node:fs'
+const [dir] = process.argv.slice(1)
+const statements = readFileSync(0, 'utf8')
 const db = new PGlite(dir)
 const results = []
 for (const [sql, params] of JSON.parse(statements)) results.push((await db.query(sql, params ?? [])).rows)
@@ -44,11 +56,14 @@ process.stdout.write(JSON.stringify(results))
 /** Run statements on a stopped server's database, in a process of their own (the embedded
  *  database keeps its files open for the life of the process that opened it). */
 function sql(dataDir: string, statements: Statement[]): Record<string, unknown>[][] {
-  const ran = spawnSync(
-    process.execPath,
-    ['--input-type=module', '-e', QUERY, path.join(dataDir, 'data', 'pg'), JSON.stringify(statements)],
-    { cwd: process.cwd(), encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 },
-  )
+  // The expanded frame alone exceeds the Windows command line limit. Send the SQL and its values over stdin.
+  const ran = spawnSync(process.execPath, ['--input-type=module', '-e', QUERY, path.join(dataDir, 'data', 'pg')], {
+    cwd: process.cwd(),
+    input: JSON.stringify(statements),
+    encoding: 'utf8',
+    maxBuffer: 256 * 1024 * 1024,
+  })
+  if (ran.error) throw ran.error
   if (ran.status !== 0) throw new Error(`database query failed: ${ran.stderr}`)
   return JSON.parse(ran.stdout) as Record<string, unknown>[][]
 }
@@ -79,16 +94,21 @@ describe.each([
     private socket: WebSocket
     private waiters: (() => void)[] = []
 
-    constructor(pageId: string) {
+    constructor(
+      pageId: string,
+      frameViews?: { mode: 'source'; version: 1; ifEnabled?: boolean },
+      canvasId = canvas.id,
+    ) {
       this.socket = new WebSocket(`ws://localhost:${server.port}/ws`, { headers: { Cookie: owner.header() } })
       this.socket.on('open', () =>
         this.socket.send(
           JSON.stringify({
             type: 'join',
-            canvasId: canvas.id,
+            canvasId,
             clientId: `c-${Math.random()}`,
             name: 'Owner',
             kind: 'user',
+            frameViews,
             pagesOnDemand: true,
             composesFrames: true,
             pageId,
@@ -147,7 +167,10 @@ describe.each([
 
   /** Stop the server, run `edit` on its database, read what it holds, and start the server
    *  again on it: after this no frame HTML is in memory. */
-  async function restart(edit: Statement[] = []): Promise<Rows & { edited: Record<string, unknown>[][] }> {
+  async function restart(
+    edit: Statement[] = [],
+    cutover = false,
+  ): Promise<Rows & { edited: Record<string, unknown>[][] }> {
     await server.settleWrites()
     await server.stop({ keepData: true })
     try {
@@ -165,7 +188,7 @@ describe.each([
         versions: versions.map((row) => ({ frameId: String(row.frame_id), html: String(row.html) })),
       }
     } finally {
-      server = await startServer(env, server.dataDir)
+      server = await startServer({ ...env, DOOP_TEST_COMPONENT_CUTOVER: String(cutover) }, server.dataDir)
     }
   }
 
@@ -199,6 +222,21 @@ describe.each([
 
   afterAll(() => server?.stop())
 
+  it('negotiates reads and edits from storage on existing and newly created canvases', async () => {
+    await restart()
+    const other = await json<Canvas>(owner.post('/api/canvases', { name: 'New canvas' }))
+    for (const target of [canvas, other]) {
+      const room = new Room(target.pages![0]!.id, { mode: 'source', version: 1, ifEnabled: true }, target.id)
+      try {
+        const init = await room.next('init')
+        expect(init.frameViews).toEqual(compact ? { mode: 'source', version: 1 } : undefined)
+        expect(init.canvas.propertyWriter).toBe(compact ? 'server' : undefined)
+      } finally {
+        room.close()
+      }
+    }
+  }, 60_000)
+
   it(
     compact
       ? 'stores a reference per instance, and answers with the frame written out, across a restart'
@@ -227,6 +265,50 @@ describe.each([
     60_000,
   )
 
+  it('keeps what instances hold in a slot there when the slot is renamed, across a restart', async () => {
+    const own = await json<Canvas>(owner.post('/api/canvases', { name: 'Slots' }))
+    const made = await owner.post(`/api/canvases/${own.id}/components`, {
+      name: 'Panel',
+      html: '<section><header data-doop-slot="top"><p>Top</p></header><div data-doop-slot="body"><p>Body</p></div></section>',
+    })
+    const panel = (await json<{ component: { id: string } }>(Promise.resolve(made))).component.id
+    const use =
+      '<doop-use component="Panel"><template slot="top"><i>My top</i></template><template slot="body"><i>My body</i></template></doop-use>'
+    /* one converted on the request thread, and one large enough for a worker */
+    const ids: string[] = []
+    for (const count of [1, 200]) {
+      const html = `<!doctype html><html><head></head><body>${use.repeat(count)}</body></html>`
+      ids.push((await json<Frame>(owner.post(`/api/canvases/${own.id}/frames`, { name: 'Panels', html }))).id)
+    }
+    const shown = async () => {
+      const frames = await framesOf(own.id)
+      return ids.map((id) => {
+        const { html } = frames.get(id)!
+        return [/<header[^>]*>(.*?)<\/header>/, /<div[^>]*>(.*?)<\/div>/].map((slot) =>
+          slot.exec(html)?.[1]?.replace(/<[^>]*>/g, ''),
+        )
+      })
+    }
+    const put = [
+      ['My top', 'My body'],
+      ['My top', 'My body'],
+    ]
+    expect(await shown()).toEqual(put)
+    const renamed = await owner.patch(`/api/canvases/${own.id}/components/${panel}`, {
+      find: 'data-doop-slot="top"',
+      replace: 'data-doop-slot="head"',
+    })
+    expect(renamed.status).toBe(200)
+    await expect
+      .poll(async () => (await framesOf(own.id)).get(ids[1]!)!.html.includes('data-doop-slot="top"'), {
+        timeout: 15_000,
+      })
+      .toBe(false)
+    expect(await shown()).toEqual(put)
+    await restart()
+    expect(await shown()).toEqual(put)
+  }, 60_000)
+
   it('keeps an edit made inside an instance as an override, across a restart', async () => {
     const before = (await framesOf()).get(open.id)!
     const edited = await patchFrame(open.id, { html: before.html.replace('>Open</b>', '>Edited</b>') })
@@ -237,6 +319,28 @@ describe.each([
     expect(after.html).toBe(edited.html)
     expect(after.html).toContain('data-doop-props="{&quot;label&quot;:&quot;Edited&quot;}"')
     open = after
+  }, 60_000)
+
+  it('keeps a large browser save and the version it replaces across restart', async () => {
+    const padding = 'plain text '.repeat(3500)
+    const original = await json<Frame>(
+      composing(`/api/canvases/${canvas.id}/frames`, {
+        method: 'POST',
+        body: JSON.stringify({ name: 'Large', html: page('Original').replace('below', padding) }),
+      }),
+    )
+    const saved = await patchFrame(original.id, {
+      html: page('New').replace('below', 'other text '.repeat(3500)),
+      expectedUpdatedAt: original.updatedAt,
+    })
+    const rows = await restart()
+    const marker = compact ? `<doop-use component="${badgeId}"` : `${DOOP_ATTR.instance}="${badgeId}"`
+    expect(rows.frames.get(original.id)!.html).toContain(marker)
+    const version = rows.versions.find((v) => v.frameId === original.id)!
+    expect(version.html).toContain(marker)
+    expect(version.html).toContain(padding)
+    expect((await framesOf()).get(original.id)!.html).toBe(saved.html)
+    expect(saved.html).toContain('>New</b>')
   }, 60_000)
 
   it('files a version in the stored form, previews it with the components as they are, and restores it', async () => {
@@ -410,6 +514,357 @@ describe.each([
       expect(repaired.html).toBe(before.html.replace('<p>below</p>', '<p>below, edited</p>'))
     },
     120_000,
+  )
+
+  it.runIf(compact)(
+    'commits one guarded property, its approval and history, then retries and undoes after restart',
+    async () => {
+      const html = page('Old').replace(
+        '<p>below</p>',
+        '<!-- 🦖 --><p  class="below">below</p><doop-use component="Badge" label="Sibling"></doop-use>',
+      )
+      const created = await json<Frame>(
+        owner.post(`/api/canvases/${canvas.id}/frames`, {
+          name: 'Direct',
+          html,
+          width: 200,
+          height: 80,
+          pageId: first,
+        }),
+      )
+      const frame = await json<Frame>(
+        owner.put(`/api/frames/${created.id}/approval`, {
+          status: 'ready_for_dev',
+          expectedUpdatedAt: created.updatedAt,
+        }),
+      )
+      const path = `/api/frames/${frame.id}/component-property`
+      const send = (command: unknown) => owner.patch(path, { command, actor: { name: 'forged', clientId: 'this-tab' } })
+      expect((await send({})).status).toBe(400)
+      const old = await restart([['alter table frame_versions add constraint fail_history check (false) not valid']])
+      const source = old.frames.get(frame.id)!.html
+      const instanceId = /id="([a-z0-9]{6})" label="Old"/.exec(source)![1]
+      const current = await json<Canvas>(composing(`/api/canvases/${canvas.id}`))
+      const before = current.frames.find((f) => f.id === frame.id)!
+      const command = {
+        type: 'set-component-property',
+        canvasId: canvas.id,
+        frameId: frame.id,
+        requestId: `server:${Date.now()}:edit`,
+        baseVersion: frame.updatedAt,
+        componentId: badgeId,
+        revision: current.components!.find((def) => def.id === badgeId)!.rev,
+        instanceId,
+        property: 'label',
+        expected: { kind: 'literal', value: 'Old' },
+        expectedValue: 'Old',
+        next: { kind: 'literal', value: 'New' },
+      }
+      // An older agent cannot use the legacy route to style a linked part.
+      // Reject the entire list before the first prop can be committed.
+      const oldWrite = await owner.patch('/api/frames/' + frame.id + '/instances', {
+        changes: [
+          { instanceId, props: { label: 'Wrong' } },
+          { instanceId, overrides: { hint: { style: { color: 'red' } } } },
+        ],
+      })
+      expect(oldWrite.status).toBe(400)
+      expect(await oldWrite.text()).toContain('named slot')
+      expect((await send({ ...command, source })).status).toBe(400)
+      expect((await send({ ...command, frameId: main.id })).status).toBe(409)
+      expect((await send({ ...command, property: 'absent' })).status).toBe(422)
+      const outsider = await new Client(server).signUp('property-outsider@test.dev', 'Other')
+      expect((await outsider.patch(path, { command })).status).toBe(403)
+      expect((await send(command)).status).toBe(500)
+      expect((await framesOf()).get(frame.id)).toEqual(before)
+      const failed = await restart([
+        ['alter table frame_versions drop constraint fail_history'],
+        ['select * from property_edits'],
+      ])
+      expect(failed.frames.get(frame.id)).toEqual(old.frames.get(frame.id))
+      expect(failed.edited[1]).toEqual([])
+      const room = new Room(first)
+      let version: number
+      try {
+        await room.next('init')
+        const saved = await json<{ kind: string; version: number; changed: boolean }>(send(command))
+        expect(saved).toMatchObject({ kind: 'committed', changed: true })
+        version = saved.version
+        expect(version).toBeGreaterThan(frame.updatedAt)
+        const message = await room.next('frame:updated', (m) => m.frame.id === frame.id)
+        expect(message.actor).toMatchObject({ name: 'Owner', clientId: 'this-tab' })
+        expect(message.frame).toMatchObject({
+          updatedAt: version,
+          updatedBy: 'Owner',
+          approval: { status: 'needs_review' },
+        })
+        expect(message.frame.html).toContain('>New</b>')
+        expect(message.frame.html).toContain('>Sibling</b>')
+        expect((await send({ ...command, requestId: `server:${Date.now()}:race` })).status).toBe(409)
+      } finally {
+        room.close()
+      }
+      const saved = await restart([
+        ['select outline_at, html_length from frames where id = $1', [frame.id]],
+        ['select component_id, placed from component_refs where frame_id = $1', [frame.id]],
+      ])
+      expect(saved.frames.get(frame.id)).toEqual({
+        html: source.replace('label="Old"', 'label="New"'),
+        updatedAt: version,
+      })
+      /* what the frame uses is filed in the edit's own transaction */
+      expect(saved.edited).toEqual([
+        [{ outline_at: version, html_length: source.length }],
+        [{ component_id: badgeId, placed: 2 }],
+      ])
+      expect(saved.versions.filter((v) => v.frameId === frame.id)).toEqual([{ frameId: frame.id, html: source }])
+      // Before a canvas read can warm the rest of the page, only this
+      // frame should be resident. Old and New have the same length.
+      expect(await json(send(command))).toEqual({ kind: 'repeated', version, changed: true })
+      const stats = await json<{ byStore: { postgres: { htmlChars: number } } }>(owner.get('/healthz/store'))
+      expect(stats.byStore.postgres.htmlChars).toBe(before.html.length)
+      expect((await framesOf()).get(frame.id)).toMatchObject({
+        updatedAt: version,
+        approval: { status: 'needs_review' },
+      })
+      const undo = {
+        type: 'reverse-component-property',
+        canvasId: canvas.id,
+        frameId: frame.id,
+        requestId: `server:${Date.now()}:undo`,
+        targetRequestId: command.requestId,
+      }
+      expect(await json(send(undo))).toMatchObject({ kind: 'committed', changed: true })
+      expect((await framesOf()).get(frame.id)!.html).toBe(before.html)
+      expect((await restart()).frames.get(frame.id)!.html).toBe(source)
+      // An already committed request remains idempotent after undo and a cold restart.
+      expect(await json(send(command))).toMatchObject({ kind: 'repeated', version })
+      const versions = await json<{ id: string }[]>(owner.get('/api/frames/' + frame.id + '/versions'))
+      const restored = await json<{ frame: Frame }>(
+        owner.post('/api/frames/' + frame.id + '/versions/' + versions[0]!.id + '/restore', {}),
+      )
+      expect(restored.frame.html).toContain('>New</b>')
+      const again = await restart()
+      expect(again.frames.get(frame.id)!.html).toBe(source.replace('label="Old"', 'label="New"'))
+      const fresh = {
+        ...command,
+        baseVersion: again.frames.get(frame.id)!.updatedAt,
+        requestId: 'server:' + Date.now() + ':reopened',
+        expectedValue: 'New',
+        expected: command.next,
+        next: command.expected,
+      }
+      expect(await json(send(fresh))).toMatchObject({ kind: 'committed', changed: true })
+      expect((await restart()).frames.get(frame.id)!.html).toBe(source)
+    },
+    120_000,
+  )
+  it.runIf(compact).each(['compact', 'expanded'])(
+    'publishes a guarded batch on a %s row and undoes after restart',
+    async (form) => {
+      const html = page('Left').replace(
+        '<p>below</p>',
+        '<!-- 🦖 --><p  class="below">below</p><doop-use component="Badge" label="Right"></doop-use>',
+      )
+      const padding = form === 'expanded' ? '<!--' + 'x '.repeat(17500) + '-->' : ''
+      const frame = await json<Frame>(
+        owner.post('/api/canvases/' + canvas.id + '/frames', {
+          name: 'Batch',
+          html: html + padding,
+          width: 200,
+          height: 80,
+          pageId: first,
+        }),
+      )
+      const source = (await restart()).frames.get(frame.id)!.html
+      const current = await json<Canvas>(composing('/api/canvases/' + canvas.id))
+      const before = current.frames.find((f) => f.id === frame.id)!
+      // Reproduce the exact large rendered row left by a saturated save, then cold open it.
+      if (form === 'expanded') {
+        await restart([['update frames set html = $1 where id = $2', [before.html, frame.id]]])
+      }
+      const revision = current.components!.find((def) => def.id === badgeId)!.rev
+      const send = (command: unknown) =>
+        owner.patch('/api/frames/' + frame.id + '/component-property', { command, actor: { clientId: 'this-tab' } })
+      const changes = [...source.matchAll(/id="([a-z0-9]{6})" label="(Left|Right)"/g)].map(([, instanceId, value]) => ({
+        type: 'set-component-property',
+        componentId: badgeId,
+        revision,
+        instanceId,
+        property: 'label',
+        expected: { kind: 'literal', value },
+        expectedValue: value,
+        next: { kind: 'literal', value: value + '!' },
+      }))
+      expect(changes).toHaveLength(2)
+      const batch = {
+        type: 'edit-component-batch',
+        frameId: frame.id,
+        canvasId: canvas.id,
+        baseVersion: frame.updatedAt,
+        requestId: 'server:' + Date.now() + ':both',
+        changes,
+      }
+      const room = new Room(first)
+      try {
+        await room.next('init')
+        expect((await send({ ...batch, changes: [changes[0], { ...changes[1], expectedValue: 'Lost' }] })).status).toBe(
+          409,
+        )
+        expect((await framesOf()).get(frame.id)!.html).toBe(before.html)
+        expect(await json(send(batch))).toMatchObject({ kind: 'committed', changed: true })
+        const update = await room.next('frame:updated', (m) => m.frame.id === frame.id)
+        expect(update.frame.html).toBe(before.html.replaceAll('Left', 'Left!').replaceAll('Right', 'Right!'))
+      } finally {
+        room.close()
+      }
+      const saved = await restart()
+      expect(saved.frames.get(frame.id)!.html).toBe(
+        source.replace('label="Left"', 'label="Left!"').replace('label="Right"', 'label="Right!"'),
+      )
+      expect(saved.versions.filter((v) => v.frameId === frame.id)).toEqual([
+        { frameId: frame.id, html: form === 'expanded' ? before.html : source },
+      ])
+      expect(await json(send(batch))).toMatchObject({ kind: 'repeated' })
+      const undo = {
+        type: 'reverse-component-property',
+        frameId: frame.id,
+        canvasId: canvas.id,
+        requestId: 'server:' + Date.now() + ':undoBoth',
+        targetRequestId: batch.requestId,
+      }
+      expect(await json(send(undo))).toMatchObject({ kind: 'committed', changed: true })
+      expect((await framesOf()).get(frame.id)!.html).toBe(before.html)
+      expect((await restart()).frames.get(frame.id)!.html).toBe(source)
+    },
+    120_000,
+  )
+  it.runIf(compact)(
+    'freezes linked styles on guarded detach and restores the compact reference on undo',
+    async () => {
+      const { component } = await json<{ component: { id: string; rev: number } }>(
+        owner.post('/api/canvases/' + canvas.id + '/components', {
+          name: 'Styled',
+          html: '<div class="styled"><b data-doop-prop="label">Buy</b></div>',
+          css: '.styled { color: red; }',
+        }),
+      )
+      const frame = await json<Frame>(
+        owner.post('/api/canvases/' + canvas.id + '/frames', {
+          name: 'Detach',
+          html: page('Mine').replace('component="Badge"', 'component="Styled"'),
+          width: 200,
+          height: 80,
+          pageId: first,
+        }),
+      )
+      const source = (await restart()).frames.get(frame.id)!.html
+      const instanceId = /id="([a-z0-9]{6})" label="Mine"/.exec(source)![1]
+      const initial = (await framesOf()).get(frame.id)!
+      const send = (command: unknown) =>
+        owner.patch('/api/frames/' + frame.id + '/component-property', { command, actor: { clientId: 'tab' } })
+      const detach = {
+        type: 'detach-component-instance',
+        componentId: component.id,
+        revision: component.rev,
+        instanceId,
+        canvasId: canvas.id,
+        frameId: frame.id,
+        baseVersion: initial.updatedAt,
+        requestId: 'server:' + Date.now() + ':detach',
+      }
+      expect(await json(send(detach))).toMatchObject({ kind: 'committed', changed: true })
+      const plain = (await framesOf()).get(frame.id)!.html
+      expect(plain).toContain('data-doop-detached-from="' + component.id + '.')
+      expect(plain).toContain('data-doop-detached-css')
+      expect(plain).not.toContain('data-doop-instance=')
+      expect(plain).toContain('>Mine</b>')
+      await restart()
+      expect(await json(send(detach))).toMatchObject({ kind: 'repeated' })
+      expect((await framesOf()).get(frame.id)!.html).toBe(plain)
+      const undo = {
+        type: 'reverse-component-property',
+        frameId: frame.id,
+        canvasId: canvas.id,
+        requestId: 'server:' + Date.now() + ':restore',
+        targetRequestId: detach.requestId,
+      }
+      expect(await json(send(undo))).toMatchObject({ kind: 'committed' })
+      expect((await framesOf()).get(frame.id)!.html).toBe(initial.html)
+      expect((await restart()).frames.get(frame.id)!.html).toBe(source)
+    },
+    120_000,
+  )
+  it.runIf(compact)(
+    'saves a guarded agent edit once through MCP and refuses stale and mixed commands',
+    async () => {
+      await json(owner.post(`/api/canvases/${canvas.id}/components`, agentEmblem))
+      await json(owner.post(`/api/canvases/${canvas.id}/components`, agentControls))
+      const { component: seal } = await json<{ component: { id: string } }>(
+        owner.post(`/api/canvases/${canvas.id}/components`, agentSeal),
+      )
+      const created = await json<Frame>(
+        owner.post(`/api/canvases/${canvas.id}/frames`, {
+          name: 'MCP',
+          html: page('Before').replace('<doop-use component="Badge" label="Before"></doop-use>', agentUse(seal.id)),
+          width: 200,
+          height: 80,
+          pageId: first,
+        }),
+      )
+      const detachable = await json<Frame>(
+        owner.post('/api/canvases/' + canvas.id + '/frames', {
+          name: 'Detach copy',
+          html: legacyDetachSample(seal.id),
+          width: 240,
+          height: 80,
+        }),
+      )
+      const resettable = await json<Frame>(
+        owner.post('/api/canvases/' + canvas.id + '/frames', {
+          name: 'Reset copy',
+          html: '<main>' + agentUse(seal.id) + '</main>',
+          width: 240,
+          height: 80,
+        }),
+      )
+      const { secret } = await json<{ secret: string }>(owner.post('/api/agent-keys', { name: 'guarded edit' }))
+      const saved = await restart([], true)
+      const source = saved.frames.get(created.id)!.html
+      expect(source).toContain('>My note</b>')
+      const request = { mode: 'source', version: 1 } as const
+      const reader = new Room(first, request)
+      try {
+        const init = await reader.next('init')
+        expect(init.frameViews).toEqual(request)
+        expect(init.loadedPageIds).toEqual([])
+        expect(init.canvas.components?.length).toBeGreaterThan(0)
+        expect(init.canvas.frames.every((frame) => frame.html === undefined)).toBe(true)
+        await exerciseFrameViews(owner, canvas.id, created.id, source)
+      } finally {
+        reader.close()
+      }
+      await exerciseAgentEdit(server.base, secret, canvas.id, created.id, detachable.id, resettable.id)
+      const after = await restart()
+      // Resets remove the pins. The rapid edits share one history snapshot.
+      const cutSource = after.frames.get(detachable.id)!.html
+      expect(cutSource).toContain('data-doop-detached-from=')
+      expect(cutSource).toContain('>Keep this</b>')
+      expect(cutSource).toContain('title="mine"')
+      expect(cutSource).toContain('<em>Still here</em>')
+      expect(cutSource).toContain('>My note</b>')
+      expect(cutSource).toContain('label="Still linked"')
+      const resetSource = after.frames.get(resettable.id)!.html
+      expect(resetSource).toContain('<doop-use component=')
+      expect(resetSource).not.toContain('overrides=')
+      expect(resetSource).not.toContain('label="Before"')
+      expect(resetSource).not.toContain('My note')
+      expect(resetSource).not.toContain('<template slot=')
+
+      expect(after.frames.get(created.id)!.html).toBe(agentEditedSource(source))
+      expect(after.versions.filter((v) => v.frameId === created.id)).toEqual([{ frameId: created.id, html: source }])
+    },
+    60_000,
   )
 })
 

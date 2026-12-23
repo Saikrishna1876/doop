@@ -1,0 +1,12 @@
+import type { SocketProxy as ServerProxy } from "./proxy.js";
+import { createActorStub as sessionStub } from "./stub.js";
+import type { createActorTransport as ServerTransport } from "./stub.js";
+declare const createActorStub: typeof sessionStub;
+declare const createActorTransport: typeof ServerTransport;
+declare const SocketProxy: typeof ServerProxy;
+export { createActorStub, createActorTransport, SocketProxy };
+export { createActorSessionTransport } from "./session.js";
+export { connectActor } from "./connection.js";
+export type { ActorConnection, ActorConnectionEventMap, ActorConnectionOptions } from "./connection.js";
+export { ActorInvocationError, ActorSessionRejectedError } from "./errors.js";
+export type { ActorSession, ActorSessionTransportOptions, ActorSessionTransport } from "./session.js";

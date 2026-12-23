@@ -212,7 +212,7 @@ private struct NativeExportShare: UIViewControllerRepresentable {
 @MainActor
 extension CanvasModel {
     var selection: CanvasSelection? {
-        guard let frame = selected else { return nil }
+        guard let frame = selected, frame.editableDocument else { return nil }
         return CanvasSelection(frame: frame, element: selectedElement)
     }
     func copySelection(_ selection: CanvasSelection) async throws {
@@ -233,7 +233,7 @@ extension CanvasModel {
         if selection.element != nil { try await editSelection(selection, action: "delete") }
         else {
             try validateSelection(selection, editing: true)
-            try await deleteFrame(selection.frame.id)
+            try await deleteFrame(selection.frame.id, original: selection.frame)
         }
     }
 
@@ -247,7 +247,7 @@ extension CanvasModel {
 
     private func validateSelection(_ selection: CanvasSelection, editing: Bool = false) throws {
         guard let current = canvas?.frames.first(where: { $0.id == selection.frame.id }),
-              current.html == selection.frame.html,
+              current.editableDocument, current == selection.frame,
               selection.element.map({ $0.frameID == current.id && $0.htmlHash == current.html.hashValue }) ?? true else {
             throw SelectionError.message("This selection changed. Select it again before continuing.")
         }
@@ -260,7 +260,7 @@ extension CanvasModel {
         let html = try await SelectionDOM.apply(action, to: selection, markup: markup)
         // Parsing yields to the run loop. Never overwrite a collaborator's newer HTML.
         try validateSelection(selection, editing: true)
-        try await patchFrame(selection.frame.id, patch: ["html": html])
+        try await patchFrame(selection.frame.id, patch: ["html": html], original: selection.frame)
     }
 
 }

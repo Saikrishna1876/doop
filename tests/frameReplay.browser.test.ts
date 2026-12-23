@@ -46,6 +46,15 @@ describe.skipIf(!findBrowserPath())('sandboxed frame replay', () => {
   async function captured(text: string) {
     await page.waitForFunction((text) => JSON.stringify(window.events).includes(text), {}, text)
   }
+  async function saveDesign() {
+    await page.evaluate(() => {
+      const target = document.querySelector('iframe')!.contentWindow!
+      target.postMessage({ type: 'doop:style', selector: 'h1', styles: { color: 'red' } }, '*')
+      target.postMessage({ type: 'doop:settle', reqId: 'save' }, '*')
+    })
+    await page.waitForFunction(() => window.messages.some((m) => m.type === 'doop:edited'))
+    return page.evaluate(() => window.messages.find((m) => m.type === 'doop:edited')!.html!)
+  }
   /** A frame showing a design with the recorder running in it and the design captured. */
   async function recordDesign() {
     await page.evaluate(() => window.startReplay())
@@ -88,13 +97,7 @@ describe.skipIf(!findBrowserPath())('sandboxed frame replay', () => {
       script.textContent = 'window.designScriptRan = true'
       document.body.appendChild(script)
     })
-    await page.evaluate(() => {
-      const target = document.querySelector('iframe')!.contentWindow!
-      target.postMessage({ type: 'doop:edit', on: true }, '*')
-      target.postMessage({ type: 'doop:edit', on: false }, '*')
-    })
-    await page.waitForFunction(() => window.messages.some((m) => m.type === 'doop:edited'))
-    const saved = await page.evaluate(() => window.messages.find((m) => m.type === 'doop:edited')!.html)
+    const saved = await saveDesign()
     expect(saved).toContain('<div data-doop-replay="">Preserve design content</div>')
     expect(saved).toContain('<script data-doop-replay="">window.designScriptRan = true</script>')
     expect(saved).not.toContain(new URL(request.url()).pathname)
@@ -200,13 +203,7 @@ describe.skipIf(!findBrowserPath())('sandboxed frame replay', () => {
 
   it('keeps recording infrastructure out of saved frame HTML', async () => {
     await recordDesign()
-    await page.evaluate(() => {
-      const target = document.querySelector('iframe')!.contentWindow!
-      target.postMessage({ type: 'doop:edit', on: true }, '*')
-      target.postMessage({ type: 'doop:edit', on: false }, '*')
-    })
-    await page.waitForFunction(() => window.messages.some((m) => m.type === 'doop:edited'))
-    const html = await page.evaluate(() => window.messages.find((m) => m.type === 'doop:edited')!.html)
+    const html = await saveDesign()
     expect(html).toContain('Streamed design')
     expect(html).not.toContain('data-doop-replay')
     expect(html).not.toContain('data-v-boot')

@@ -2,9 +2,6 @@ import { useCallback, useEffect, useState } from 'react'
 import { api, type CanvasLibrary, type ComponentLibrary } from './api'
 import { useStore } from './store'
 
-/** What the open canvas's workspace library offers it and expects of it, read
- *  again whenever a library publishes (the room says so) or the canvas's own
- *  components change, since either moves what is new, linked or out of date. */
 /** What a canvas's library is waiting on someone for: changes it has not
  *  published, and published updates it has not pulled. */
 export function libraryAttention(status: CanvasLibrary | null): { unpublished: number; updates: number } {
@@ -18,53 +15,41 @@ export function libraryAttention(status: CanvasLibrary | null): { unpublished: n
   }
 }
 
-/** Just the status, for chrome that only marks that something waits (the tab's dot). */
-export function useLibraryStatus(canvasId: string | undefined): CanvasLibrary | null {
+/**
+ * One status for the tab dot and the open panel. Only request consumer
+ * details and published libraries while the panel is visible.
+ */
+export function useCanvasLibrary(canvasId: string | undefined, canEdit: boolean, open: boolean) {
   const tick = useStore((s) => s.libraryTick)
   const components = useStore((s) => s.canvas?.components)
-  const [loaded, setLoaded] = useState<{ canvasId: string; status: CanvasLibrary } | null>(null)
-  useEffect(() => {
-    if (!canvasId) return
-    let live = true
-    api
-      .canvasLibrary(canvasId)
-      .then((status) => live && setLoaded({ canvasId, status }))
-      .catch(console.error)
-    return () => {
-      live = false
-    }
-  }, [canvasId, tick, components])
-  return loaded && loaded.canvasId === canvasId ? loaded.status : null
-}
-
-export function useCanvasLibrary(canvasId: string, canEdit: boolean) {
-  const tick = useStore((s) => s.libraryTick)
-  const components = useStore((s) => s.canvas?.components)
-  const [status, setStatus] = useState<CanvasLibrary | null>(null)
-  const [libraries, setLibraries] = useState<ComponentLibrary[]>([])
+  const [loaded, setLoaded] = useState<{ canvasId: string; status: CanvasLibrary; libraries: ComponentLibrary[] }>()
   const [reloads, setReloads] = useState(0)
   const reload = useCallback(() => setReloads((count) => count + 1), [])
-
   useEffect(() => {
+    if (!canvasId || !canEdit) return
     let live = true
     api
-      .canvasLibrary(canvasId)
-      .then((next) => {
+      .canvasLibrary(canvasId, !open)
+      .then((status) => {
         if (!live) return
-        setStatus(next)
-        /* the listing walks other canvases: only for someone who can use it */
-        if (!next.entitled || !canEdit) return setLibraries([])
-        return api.componentLibraries(canvasId).then((all) => {
-          if (live) setLibraries(all.filter((library) => library.library))
+        const list = open && status.entitled
+        setLoaded((previous) => ({
+          canvasId,
+          status,
+          libraries: list && previous?.canvasId === canvasId ? previous.libraries : [],
+        }))
+        if (!list) return
+        return api.componentLibraries(canvasId, true).then((all) => {
+          if (live) setLoaded({ canvasId, status, libraries: all.filter((library) => library.library) })
         })
       })
       .catch(console.error)
     return () => {
       live = false
     }
-  }, [canvasId, canEdit, tick, components, reloads])
-
-  return { status, libraries, reload }
+  }, [canvasId, canEdit, open, tick, components, reloads])
+  const current = canEdit && loaded?.canvasId === canvasId ? loaded : undefined
+  return { status: current?.status ?? null, libraries: current?.libraries ?? [], reload }
 }
 
 const UPSELL_KEY = 'doop:library-upsell'

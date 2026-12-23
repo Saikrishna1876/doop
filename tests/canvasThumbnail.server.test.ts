@@ -154,4 +154,13 @@ it('upgrades a stored automatic banner on listing and fits a manually picked one
   expect((await listed(owner, canvas.id))?.fitPreview).toBeUndefined()
   await owner.put(`/api/canvases/${canvas.id}/thumbnail`, { frameId: banner.id })
   expect(await listed(owner, canvas.id)).toMatchObject({ previewFrameId: banner.id, fitPreview: true })
+  // A cold dashboard reads the manual choice and its dimensions from rows alone.
+  await server.settleWrites()
+  await server.stop({ keepData: true })
+  server = await startServer({}, dataDir)
+  owner = new Client(server)
+  expect(
+    (await owner.post('/api/auth/sign-in/email', { email: 'thumb@test.dev', password: 'password12345' })).status,
+  ).toBe(200)
+  expect(await listed(owner, canvas.id)).toMatchObject({ previewFrameId: banner.id, fitPreview: true })
 }, 60_000)

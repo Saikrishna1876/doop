@@ -1,14 +1,17 @@
 import type { FrameLayerProps } from './frameLayerProps'
-import { useEffect } from 'react'
+import { useEffect, useLayoutEffect } from 'react'
 import { createPortal } from 'react-dom'
+import { useCamera } from '../../lib/camera'
+import { discardZoomPreview, setFrameDensity } from '../../lib/visibleFrameZoom'
 import { isCanvasElement } from '../../lib/drawing'
 import { FRAME_BOOTSTRAP } from '../../lib/frameRuntime'
-import { FRAME_DOCUMENTS_TAKE_ZOOM_AS_DENSITY, counterZoom } from '../../lib/layoutZoom'
+import { FRAME_DOCUMENTS_TAKE_ZOOM_AS_DENSITY, counterZoom, layoutZoomFor, MAX_ZOOM } from '../../lib/layoutZoom'
 import { imageBoxStyle } from '../../lib/imageCrop'
 import { PixelGrid } from '../PixelGrid'
 import { cn } from '@/lib/utils'
 import { DUP_CURSOR } from './frameDuplicate'
 import { DOOP_ATTR } from '../../../shared/doopAttrs'
+import { useSurfaceHover } from '../stage/useCameraHover'
 import { designPoint } from './coordinates'
 import type { useFrameDocument } from './useFrameDocument'
 import type { useFrameEditing } from './useFrameEditing'
@@ -52,10 +55,32 @@ export function FrameSurface({
   streaming,
   remoteEditor,
 }: SurfaceProps) {
+  const standalone = isCanvasElement(frame.html)
   const { homeRef, runtimeReady, syncCursor, bleed, shownHtml } = frameDocument
+  // Drop excess density before the first document if the camera zoomed out
+  // during startup. Zooming in after placement waits for the camera to settle.
+  useLayoutEffect(() => {
+    const iframe = iframeRef.current
+    if (!runtimeReady || !FRAME_DOCUMENTS_TAKE_ZOOM_AS_DENSITY || !iframe || iframe.parentElement !== homeRef.current)
+      return
+    const density = layoutZoomFor(useCamera.getState().viewport.zoom, MAX_ZOOM)
+    if (Number(iframe.style.zoom) > density) setFrameDensity(iframe, density)
+  }, [homeRef, iframeRef, runtimeReady])
+
+  // The backing layer is only valid for this exact document and size.
+  useLayoutEffect(() => {
+    const iframe = iframeRef.current
+    return () => {
+      if (iframe) discardZoomPreview(iframe)
+    }
+  }, [iframeRef, frameDocument.runtimeDocument, frame.html, frame.width, frame.height, editing])
   const { dragging, imageDrag, dropTarget, duping, dupKeyHeld } = drag
   const { linkHovered, startLink, finishLink, cancelLink, isLinkClick } = links
-  const { onPointerMove, leaveHover } = inspection
+  const { onPointerMove, leaveHover, onCameraMove } = inspection
+  useSurfaceHover(surfaceRef, (point, moving) => {
+    const surface = surfaceRef.current
+    onCameraMove(point && surface ? designPoint(point, surface, frame.rotation) : null, moving)
+  })
   /* the dragged image's stand-in: while dragging, then until the document
      shows the markup the release wrote; markup no release wrote (a refused
      save, a peer's edit) ends it */
@@ -108,12 +133,11 @@ export function FrameSurface({
         className={cn(
           /* a standalone shape's stroke spills past its box */
           'absolute inset-0',
-          (!isCanvasElement(frame.html) || imageShown) && 'overflow-hidden',
+          (!standalone || imageShown) && 'overflow-hidden',
           /* the white a design without a background sits on, one screen
                  pixel in from the edge: painted to the edge, it showed past the
                  scaled iframe's antialiased edge as a light seam */
-          !isCanvasElement(frame.html) &&
-            "before:absolute before:inset-[calc(1px/var(--zoom,1))] before:bg-white before:content-['']",
+          !standalone && "before:absolute before:inset-[calc(1px/var(--zoom,1))] before:bg-white before:content-['']",
           /* Select keeps the arrow, like Figma: the frame is a thing to
                  point at, not a handle. The Hand tool's grab and the Comment
                  tool's bubble come from the Stage, which overrides every
@@ -123,7 +147,7 @@ export function FrameSurface({
                  directly. A hovered frame wears a soft one-screen-pixel brand ring
                  (the selected one has its own); a dragged one wears nothing more
                  than its selection ring, as in Figma */
-          !isCanvasElement(frame.html) &&
+          !standalone &&
             !dragging &&
             !selected &&
             'hover:shadow-[0_0_0_calc(1px/var(--zoom,1))_color-mix(in_srgb,var(--brand)_55%,transparent)]',
@@ -154,8 +178,11 @@ export function FrameSurface({
           void enterElementEdit(designPoint(e, e.currentTarget, frame.rotation))
         }}
         onPointerMove={onPointerMove}
-        onPointerLeave={() => {
+        onPointerLeave={(event) => {
           cancelLink()
+          /* Space and middle-button pans capture the pointer on the stage.
+             That sends a leave even as the element travels with the mouse. */
+          if (event.currentTarget.closest('.stage')?.hasPointerCapture(event.pointerId)) return
           leaveHover()
         }}
       >
@@ -190,6 +217,7 @@ export function FrameSurface({
             ref={iframeRef}
             className="relative block border-none bg-transparent"
             data-bleed={bleed || undefined}
+            data-standalone={standalone ? '' : undefined}
             title={frame.name}
             {...{ [DOOP_ATTR.frame]: '' }}
             sandbox="allow-scripts"
@@ -212,12 +240,12 @@ export function FrameSurface({
                    scheme reaches this element by inheritance while a
                    standalone element's document is light, so a shape on the
                    dark canvas sat on a white square */
-              ...(isCanvasElement(frame.html) ? { colorScheme: 'light' } : null),
+              ...(standalone ? { colorScheme: 'light' } : null),
             }}
           />
         </div>
         {/* a standalone element is see-through: the paper's grid shows */}
-        {!isCanvasElement(frame.html) && <PixelGrid />}
+        {!standalone && <PixelGrid />}
         {!frame.html && (
           <div className="absolute inset-0 grid place-items-center bg-[repeating-linear-gradient(45deg,transparent_0_10px,rgba(28,26,21,0.025)_10px_20px)] text-body text-ink-faint">
             empty frame — add HTML

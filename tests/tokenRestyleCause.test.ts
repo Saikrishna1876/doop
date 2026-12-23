@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { DesignToken } from '../shared/designTokens.ts'
 import type { CustomFont } from '../shared/fonts.ts'
-import { restylesNoFrame, type RestyleCause } from '../server/tokenRenames.ts'
+import { restylesNoFrame, type RestyleCause } from '../shared/tokenCommands.ts'
 
 /* A token write that renames nothing changes a lean frame only through a font it names: the
    restyle then reads no frame at all (server/actions.ts `restyleTokenFrames`). */
@@ -10,6 +10,7 @@ const token = (name: string, value: string, themes?: Record<string, string>): De
   ({ name, type: 'fontFamily', value, themes, order: 0, updatedAt: 0, updatedBy: 'test' }) as DesignToken
 
 const supplies = {
+  themes: [],
   tokens: [token('--font-brand', '"Brand Sans", sans-serif'), token('--font-ui', 'system-ui', { dark: 'Inter' })],
   fonts: [{ family: 'Brand Sans' } as CustomFont],
 }
@@ -34,7 +35,7 @@ describe('a restyle that reads no frame', () => {
   })
 
   it('is never one for a rename, or where frames are stored composed', () => {
-    expect(skips({ rename: { kind: 'token', from: '--brand', to: '--primary' }, marks: [] })).toBe(false)
+    expect(skips({ renames: [{ rename: { kind: 'token', from: '--brand', to: '--primary' }, marks: [] }] })).toBe(false)
     expect(skips({ values: ['#0055ff'] }, false)).toBe(false)
   })
 })

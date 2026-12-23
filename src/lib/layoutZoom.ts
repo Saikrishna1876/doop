@@ -1,3 +1,4 @@
+export const MIN_ZOOM = 0.08
 /* Keep the raster sharp up to this zoom. Mirrored by FOLLOW_MAX_ZOOM. */
 export const MAX_ZOOM = 16
 

@@ -67,16 +67,23 @@ export function decodeQuotes(html: string): string {
   return html.replace(/&quot;|&#34;|&#x22;/gi, '"').replace(/&#39;|&#x27;|&apos;/gi, "'")
 }
 
+/* the attributes holding a key or an id made up at random: one can spell a family */
+const MADE_UP = `(?:${[DOOP_ATTR.part, DOOP_ATTR.id, DOOP_ATTR.slotKey].join('|')})`
+
 /** Whether the HTML names a family in CSS: quoted, or bare as a whole value
  *  item — after `font-family:`, a comma in a stack, the size in a `font:`
  *  shorthand, or a custom property's colon — wherever it ends at a CSS
  *  delimiter. Erring wide is cheap: a face that is declared but unused is
- *  never downloaded, while a missed one renders the fallback. */
+ *  never downloaded, while a missed one renders the fallback. A component's part key is no
+ *  family, in its attribute or as the name of an override (`"lato":{…}`). */
 export function usesFamily(html: string, family: string): boolean {
   /* CSS treats any run of whitespace inside a bare family name as one space */
   const name = family.trim().split(/\s+/).map(escapeRegExp).join('\\s+')
-  const quoted = new RegExp(`(["'])\\s*${name}\\s*\\1`, 'i')
-  const bare = new RegExp(`(?<![\\w-])${name}(?![\\w-])\\s*(?=[,;}"'!]|$)`, 'im')
+  /* both patterns contain the name itself, so a text without it is settled by one quick scan:
+     a restyle asks this of every frame for every hosted family, and most name none of them */
+  if (!new RegExp(name, 'i').test(html)) return false
+  const quoted = new RegExp(`(?<!${MADE_UP}=)(["'])\\s*${name}\\s*\\1(?!\\s*:)`, 'i')
+  const bare = new RegExp(`(?<![\\w-])(?<!${MADE_UP}=["'])${name}(?![\\w-])\\s*(?!["']\\s*:)(?=[,;}"'!]|$)`, 'im')
   return quoted.test(html) || bare.test(html)
 }
 
@@ -119,7 +126,7 @@ export function familyKey(family: string): string {
 export function libraryFamilies(library: readonly CustomFont[]): string[] {
   const seen = new Map<string, string>()
   for (const font of [...library].sort((a, b) => a.createdAt - b.createdAt)) {
-    const key = font.family.toLowerCase()
+    const key = familyKey(font.family)
     if (!seen.has(key)) seen.set(key, font.family)
   }
   return [...seen.values()]

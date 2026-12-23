@@ -188,4 +188,5 @@ export const home: Catalog['home'] = {
   moving: '移动中…',
   moveCanvas: '移动画布',
   moveFailed: '无法移动画布',
+  deleteFailed: '无法删除画布',
 }

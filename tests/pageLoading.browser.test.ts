@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import type { Page } from 'puppeteer-core'
 import { findBrowserPath } from '../server/screenshot'
 import { fixtureUrl, pagePerTest } from './browser'
+import { prepareCanvasPage } from './canvasPageFixture'
 import type { ClientMessage, Frame, ServerMessage, WireCanvas, WireFrame } from '../shared/types'
 
 declare global {
@@ -68,11 +69,13 @@ describe.skipIf(!findBrowserPath())('pages loaded from the room', { timeout: 30_
     await page.setViewport({ width: 1200, height: 800 })
   })
 
-  /** Open the fixture on `query`, answer its join with an init holding `loaded`. */
-  async function open(query: string, loaded: string[], frames?: Frame[]) {
+  async function joinRoom(query: string) {
     await page.goto(fixtureUrl(`pageLoading.html${query}`))
     await page.waitForFunction(() => window.room?.sent.some((message) => message.type === 'join'))
-    const join = await page.evaluate(() => window.room.sent.find((message) => message.type === 'join'))
+    return page.evaluate(() => window.room.sent.find((message) => message.type === 'join'))
+  }
+
+  async function deliverCanvas(loaded: string[], frames?: Frame[]) {
     await page.evaluate(
       (canvas, loadedPageIds) =>
         window.room.deliver({
@@ -92,6 +95,11 @@ describe.skipIf(!findBrowserPath())('pages loaded from the room', { timeout: 30_
       wireCanvas(loaded, frames),
       loaded,
     )
+  }
+
+  async function open(query: string, loaded: string[], frames?: Frame[]) {
+    const join = await joinRoom(query)
+    await deliverCanvas(loaded, frames)
     return join
   }
 
@@ -106,6 +114,48 @@ describe.skipIf(!findBrowserPath())('pages loaded from the room', { timeout: 30_
     )
   }
 
+  it('distinguishes a slow join from a ready, empty canvas', async () => {
+    await joinRoom('')
+    await page.waitForSelector('[data-page-loading]', { visible: true })
+    expect(await page.$eval('[data-page-loading]', (el) => el.textContent)).toBe('Loading canvas…')
+    /* The stage is inert. Send the click anyway to verify the tool stays off. */
+    await page.click('button[aria-label="Frame"]', { checkCoverage: false })
+    await page.keyboard.press('f')
+    expect(await page.$('[data-drawing-hint]')).toBeNull()
+    expect(await page.$eval('.stage', (el) => el.hasAttribute('inert'))).toBe(true)
+
+    await deliverCanvas([], [])
+    await page.waitForSelector('[data-page-loading]', { hidden: true })
+    expect(await page.$eval('.stage', (el) => el.hasAttribute('inert'))).toBe(false)
+    await page.keyboard.press('f')
+    await page.waitForSelector('[data-drawing-hint]')
+  })
+
+  it('only offers to add the first frame once the Layers panel knows the page is empty', async () => {
+    await prepareCanvasPage(page)
+    await page.goto(fixtureUrl('canvasPage.html'))
+    await page.waitForSelector('[data-page-loading]')
+    const add = 'button[aria-label="New frame"]'
+    expect(await page.$eval('[role="tree"]', (el) => el.textContent)).not.toContain('No frames yet')
+    expect(await page.$eval(add, (el) => el.hasAttribute('disabled'))).toBe(true)
+
+    await page.evaluate(() => window.canvasPageHarness.seed([]))
+    await page.waitForSelector('[data-slot="pages-panel"]')
+    expect(await page.$eval('[role="tree"]', (el) => el.textContent)).toContain('No frames yet')
+    expect(await page.$eval(add, (el) => el.hasAttribute('disabled'))).toBe(false)
+  })
+
+  it('keeps the opening message while the first page is still on its way', async () => {
+    await joinRoom('')
+    await page.waitForSelector('[data-page-loading]')
+    await deliverCanvas([])
+    await page.waitForFunction(() => window.room.sent.some((message) => message.type === 'page:load'))
+    expect(await page.$eval('[data-page-loading]', (el) => el.textContent)).toBe('Loading canvas…')
+    await deliverPage('first', [home])
+    await page.waitForSelector('iframe[title="home"]')
+    expect(await page.$('[data-page-loading]')).toBeNull()
+  })
+
   it('asks for another page when it opens, and shows it once its frames arrive', async () => {
     const join = await open('', ['first'])
     expect(join).toMatchObject({ type: 'join', canvasId: 'c' })
@@ -118,6 +168,7 @@ describe.skipIf(!findBrowserPath())('pages loaded from the room', { timeout: 30_
     /* nothing of the page is drawn from HTML this browser does not have; the stage says it is on its way */
     expect(await page.$('iframe[title="target"]')).toBeNull()
     await page.waitForSelector('[data-page-loading]')
+    expect(await page.$eval('[data-page-loading]', (el) => el.textContent)).toBe('Loading page…')
 
     await deliverPage('second', [target])
     await page.waitForSelector('iframe[title="target"]')
@@ -130,6 +181,7 @@ describe.skipIf(!findBrowserPath())('pages loaded from the room', { timeout: 30_
     await page.evaluate(() => window.openPage('second'))
     await page.waitForSelector('iframe[title="target"]')
     expect(await pageLoads()).toEqual(['second'])
+    expect(await page.$('[data-page-loading]')).toBeNull()
   })
 
   it('reads a held page again after the room sent one of its frames without HTML', async () => {

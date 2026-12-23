@@ -8,9 +8,10 @@ import { extractComponentCss, unmatchedSelectors, unreadCss } from '../server/co
 import { parse } from 'parse5'
 import type { DefaultTreeAdapterTypes as Tree } from 'parse5'
 
+/* each capture its own copy of the rules, so a test that adds one leaves RULES as the next test expects it */
 const story = (html: string, rules: string[], vars: Record<string, string> = {}): StoryCapture => ({
   html,
-  rules,
+  rules: [...rules],
   vars,
   fontFaces: [],
   text: { 'font-family': 'Inter, sans-serif', color: 'rgb(17, 17, 17)' },

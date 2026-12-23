@@ -9,6 +9,12 @@ it('persists a complete canvas duplicate across a server restart', async () => {
 
     const source = await (await owner.post('/api/canvases', { name: 'Persistent design' })).json()
     const sourceFrame = await (await owner.post(`/api/canvases/${source.id}/frames`, { name: 'Image frame' })).json()
+    // An older installation may still have snapshots. They stay in storage only.
+    await server.sql(`INSERT INTO memory_references
+      (id, canvas_id, frame_id, title, html, width, height, pinned_by, pinned_at)
+      VALUES ('legacy-pin', '${source.id}', '${sourceFrame.id}', 'Private draft', '<h1>Private draft</h1>', 40, 30, 'Owner', 1)`)
+    expect((await owner.post(`/api/canvases/${source.id}/references`, { frameId: sourceFrame.id })).status).toBe(404)
+
     const png = Buffer.from(
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
       'base64',
@@ -35,13 +41,20 @@ it('persists a complete canvas duplicate across a server restart', async () => {
         })
       ).status,
     ).toBe(200)
-    const sourceReference = await (
-      await owner.post(`/api/canvases/${source.id}/references`, { frameId: sourceFrame.id })
-    ).json()
+    const publish = await owner.req(`/api/canvases/${source.id}/publish`, {
+      method: 'PUT',
+      body: JSON.stringify({ category: 'app' }),
+    })
+    expect(publish.status).toBe(200)
+    const galleryResponse = await owner.post(`/api/community/${source.id}/copy`)
+    const galleryCopy = await galleryResponse.json()
+    expect(galleryResponse.status, JSON.stringify(galleryCopy)).toBe(200)
+    expect(galleryCopy.references).toBeUndefined()
 
     const duplicateResponse = await owner.post(`/api/canvases/${source.id}/duplicate`)
     const duplicate = await duplicateResponse.json()
     expect(duplicateResponse.status, JSON.stringify(duplicate)).toBe(200)
+    expect(duplicate.references).toBeUndefined()
 
     const dataDir = server.dataDir
     await server.stop({ keepData: true })
@@ -64,9 +77,18 @@ it('persists a complete canvas duplicate across a server restart', async () => {
     expect(restored.frames).toHaveLength(1)
     expect(restored.frames[0].id).not.toBe(sourceFrame.id)
     expect(restored.guidelines).toMatchObject([{ name: 'brand', markdown: 'Use the brand blue.', title: 'Brand' }])
-    expect(restored.references).toHaveLength(1)
-    expect(restored.references[0].id).not.toBe(sourceReference.id)
-    expect(restored.references[0].frameId).toBe(restored.frames[0].id)
+    expect(restored.references).toBeUndefined()
+    const restoredGallery = await (await signedIn.get(`/api/canvases/${galleryCopy.id}`)).json()
+    expect(restoredGallery.id).toBe(galleryCopy.id)
+    expect(restoredGallery.references).toBeUndefined()
+    const original = await signedIn.get(`/api/canvases/${source.id}`)
+    expect(original.status).toBe(200)
+    expect((await original.json()).references).toBeUndefined()
+    const snapshots = () => server.sql('SELECT canvas_id, html FROM memory_references')
+    expect(await snapshots()).toEqual([{ canvas_id: source.id, html: '<h1>Private draft</h1>' }])
+    expect((await signedIn.req(`/api/canvases/${source.id}`, { method: 'DELETE' })).status).toBe(200)
+    await server.settleWrites()
+    expect(await snapshots()).toEqual([])
 
     const assetPath = new URL(restored.frames[0].html.match(/src="([^"]+)"/)![1]).pathname
     const copiedAsset = await fetch(`${server.base}${assetPath}`)

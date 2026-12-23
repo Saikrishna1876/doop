@@ -27,7 +27,7 @@ webhooks, automations and live activities stay out of reach of link visitors.
   route that forgets to name one does not compile. Reads (canvas GET, members, sync flow, doc
   history, frame versions, screenshots) need `view`; comment create, reply and resolve need
   `comment`; everything else that writes needs `edit`: frames, append, delete, approval, version
-  restore, pages, rename, publish, docs, references, proposals, assets, imports (web and the
+  restore, pages, rename, publish, docs, proposals, assets, imports (web and the
   integrations' importers), board cards, task feedback and agent retries. A refused role answers 403 with the
   caller's `role`. Extension canvas routes receive the same helper.
 - An `@mention` turns a comment into a command the resident agent carries out on frames, so a
@@ -71,7 +71,7 @@ Owners, invited members and workspace members are unaffected.
 `server/index.ts`): REST and MCP still answer 401. A guest joins silent, like a view-as session (no
 presence, nothing it sends is relayed), and is sent the frames without the team's conversation:
 `init` carries no comments, tasks, feedback, activity, decisions or proposals, presences without their `status` line (an agent's status is its task summary) and a canvas without
-`guidelines`, `references` or `memberIds`, and `broadcast` skips the matching messages
+`guidelines` or `memberIds`, and `broadcast` skips the matching messages
 (`GUEST_HIDDEN`, `status` included) and strips `status` from `presence:join`. A private or missing canvas closes the join with the same 4401; turning the link
 off closes a guest with 4403. On either, the client sets `signInRequired` and `App.tsx` swaps in
 the sign-in form at the same URL.

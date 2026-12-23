@@ -22,9 +22,25 @@ import { community } from './community'
 import { admin } from './admin'
 import { ui } from './ui'
 import { components } from './components'
+import { onboarding } from './onboarding'
 import { actions } from './actions'
 import { plans } from './plans'
 import { folders } from './folders'
+import { en as extra } from '../../../integrations/optionalMessages'
+
+const defaults = {
+  exportTitle: 'Export from Doop',
+  exportPdfSource: 'PDF document',
+  exportPdfSourceBlurb: 'One vector page per frame, text stays selectable.',
+  exportLede: 'Choose a document type, then select the frames to export.',
+  exportWait: 'Retrying {label} export in {seconds} s…',
+  exportSaved: 'Saved {saved}/{total} {label} files',
+  frameExportLede: panels.frameExportLede,
+  planImport: plans.rowImportWeb,
+  planExport: plans.rowExportFiles,
+  planRowImportTools: '',
+  planRowExportTools: '',
+} as const
 
 /** The source catalog, one namespace per area of the app. */
 export const en = {
@@ -52,6 +68,8 @@ export const en = {
   admin,
   ui,
   components,
+  tools: { ...defaults, ...extra },
+  onboarding,
   actions,
   plans,
   folders,

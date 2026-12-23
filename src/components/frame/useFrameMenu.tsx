@@ -78,11 +78,8 @@ export function useFrameMenu({
       const standalone = live ? standaloneSelector(live) : null
       const wasSelected = store.selectedIds.includes(frame.id)
       const others = wasSelected && store.selectedIds.length > 1
-      /* a shape among several selected keeps them all, as its Layers row does */
-      if (hit && standalone === hit.selector && others) {
-        setProbe(hit)
-        return
-      }
+      /* The menu has its target. Outlining it would pick just this shape. */
+      if (hit && standalone === hit.selector && others) return
       /* a shape on the canvas is its frame: the right-click selects it, so a
          stale frame selection is not what Move to page or Group act on, and a
          layer inside one (a group's) narrows the selection to its frame, so

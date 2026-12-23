@@ -1,13 +1,13 @@
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
 import * as actions from '../../actions.ts'
 import { deliverRepoCard, readRepoFilesFor, repoCardBrief, repoCardTask } from '../../githubRecon.ts'
-import { type ToolContext, agentName } from '../context.ts'
-import { text, err, textWithNudge, REVIEW_NUDGE } from '../responses.ts'
-export function registerRepoCardsTools(
-  server: McpServer,
-  { actorFrom, canvasFor, noCanvas, withFeedback, arrive, ownerId }: ToolContext,
-) {
+import { text, textWithNudge, REVIEW_NUDGE, err } from '../responses.ts'
+import { agentName, type ToolContext } from '../context.ts'
+
+export function registerRepoCardTools(server: McpServer, ctx: ToolContext): void {
+  const { ownerId, actorFrom, canvasFor, noCanvas, withFeedback, arrive } = ctx
+
   /* GitHub import cards queued for this account's own agent: the person has
      no Doop Agent plan, so the server reads the repo and the agent designs */
   server.registerTool(

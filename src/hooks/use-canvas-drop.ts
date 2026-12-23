@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import { canEditOpenCanvas, useStore } from '../lib/store'
+import { trackComponentInteraction } from '../lib/componentEvents'
 import {
   COMPONENT_DRAG_TYPE,
   LIBRARY_COMPONENT_DRAG_TYPE,
@@ -52,6 +53,7 @@ export function useCanvasDrop(canvasId: string, setToast: (message: string | nul
       if (!canEditOpenCanvas(useStore.getState())) return
       const componentId = e.dataTransfer?.getData(COMPONENT_DRAG_TYPE)
       if (componentId) {
+        trackComponentInteraction('insert_instance')
         void dropComponent(componentId, { x: e.clientX, y: e.clientY })
         return
       }
@@ -59,7 +61,9 @@ export function useCanvasDrop(canvasId: string, setToast: (message: string | nul
       const libraryData = e.dataTransfer?.getData(LIBRARY_COMPONENT_DRAG_TYPE)
       if (libraryData) {
         const drag = parseLibraryDrag(libraryData)
-        if (drag) void dropLibraryComponent(drag, { x: e.clientX, y: e.clientY })
+        if (!drag) return
+        trackComponentInteraction('insert_instance')
+        void dropLibraryComponent(drag, { x: e.clientX, y: e.clientY })
         return
       }
       const incoming = splitIncoming([...(e.dataTransfer?.files ?? [])])

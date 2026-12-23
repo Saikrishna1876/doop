@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { Client, startServer, type Server } from './harness.ts'
+import { Client, sharedServer, type Server } from './harness.ts'
 
 /* The editor extension's sign-in and canvas embed (server/editorConnect.ts)
    against the real server: the signed-in approval, the one-time exchange of
@@ -9,7 +9,7 @@ import { Client, startServer, type Server } from './harness.ts'
 let server: Server
 
 beforeAll(async () => {
-  server = await startServer()
+  server = await sharedServer()
 }, 70_000)
 
 afterAll(() => server?.stop())

@@ -4,11 +4,19 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type HTMLAttributes,
   type MouseEvent,
   type ReactNode,
   type RefObject,
 } from 'react'
 
+import { HexColorPicker } from 'react-colorful'
+import { hexToRgb, rgbToHex } from '../../../shared/cmyk'
+import { hslToRgb, rgbToHsl } from '@/lib/colorChannels'
+import { rgbToHex as cssHex } from '@/lib/cssValues'
+import { Button } from './button'
+import { Popover, PopoverContent, PopoverTrigger } from './popover'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './select'
 import { cn } from '@/lib/utils'
 import { useT } from '@/lib/i18n'
 import { useValueScrub } from '@/hooks/use-value-scrub'
@@ -24,8 +32,10 @@ import { ChevronDownIcon, UnlinkIcon } from './icons'
    is being typed into, and replacing the draft then lost the keys already
    typed. */
 
+// Inputs and token names share an even line height so centering in a 26px
+// row rounds to the same baseline even at fractional panel positions.
 const fieldCls =
-  'group relative flex h-[26px] min-h-[26px] min-w-0 flex-1 shrink-0 items-center gap-1 rounded-[7px] bg-sub px-2 font-mono text-[11px] text-ink focus-within:bg-surface focus-within:shadow-elevation-1-focus'
+  'group relative flex h-[26px] min-h-[26px] min-w-0 flex-1 shrink-0 items-center gap-1 rounded-[7px] bg-sub px-2 font-mono text-[11px] leading-[18px] text-ink focus-within:bg-surface focus-within:shadow-elevation-1-focus'
 const unitCls = 'ml-auto flex-none font-sans text-[10.5px] text-ink-ghost'
 const scrubUnitCls =
   'self-stretch content-center -mr-2 pr-2 pl-1 cursor-ew-resize touch-none select-none hover:text-ink'
@@ -53,6 +63,21 @@ function useWholeSelection(input: RefObject<HTMLInputElement | null>, text: stri
       whole.current = false
     },
   }
+}
+
+/** A click on a field's unit, scrub handle or slider track that never moved:
+ *  the text takes the focus with its value selected, ready to be typed over. */
+function editText(input: RefObject<HTMLInputElement | null>) {
+  input.current?.focus()
+  input.current?.select()
+}
+
+/** A field's box (`data-field`, where a token menu finds the field it sits in):
+ *  the label of its text input. A field bound to a token holds no text input,
+ *  and a label hands every click inside it to the first control it holds, the
+ *  token's name, so a bound field is a plain box. */
+function FieldShell({ bound, ...props }: HTMLAttributes<HTMLElement> & { bound: boolean }) {
+  return bound ? <div data-field {...props} /> : <label data-field {...props} />
 }
 
 /** The panel owns CSS snapshots and persistence; fields only own the gesture. */
@@ -102,36 +127,65 @@ export function PropertyRow({ label, children }: { label: string; children: Reac
 }
 
 /** A design token the field's property is bound to (`var(--name)` inline):
- *  the field shows the name in place of the value, and a click detaches it. */
+ *  the field shows the name in place of the value. A click on the name opens
+ *  the field's token picker; the broken chain beside it detaches the token. */
 export interface FieldToken {
   name: string
+  value: string | null
   /** the resolved color, for a swatch */
   swatch?: string
   onDetach: () => void
+  /** opens the field's token picker */
+  onPick: () => void
+  /** the picker is open */
+  picking: boolean
 }
 
-/** The bound token's name, read-only, and the broken-chain control that
- *  detaches the field from it. */
-function TokenChip({ token }: { token: FieldToken }) {
+/** A bound field's body, one button from its lead (the field's icon, or a
+ *  color's swatch) to the detach control: the token's name in a pill where
+ *  the value would be, its text within a pixel of where the value's starts, opening the
+ *  token picker. Hovering any of it, or the picker being open, lights the
+ *  lead (`tokenLeadCls`) and the pill together. A token picker leaves a press
+ *  on it (`data-token-chip`) to its own click. */
+function TokenButton({ token, lead, className }: { token: FieldToken; lead: ReactNode; className: string }) {
   const t = useT()
   return (
-    <>
-      <span
-        className="min-w-0 flex-1 truncate rounded-[4px] bg-paper-deep px-1 font-mono text-[10.5px] text-ink"
-        title={t('inspector.tokenBound', { name: token.name })}
-      >
+    <button
+      type="button"
+      data-token-chip
+      aria-haspopup="listbox"
+      aria-expanded={token.picking}
+      className={cn('group/token flex min-w-0 flex-1 items-center self-stretch text-left outline-none', className)}
+      title={t('inspector.tokenBound', { name: token.value ? `${token.name} (${token.value})` : token.name })}
+      onClick={token.onPick}
+    >
+      {lead}
+      <span className="-ml-0.5 min-w-0 truncate rounded-[4px] bg-paper-deep px-1 font-mono text-[11px] text-ink group-hover/token:bg-line group-focus-visible/token:ring-1 group-focus-visible/token:ring-brand group-aria-expanded/token:bg-line">
         {token.name}
       </span>
-      <button
-        type="button"
-        aria-label={t('inspector.tokenDetach', { name: token.name })}
-        title={t('inspector.tokenDetach', { name: token.name })}
-        className="ml-auto grid size-5 flex-none place-items-center rounded-[5px] text-ink-faint hover:bg-paper-deep hover:text-ink"
-        onClick={token.onDetach}
-      >
-        <UnlinkIcon size={11} />
-      </button>
-    </>
+    </button>
+  )
+}
+
+/** The lead of a bound field's `TokenButton`, lit with its pill. */
+const tokenLeadCls = 'group-hover/token:text-ink group-aria-expanded/token:text-ink'
+
+/** The broken chain that detaches a field from its token, in the end mark's
+ *  column: centred 14px from the field's edge, where a unit's "px" and a
+ *  select's chevron sit, and as faint, so binding never moves or darkens that
+ *  corner and the chains line up down the panel; its hover is the pill's. */
+function TokenDetach({ token }: { token: FieldToken }) {
+  const t = useT()
+  return (
+    <button
+      type="button"
+      aria-label={t('inspector.tokenDetach', { name: token.name })}
+      title={t('inspector.tokenDetach', { name: token.name })}
+      className="-mr-[3px] ml-auto grid h-[18px] w-[18px] flex-none place-items-center rounded-[4px] text-ink-ghost outline-none hover:bg-line hover:text-ink focus-visible:ring-1 focus-visible:ring-brand"
+      onClick={token.onDetach}
+    >
+      <UnlinkIcon size={11} />
+    </button>
   )
 }
 
@@ -187,6 +241,7 @@ export function NumberField({
       setDraft(v)
       onCommit(Number(v))
     },
+    onClick: () => editText(input),
   })
   const slide = useValueSlide({
     ...scrubLifecycle,
@@ -199,10 +254,7 @@ export function NumberField({
       setDraft(String(next))
       onCommit(next)
     },
-    onClick: () => {
-      input.current?.focus()
-      input.current?.select()
-    },
+    onClick: () => editText(input),
   })
   const dragging = scrub.scrubbing || slide.sliding
   // A reply received during the drag still needs to replace the draft on
@@ -221,8 +273,11 @@ export function NumberField({
       onCommit(next)
     } else setDraft(shown)
   }
-  const fill = slider ? slidePosition(Number(draft), slider) : 0
-  /* the drag-to-adjust handle: the icon when the field has one, else the unit */
+  // Percentage fields show the changing number alone, including during a drag.
+  const fill = slide.canSlide && slider && u !== '%' ? slidePosition(Number(draft), slider) : null
+  /* the drag-to-adjust handle: the icon when the field has one, else the unit.
+     The scrub hands a click to the text itself, so the click event, which also
+     ends every drag, is cancelled before the label focuses the text. */
   const handle = scrub.canScrub
     ? {
         'data-scrub': true,
@@ -232,21 +287,26 @@ export function NumberField({
       }
     : {}
   const iconHandle = !!prefix && !token
+  const unitHandle = !iconHandle && scrub.canScrub
+  /* a unit that is not the handle selects the value too, where the label would put the caret after it */
+  const unitClick = (e: MouseEvent) => {
+    e.preventDefault()
+    editText(input)
+  }
   return (
-    <label
+    <FieldShell
+      bound={!!token}
       className={cn(
         fieldCls,
         /* the whole field slides until it is being typed into */
-        slide.canSlide &&
-          'overflow-hidden cursor-ew-resize focus-within:cursor-auto [&:hover:not(:focus-within)>[data-slide]]:opacity-100',
+        slide.canSlide && 'overflow-hidden cursor-ew-resize focus-within:cursor-auto',
+        fill !== null && '[&:hover:not(:focus-within)>[data-slide]]:opacity-100',
         disabled && 'opacity-50',
         className,
       )}
       onPointerDown={slide.onPointerDown}
     >
-      {/* the value's place on the track: shown on hover, held through a drag,
-          gone while the text is being typed into */}
-      {slide.canSlide && (
+      {fill !== null && (
         <span
           aria-hidden
           data-slide
@@ -263,7 +323,7 @@ export function NumberField({
         </span>
       )}
       <span className="relative flex min-w-0 flex-1 items-baseline gap-1">
-        {prefix && (
+        {prefix && !token && (
           <span
             className={cn(
               'grid w-3.5 flex-none place-items-center font-sans text-ink-faint',
@@ -277,7 +337,20 @@ export function NumberField({
           </span>
         )}
         {token ? (
-          <TokenChip token={token} />
+          <TokenButton
+            token={token}
+            className="gap-1"
+            lead={
+              prefix && (
+                <span
+                  className={cn('grid w-3.5 flex-none place-items-center font-sans text-ink-faint', tokenLeadCls)}
+                  aria-hidden
+                >
+                  {prefix}
+                </span>
+              )
+            }
+          />
         ) : (
           <input
             ref={input}
@@ -286,7 +359,7 @@ export function NumberField({
             placeholder={placeholder}
             className={cn(
               'w-full min-w-0 bg-transparent font-mono text-[11px] text-ink outline-none placeholder:text-ink-faint',
-              trailing && 'group-hover:pr-5',
+              trailing && 'group-hover:pr-6',
               slide.canSlide && 'cursor-[inherit]',
             )}
             value={draft}
@@ -312,18 +385,20 @@ export function NumberField({
           />
         )}
       </span>
-      {!token && (
+      {token ? (
+        <TokenDetach token={token} />
+      ) : (
         <span
           data-unit
-          className={cn(unitCls, 'relative', !iconHandle && scrub.canScrub && scrubUnitCls)}
-          {...(iconHandle ? {} : handle)}
+          className={cn(unitCls, 'relative', unitHandle && scrubUnitCls)}
+          {...(unitHandle ? handle : { onClick: unitClick })}
         >
           {u}
         </span>
       )}
       {/* over the value's tail, left of the unit, so a scrub on the unit still finds it */}
       {trailing && <span className="absolute inset-y-0 right-7 flex items-center">{trailing}</span>}
-    </label>
+    </FieldShell>
   )
 }
 
@@ -335,6 +410,9 @@ export function TextField({
   placeholder,
   className,
   onCommit,
+  onEditStart,
+  onEditEnd,
+  readOnly,
   scrub: scrubbable = false,
   min,
   disabled,
@@ -347,6 +425,9 @@ export function TextField({
   /** `font-sans` on a field holding prose rather than a value */
   className?: string
   onCommit: (v: string) => void
+  onEditStart?: () => void
+  onEditEnd?: () => void
+  readOnly?: boolean
   scrub?: boolean
   min?: number
   disabled?: boolean
@@ -361,13 +442,14 @@ export function TextField({
   const scrub = useValueScrub({
     ...scrubLifecycle,
     value: draft,
-    enabled: scrubbable && !disabled,
+    enabled: scrubbable && !disabled && !readOnly,
     min,
     onChange: (v) => {
       setTyped(false)
       setDraft(v)
       onCommit(v)
     },
+    onClick: () => editText(input),
   })
   if (seen.value !== value || seen.scrubbing !== scrub.scrubbing) {
     setSeen({ value, scrubbing: scrub.scrubbing })
@@ -394,7 +476,12 @@ export function TextField({
           setTyped(true)
           setDraft(e.target.value)
         }}
-        onBlur={commit}
+        readOnly={readOnly}
+        onFocus={onEditStart}
+        onBlur={() => {
+          commit()
+          onEditEnd?.()
+        }}
         onKeyDown={(e) => {
           if (mixed && !draft && (e.key === 'Backspace' || e.key === 'Delete')) setTyped(true)
           if (e.key === 'Enter') e.currentTarget.blur()
@@ -407,7 +494,11 @@ export function TextField({
           className={cn(unitCls, scrub.canScrub && scrubUnitCls)}
           title={scrub.canScrub ? t('inspector.scrubHint') : undefined}
           onPointerDown={scrub.onPointerDown}
-          onClick={(e) => scrub.canScrub && e.preventDefault()}
+          onClick={(e) => {
+            /* a scrub hands its click over itself; elsewhere the label would put the caret after the value */
+            e.preventDefault()
+            if (!scrub.canScrub) editText(input)
+          }}
         >
           {u}
         </span>
@@ -451,6 +542,9 @@ export function SelectField<T extends string>({
   placeholder,
   className,
   disabled,
+  token,
+  trailing,
+  onEditStart,
   onChange,
 }: {
   disabled?: boolean
@@ -461,8 +555,23 @@ export function SelectField<T extends string>({
   label?: string
   placeholder?: string
   className?: string
+  token?: FieldToken
+  /** a control before the chevron: the token menu */
+  trailing?: ReactNode
+  onEditStart?: () => void
   onChange: (v: T) => void
 }) {
+  /* the token menu sits left of the chevron, as a number field's sits left of its unit */
+  const menu = trailing && <span className="absolute inset-y-0 right-7 flex items-center">{trailing}</span>
+  if (token)
+    return (
+      <FieldShell bound className={cn(fieldCls, 'font-sans text-[11.5px]', className)}>
+        <TokenButton token={token} lead={null} className="gap-1" />
+        {/* the broken chain in the chevron's place */}
+        <TokenDetach token={token} />
+        {menu}
+      </FieldShell>
+    )
   const runs: { group?: string; options: typeof options }[] = []
   for (const o of options) {
     const last = runs.at(-1)
@@ -476,10 +585,15 @@ export function SelectField<T extends string>({
       </option>
     ))
   return (
-    <span className={cn(fieldCls, 'relative font-sans text-[11.5px]', className)}>
+    <span data-field className={cn(fieldCls, 'font-sans text-[11.5px]', className)}>
       <select
+        onFocus={onEditStart}
+        onPointerDown={onEditStart}
         aria-label={label}
-        className="w-full min-w-0 appearance-none bg-transparent pr-3 text-ink outline-none disabled:opacity-50"
+        className={cn(
+          'w-full min-w-0 appearance-none bg-transparent pr-3 text-ink outline-none disabled:opacity-50',
+          trailing && 'group-hover:pr-[42px]',
+        )}
         value={value ?? ''}
         disabled={disabled}
         /* a native select only ever reports one of the options it was given */
@@ -500,9 +614,19 @@ export function SelectField<T extends string>({
           ),
         )}
       </select>
-      <ChevronDownIcon width={10} height={10} className="pointer-events-none absolute right-[7px] text-ink-faint" />
+      <ChevronDownIcon width={10} height={10} className="pointer-events-none absolute right-[9px] text-ink-faint" />
+      {menu}
     </span>
   )
+}
+
+type PickerOptions = {
+  /** Space between the swatch and its popover, including any preceding fields. */
+  sideOffset?: number
+  opacity?: ReactNode
+  /** Page and multi-selection edits save a drag as one change on release. */
+  commitOnEnd?: boolean
+  onPreview?: (color: string | null) => void
 }
 
 /** Swatch + hex. Typing a hex or picking from the swatch commits; clearing
@@ -510,27 +634,28 @@ export function SelectField<T extends string>({
 export function ColorField({
   value,
   label,
+  swatch,
+  clearable = true,
   mixed = false,
-  commitPickerOnChange = false,
+  picker,
   placeholder,
   className,
   trailing,
   token,
-  onPickerPreview,
   onCommit,
 }: {
   value: string | null
   label?: string
+  swatch?: ReactNode
+  clearable?: boolean
   mixed?: boolean
-  commitPickerOnChange?: boolean
+  picker?: PickerOptions
   /** shown for a null value in place of "none" (a mixed color) */
   placeholder?: string
   className?: string
   /** a control after the hex: the token menu */
   trailing?: ReactNode
   token?: FieldToken
-  /** live picker color in commit-on-change mode, or null when the preview ends */
-  onPickerPreview?: (color: string | null) => void
   onCommit: (v: string | null) => void
 }) {
   const t = useT()
@@ -552,7 +677,8 @@ export function ColorField({
     }
     const v = draft.trim().toLowerCase()
     if (v === '') {
-      if (value !== null || mixed) onCommit(null)
+      if (!clearable) setDraft(shown)
+      else if (value !== null || mixed) onCommit(null)
       return
     }
     const hex = v.startsWith('#') ? v : `#${v}`
@@ -560,70 +686,235 @@ export function ColorField({
       if (hex !== value) onCommit(hex)
     } else setDraft(shown)
   }
+  if (token)
+    return (
+      <FieldShell bound className={cn(fieldCls, 'gap-1.5', className)}>
+        {swatch}
+        <TokenButton
+          token={token}
+          className="gap-1.5"
+          lead={
+            swatch ? undefined : (
+              <span
+                className="size-4 flex-none rounded-tag inset-ring inset-ring-line"
+                style={{ background: token.swatch ?? 'transparent' }}
+              />
+            )
+          }
+        />
+        <TokenDetach token={token} />
+        {trailing && <span className="absolute inset-y-0 right-7 flex items-center">{trailing}</span>}
+      </FieldShell>
+    )
   return (
-    <label className={cn(fieldCls, 'gap-1.5', className)}>
-      <span className="relative size-3 flex-none overflow-hidden rounded-[3px] border border-line">
-        <span
-          className="absolute inset-0"
-          style={{ background: token ? (token.swatch ?? 'transparent') : (value ?? 'transparent') }}
+    <FieldShell bound={false} className={cn(fieldCls, 'gap-1.5', className)}>
+      {swatch ?? (
+        <ColorSwatch
+          label={label ? t('inspector.pickLabel', { label: label.toLowerCase() }) : t('inspector.pickColor')}
+          value={value}
+          onCommit={onCommit}
+          {...picker}
         />
-        {!token && (
-          <input
-            key={commitPickerOnChange ? shown : undefined}
-            type="color"
-            aria-label={label ? t('inspector.pickLabel', { label: label.toLowerCase() }) : t('inspector.pickColor')}
-            className="absolute -inset-1 cursor-pointer opacity-0"
-            defaultValue={commitPickerOnChange ? (value ?? '#ffffff') : undefined}
-            value={commitPickerOnChange ? undefined : (value ?? '#ffffff')}
-            onInput={onPickerPreview && ((e) => onPickerPreview(e.currentTarget.value))}
-            onBlur={
-              onPickerPreview &&
-              ((e) => {
-                // The native picker can fire change after the input has blurred.
-                if (e.currentTarget.value === (value ?? '#ffffff')) onPickerPreview(null)
-              })
-            }
-            onChange={commitPickerOnChange ? undefined : (e) => onCommit(e.currentTarget.value)}
-            ref={(el) => {
-              // A native change commits one pick after its stream of input events.
-              if (el && commitPickerOnChange) {
-                el.onchange = () => {
-                  onCommit(el.value)
-                  onPickerPreview?.(null)
-                }
-              }
-            }}
-          />
+      )}
+      <input
+        ref={input}
+        aria-label={label}
+        className={cn(
+          'w-full min-w-0 bg-transparent font-mono text-[11px] uppercase text-ink outline-none placeholder:normal-case placeholder:text-ink-faint',
+          trailing && 'group-hover:pr-[42px]',
         )}
-      </span>
-      {token ? (
-        <TokenChip token={token} />
-      ) : (
-        <input
-          ref={input}
+        value={draft}
+        placeholder={placeholder ?? t('inspector.colorNone')}
+        onSelect={selection.onSelect}
+        onChange={(e) => {
+          selection.onChange()
+          setTyped(true)
+          setDraft(e.target.value)
+        }}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (mixed && !draft && (e.key === 'Backspace' || e.key === 'Delete')) setTyped(true)
+          if (e.key === 'Enter') e.currentTarget.blur()
+        }}
+      />
+      {trailing && <span className="absolute inset-y-0 right-7 flex items-center">{trailing}</span>}
+    </FieldShell>
+  )
+}
+
+/** A swatch opens the same editor as a solid fill. Only the picker needs a
+ * six-digit value. Keep CSS token values as authored until a color is picked. */
+export function ColorSwatch({
+  value,
+  label,
+  sideOffset = 24,
+  opacity,
+  disabled,
+  className,
+  commitOnEnd,
+  onPreview,
+  onCommit,
+}: PickerOptions & {
+  value: string | null
+  label: string
+  disabled?: boolean
+  className?: string
+  onCommit: (hex: string) => void
+}) {
+  const button = useRef<HTMLButtonElement>(null)
+  const [initial, setInitial] = useState('#ffffff')
+  return (
+    <Popover
+      onOpenChange={(open) => {
+        if (open && value && !hexToRgb(value) && button.current) {
+          setInitial(cssHex(getComputedStyle(button.current).backgroundColor, true) ?? '#ffffff')
+        }
+        if (!open) onPreview?.(null)
+      }}
+    >
+      <PopoverTrigger asChild>
+        <Button
+          ref={button}
+          variant="bare"
+          size="icon-sm"
+          className={cn('size-4 cursor-pointer rounded-tag border-0 inset-ring inset-ring-line', className)}
+          style={{ backgroundColor: value || 'transparent' }}
           aria-label={label}
-          className={cn(
-            'w-full min-w-0 bg-transparent font-mono text-[11px] uppercase text-ink outline-none placeholder:normal-case placeholder:text-ink-faint',
-            trailing && 'group-hover:pr-5',
-          )}
-          value={draft}
-          placeholder={placeholder ?? t('inspector.colorNone')}
-          onSelect={selection.onSelect}
-          onChange={(e) => {
-            selection.onChange()
-            setTyped(true)
-            setDraft(e.target.value)
-          }}
-          onBlur={commit}
-          onKeyDown={(e) => {
-            if (mixed && !draft && (e.key === 'Backspace' || e.key === 'Delete')) setTyped(true)
-            if (e.key === 'Enter') e.currentTarget.blur()
-          }}
+          title={label}
+          disabled={disabled}
         />
-      )}
-      {trailing && (
-        <span className={cn('absolute inset-y-0 flex items-center', token ? 'right-7' : 'right-1')}>{trailing}</span>
-      )}
-    </label>
+      </PopoverTrigger>
+      <PopoverContent
+        aria-label={label}
+        side="left"
+        sideOffset={sideOffset}
+        align="start"
+        className="p-3"
+        onEscapeKeyDown={(e) => e.stopPropagation()}
+      >
+        <ColorPicker
+          color={!value ? '#ffffff' : hexToRgb(value) ? value : initial}
+          opacity={opacity}
+          commitOnEnd={commitOnEnd}
+          onPreview={onPreview}
+          onChange={onCommit}
+        />
+      </PopoverContent>
+    </Popover>
+  )
+}
+
+/** Formats change only the readout. Colors reach the document through the
+ * same edit path as the spectrum, with opacity and token binding owned by the caller. */
+export function ColorPicker({
+  color,
+  onChange,
+  commitOnEnd,
+  onPreview,
+  hexField,
+  opacity,
+}: Omit<PickerOptions, 'sideOffset'> & {
+  color: string
+  onChange: (hex: string) => void
+  hexField?: ReactNode
+}) {
+  const t = useT()
+  const [format, setFormat] = useState('Hex')
+  const [preview, setPreview] = useState<string | null>(null)
+  const shown = preview ?? color
+  const rgb = hexToRgb(shown) ?? [255, 255, 255]
+  // Gray has no hue, and black and white have no saturation. Keep the
+  // user's values so they can enter H, S, L in any order even from white.
+  const [edited, setEdited] = useState<{ hex: string; hsl: [number, number, number] } | null>(null)
+  const isHsl = format === 'HSL'
+  const channels = isHsl ? (edited?.hex === shown ? edited.hsl : rgbToHsl(rgb)) : rgb
+  const labels = isHsl
+    ? [t('inspector.hue'), t('inspector.saturation'), t('inspector.lightness')]
+    : [t('inspector.red'), t('inspector.green'), t('inspector.blue')]
+  function changeChannel(index: number, value: number) {
+    const next: [number, number, number] = [...channels]
+    next[index] = Math.round(value)
+    const hex = rgbToHex(isHsl ? hslToRgb(next) : next)
+    setEdited(isHsl ? { hex, hsl: next } : null)
+    if (hex !== shown) onChange(hex)
+  }
+  return (
+    <div
+      className="grid gap-3"
+      onKeyDown={(e) => {
+        // The spectrum has keyboard sliders. Keep their keys off the selected layer.
+        if (!e.metaKey && !e.ctrlKey) e.stopPropagation()
+      }}
+    >
+      <HexColorPicker
+        className="fill-picker"
+        color={shown}
+        onChange={(hex) => {
+          setEdited(null)
+          if (commitOnEnd) {
+            setPreview(hex)
+            onPreview?.(hex)
+          } else onChange(hex)
+        }}
+        onChangeEnd={
+          commitOnEnd
+            ? (hex) => {
+                setPreview(null)
+                onChange(hex)
+                onPreview?.(null)
+              }
+            : undefined
+        }
+      />
+      <div className="flex items-center gap-1.5">
+        <Select value={format} onValueChange={setFormat}>
+          <SelectTrigger
+            size="field"
+            className="w-[60px] shrink-0 shadow-none! hover:shadow-none!"
+            aria-label={t('inspector.colorFormat')}
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent onEscapeKeyDown={(e) => e.stopPropagation()}>
+            {['Hex', 'RGB', 'HSL'].map((name) => (
+              <SelectItem key={name} value={name}>
+                {name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <div className="flex min-w-0 flex-1 gap-px overflow-hidden rounded-row bg-line-soft focus-within:ring-1 focus-within:ring-brand [&_[data-field]]:rounded-none [&_[data-field]]:px-1.5">
+          {format === 'Hex'
+            ? ((preview === null ? hexField : undefined) ?? (
+                <ColorField
+                  label={t('inspector.hexColor')}
+                  clearable={false}
+                  value={shown}
+                  swatch={
+                    <span
+                      className="size-4 shrink-0 rounded-tag inset-ring inset-ring-line"
+                      style={{ background: shown }}
+                    />
+                  }
+                  onCommit={(hex) => {
+                    if (hex) onChange(hex)
+                  }}
+                />
+              ))
+            : channels.map((value, i) => (
+                <NumberField
+                  key={format + i}
+                  label={labels[i]}
+                  className="gap-0.5 px-1!"
+                  unit={isHsl ? (i === 0 ? '°' : '%') : format[i]!}
+                  value={Math.round(value)}
+                  max={isHsl ? (i === 0 ? 360 : 100) : 255}
+                  onCommit={(n) => changeChannel(i, n)}
+                />
+              ))}
+          {opacity && <div className="flex w-[50px] shrink-0">{opacity}</div>}
+        </div>
+      </div>
+    </div>
   )
 }

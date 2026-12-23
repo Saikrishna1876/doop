@@ -33,8 +33,8 @@ function handle(fn: (req: Req, res: Response) => Promise<void>) {
   }
 }
 
-webhooksRouter.get('/', (req, res) => {
-  res.json(listWebhooks(req.user!.id))
+webhooksRouter.get('/', async (req, res) => {
+  res.json(await listWebhooks(req.user!.id))
 })
 
 webhooksRouter.post(

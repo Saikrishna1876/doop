@@ -1,5 +1,5 @@
 import type { SlackStep } from '../../shared/automations.ts'
-import { AutomationPullError } from '../extensions.ts'
+import { AutomationPullError } from '../automationPullError.ts'
 import { getInstallation } from './oauth.ts'
 import { postedMessage, slackApi, SlackError } from './client.ts'
 

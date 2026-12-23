@@ -124,6 +124,8 @@ beforeEach(async () => {
     return f ? Object.assign(f, patch) : undefined
   })
   vi.spyOn(store, 'getCanvas').mockImplementation((id) => (id === CANVAS.id ? { ...CANVAS, pages: PAGES } : undefined))
+  /* an open answers the canvas as the test holds it (getCanvas, re-spied by some tests) */
+  vi.spyOn(store, 'open').mockImplementation(async (id) => store.getCanvas(id))
   unsubscribe = events.onCanvasEvent(notify.onCanvasEvent)
 })
 
@@ -293,6 +295,24 @@ describe('@mentions', () => {
       from,
     ))!
   }
+
+  it('uses the corrected text in pending mail without repeating a mention or creating a second digest', async () => {
+    const root = await mention('@bob 24px', ['bob'])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sentTo()).toEqual(['bob@example.com'])
+    await actions.moveComment(root.id, { pageId: 'p1', x: 1, y: 1 }, 'alice')
+    const people = [{ id: 'bob', name: 'bob' }]
+    const edited = actions.editComment(root, 'alice', '@bob 42px', undefined, people)
+    expect(edited).toMatchObject({ text: '@bob 42px' })
+    await deliver()
+    expect(sentTo()).toEqual(['bob@example.com', 'carol@example.com'])
+    expect(mails()[1]?.text).toContain('@bob 42px')
+    expect(mails()[1]?.text).not.toContain('24px')
+    if (typeof edited === 'string') throw Error(edited)
+    actions.editComment(edited, 'alice', '@bob 48px', edited.editedAt, people)
+    await deliver()
+    expect(mails()).toHaveLength(2)
+  })
 
   it('emails a mentioned person at once, and leaves them out of the digest', async () => {
     const root = await mention('@bob can you check the spacing?', ['bob'])

@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, it } from 'vitest'
 import WebSocket from 'ws'
-import { Client, startServer, type Server } from './harness.ts'
+import { Client, sharedServer, type Server } from './harness.ts'
 
 /*
  * Who may open a canvas is what the database says: a change made there by hand (an operator's
@@ -13,8 +13,8 @@ let canvasId: string
 let frameId: string
 
 beforeAll(async () => {
-  server = await startServer()
-  owner = await new Client(server).signUp('owner@test.dev', 'Owner')
+  server = await sharedServer()
+  owner = await new Client(server).signUp('access-db-owner@test.dev', 'Owner')
   canvasId = (await (await owner.post('/api/canvases', { name: 'Shared' })).json()).id
   frameId = (await (await owner.post(`/api/canvases/${canvasId}/frames`, { name: 'F1' })).json()).id
 }, 70_000)
@@ -165,7 +165,14 @@ it('deletes the canvases and invites of an account as the database has them, row
      values ('unheld-shared', '${leavingId}', '${ownerId}', 0)`,
   )
 
+  await server.sql(
+    `INSERT INTO memory_references (id, canvas_id, frame_id, title, html, width, height, pinned_by, pinned_at)
+     VALUES ('departing-pin', 'unheld-theirs', 'gone', 'Private', '<p>Draft</p>', 40, 30, 'Leaving', 1)`,
+  )
   expect((await leaving.post('/api/auth/delete-user', { password: 'password12345' })).status).toBe(200)
+
+  await server.settleWrites()
+  expect(await server.sql("SELECT id FROM memory_references WHERE canvas_id = 'unheld-theirs'")).toEqual([])
 
   /* their first canvas (held) and the unheld one are gone; the shared one stays, without them */
   expect(await server.sql(`select id from canvases where owner_id = '${leavingId}'`)).toEqual([])
@@ -175,19 +182,21 @@ it('deletes the canvases and invites of an account as the database has them, row
 
 it('answers an error and leaves access as it was when the database refuses the change', async () => {
   const refused = (await (await owner.post('/api/canvases', { name: 'Refused' })).json()).id
-  await server.sql(
-    `create function refuse_link() returns trigger language plpgsql as $$ begin raise exception 'refused'; end $$`,
-  )
-  await server.sql(
-    'create trigger refuse_link before update of link_access on canvases for each row execute function refuse_link()',
-  )
+  /* the server is shared with other files (sharedServer()): only this canvas refuses, and the
+     finally drops whatever was made */
   try {
+    await server.sql(
+      `create function refuse_link() returns trigger language plpgsql as $$ begin raise exception 'refused'; end $$`,
+    )
+    await server.sql(
+      `create trigger refuse_link before update of link_access on canvases for each row when (old.id = '${refused}') execute function refuse_link()`,
+    )
     const answer = await owner.patch(`/api/canvases/${refused}`, { linkAccess: 'view' })
     expect(answer.status).toBe(503)
     expect(await answer.json()).toMatchObject({ code: 'access_not_saved' })
   } finally {
-    await server.sql('drop trigger refuse_link on canvases')
-    await server.sql('drop function refuse_link()')
+    await server.sql('drop trigger if exists refuse_link on canvases')
+    await server.sql('drop function if exists refuse_link()')
   }
 
   expect((await (await owner.get(`/api/canvases/${refused}`)).json()).linkAccess).toBeUndefined()

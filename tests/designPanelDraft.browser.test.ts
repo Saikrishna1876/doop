@@ -2,7 +2,7 @@ import type { Page } from 'puppeteer-core'
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { Frame } from '../shared/types'
 import { findBrowserPath } from '../server/screenshot'
-import { pagePerTest, waitForFrameZoom } from './browser'
+import { pagePerTest } from './browser'
 import { canvasFrame, openCanvasPage } from './canvasPageFixture'
 
 function captureFrameUpdates(page: Page) {
@@ -28,7 +28,6 @@ describe.skipIf(!findBrowserPath())('Design panel drafts', () => {
     board.html =
       '<body><div id="a" style="height:60px;background:red">A</div><div id="b" style="height:80px;background:blue">B</div></body>'
     await openCanvasPage(page, [board])
-    await waitForFrameZoom(page, 'iframe[title="Board"]')
     await page.click('[data-row-key="f"]')
     await page.click('[data-row-key="f|#a"]')
     const fill = 'input[aria-label="Fill color"]'
@@ -39,8 +38,6 @@ describe.skipIf(!findBrowserPath())('Design panel drafts', () => {
 
     if (route === 'canvas') {
       const frame = (await (await page.waitForSelector('iframe[title="Board"]'))!.contentFrame())!
-      await frame.waitForSelector('#b')
-      await page.waitForSelector('[data-element-outline]')
       await frame.click('#b')
     } else {
       await page.click('[data-row-key="f|#b"]')
@@ -56,6 +53,24 @@ describe.skipIf(!findBrowserPath())('Design panel drafts', () => {
       return ['#a', '#b'].map((selector) => doc.querySelector<HTMLElement>(selector)!.style.backgroundColor)
     }, updates[0]!.patch.html!)
     expect(colors).toEqual(['rgb(255, 255, 0)', 'blue'])
+  })
+
+  it('commits a width before a middle-button pan and returns shortcuts to the canvas', async () => {
+    await openCanvasPage(page, [canvasFrame({ id: 'one', name: 'One', x: 0, y: 0, width: 200, height: 120 })])
+    await page.locator('[data-frame-title]').click()
+    const width = 'input[aria-label="Width"]'
+    await page.waitForSelector(width)
+    const updates = captureFrameUpdates(page)
+    await page.click(width, { count: 3 })
+    await page.keyboard.sendCharacter('220')
+    const bottom = await page.$eval('[data-frame-surface]', (el) => el.getBoundingClientRect().bottom)
+    await page.mouse.move(800, bottom + 50)
+    await page.mouse.down({ button: 'middle' })
+    await page.mouse.move(870, bottom + 50, { steps: 4 })
+    await page.mouse.up({ button: 'middle' })
+    await page.keyboard.press('r')
+    expect(await page.evaluate(() => window.canvasPageHarness.tool())).toBe('rectangle')
+    await expect.poll(() => updates).toMatchObject([{ path: '/api/frames/one', patch: { width: 220 } }])
   })
 
   it('keeps the inspector open and saves the width to the original frame when switching frames', async () => {
@@ -122,12 +137,11 @@ describe.skipIf(!findBrowserPath())('Design panel drafts', () => {
     await expect.poll(() => colors).toEqual(['#112233'])
   })
 
-  it('previews each native picker color and saves only the committed page background', async () => {
+  it('previews the page background while dragging and saves once on release', async () => {
     await openCanvasPage(page, [], '', { pages: [{ id: 'home', name: 'Home', background: '#112233' }] })
     await page.click('[aria-label="Page settings"]')
-    const picker = 'input[type="color"][aria-label="Pick background"]'
-    await page.waitForSelector(picker)
-    await page.focus(picker)
+    await page.click('[aria-label="Pick background"]')
+    const area = (await (await page.waitForSelector('.react-colorful__saturation'))!.boundingBox())!
     const colors: string[] = []
     page.on('request', (request) => {
       if (request.method() === 'PUT' && new URL(request.url()).pathname === '/api/canvases/c/pages/home/background')
@@ -135,34 +149,23 @@ describe.skipIf(!findBrowserPath())('Design panel drafts', () => {
     })
 
     const paper = () => page.$eval('.stage', (stage) => getComputedStyle(stage).backgroundColor)
-    for (const [color, expectedPaper] of [
-      ['#445566', 'rgb(68, 85, 102)'],
-      ['#778899', 'rgb(119, 136, 153)'],
-      ['#aabbcc', 'rgb(170, 187, 204)'],
-    ]) {
-      await page.$eval(
-        picker,
-        (input, color) => {
-          // The browser changes the picker value without going through React's setter.
-          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, color)
-          input.dispatchEvent(new Event('input', { bubbles: true }))
-        },
-        color,
-      )
-      await expect.poll(paper).toBe(expectedPaper)
-    }
+    await page.mouse.move(area.x + area.width / 2, area.y + area.height / 2)
+    await page.mouse.down()
+    await expect.poll(paper).not.toBe('rgb(17, 34, 51)')
+    await page.mouse.move(area.x - 1, area.y - 1, { steps: 4 })
+    await expect.poll(paper).toBe('rgb(255, 255, 255)')
+    await page.mouse.move(area.x, area.y + area.height + 1, { steps: 4 })
+    await expect.poll(paper).toBe('rgb(0, 0, 0)')
     expect(colors).toEqual([])
-
-    await page.$eval(picker, (input) => input.blur())
-    expect(await paper()).toBe('rgb(170, 187, 204)')
-    await page.$eval(picker, (input) => input.dispatchEvent(new Event('change', { bubbles: true })))
-    await expect.poll(paper).toBe('rgb(170, 187, 204)')
-    await expect.poll(() => colors).toEqual(['#aabbcc'])
+    await page.mouse.up()
+    await expect.poll(() => colors).toEqual(['#000000'])
+    await page.keyboard.press('Escape')
+    await page.waitForSelector('.react-colorful', { hidden: true })
 
     await page.keyboard.down('Meta')
     await page.keyboard.press('z')
     await page.keyboard.up('Meta')
     await expect.poll(paper).toBe('rgb(17, 34, 51)')
-    await expect.poll(() => colors).toEqual(['#aabbcc', '#112233'])
+    await expect.poll(() => colors).toEqual(['#000000', '#112233'])
   })
 })

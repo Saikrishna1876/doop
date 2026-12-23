@@ -1,4 +1,4 @@
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
 import { store } from '../../store.ts'
 import { TOOL_SHAPES } from '../../agentToolShapes.ts'
@@ -6,24 +6,15 @@ import * as actions from '../../actions.ts'
 import { mentionedRole } from '../../../shared/agents.ts'
 import { resolveCommentMentions, threadAuthorIds } from '../../canvasPeople.ts'
 import * as allowance from '../../allowance.ts'
-import { type ToolContext, agentName } from '../context.ts'
 import { text, err } from '../responses.ts'
 import { describeFeedback } from '../feedback.ts'
-export function registerCollaborationTools(
-  server: McpServer,
-  {
-    actorFrom,
-    canvasFor,
-    frameFor,
-    noCanvas,
-    noFrame,
-    withFeedback,
-    noComment,
-    arrive,
-    sharedHandler,
-    ownerId,
-  }: ToolContext,
-) {
+import { agentName, type ToolContext } from '../context.ts'
+
+export function registerCollaborationTools(server: McpServer, ctx: ToolContext): void {
+  const { ownerId, actorFrom, canvasFor, frameFor, noCanvas, noFrame, withFeedback, arrive, sharedHandler } = ctx
+
+  const noComment = (id: string) => err(`no comment with id ${id} on this canvas`)
+
   server.registerTool(
     'set_status',
     {

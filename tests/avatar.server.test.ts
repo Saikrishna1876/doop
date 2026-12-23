@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import WebSocket from 'ws'
 import { avatarUrl } from '../shared/avatar.ts'
-import { Client, startServer, type Server } from './harness.ts'
+import { Client, sharedServer, type Server } from './harness.ts'
 
 /* Profile photos: POST /api/me/avatar stores the bytes as an /a/ asset and
    points the account at it; every face the server hands out (the session,
@@ -15,7 +15,7 @@ let alice: Client
 let bob: Client
 
 beforeAll(async () => {
-  server = await startServer()
+  server = await sharedServer()
   alice = await new Client(server).signUp('alice-avatar@test.dev', 'Alice Avatar')
   bob = await new Client(server).signUp('bob-avatar@test.dev', 'Bob Avatar')
 }, 60_000)

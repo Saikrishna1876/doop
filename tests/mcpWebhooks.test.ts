@@ -64,6 +64,8 @@ const create = (userId: string, canvasId = CANVAS.id) =>
 
 beforeEach(() => {
   vi.clearAllMocks()
+  /* in memory, as the tool's entry point opens it */
+  store.init([CANVAS])
   vi.spyOn(store, 'getCanvas').mockImplementation((id: string) => (id === CANVAS.id ? CANVAS : undefined))
 })
 

@@ -2,11 +2,14 @@ import { DOOP_ATTR } from './doopAttrs.ts'
 import { readingOrder } from './frameOrder.ts'
 import type { Canvas, Frame } from './types.ts'
 
-const CANVAS_ELEMENT_BODY = new RegExp(`<body\\b[^>]*\\b${DOOP_ATTR.canvasElement}=`, 'i')
+const CANVAS_ELEMENT = new RegExp(`\\b${DOOP_ATTR.canvasElement}=`, 'i')
 
-/** A standalone shape or picture on the canvas, not a frame (src/lib/drawing.ts). */
+/** A standalone shape or picture on the canvas, not a frame (src/lib/drawing.ts). Its body tag
+ *  says so. Asked of every frame of a canvas after each write to it, so nothing past that tag
+ *  is read. */
 export function isCanvasElementHtml(html: string): boolean {
-  return CANVAS_ELEMENT_BODY.test(html)
+  const at = html.search(/<body\b/i)
+  return at !== -1 && CANVAS_ELEMENT.test(html.slice(at, html.indexOf('>', at)))
 }
 
 /** Wide banners should fit across the card, even when explicitly picked. */

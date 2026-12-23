@@ -127,6 +127,9 @@ export interface ElementInfo {
   visibility: string
   clipsContent: boolean
   backgroundColor: string
+  /** Computed CSS layers, in front-to-back order. */
+  backgroundImage?: string
+  backgroundLayers?: Record<string, string>
   image: {
     kind: 'img' | 'background'
     src: string
@@ -511,11 +514,9 @@ export interface FrameFill {
   backgroundColor: string
   /** a single image fill, edited as an element's is */
   image: ElementInfo['image']
-  /** a gradient or layered image painted over the color */
-  overlay: boolean
+  backgroundImage?: string
+  backgroundLayers?: Record<string, string>
   inline: Record<string, string>
-  /** the element's inline style uses the `background` shorthand */
-  shorthand: boolean
   locked: boolean
 }
 

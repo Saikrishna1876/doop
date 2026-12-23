@@ -114,6 +114,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   container.remove()
+  history.replaceState(null, '', '/')
   vi.restoreAllMocks()
 })
 
@@ -174,10 +175,8 @@ it('removes a webhook only after the dialog is confirmed', async () => {
 
 it('bans and unbans accounts from /admin only after the dialog is confirmed', async () => {
   mocks.adminUsers.mockResolvedValue([user('u1', 'Ada', false), user('u2', 'Grace', true)])
+  history.replaceState(null, '', '/admin?pane=users')
   await mount(<Admin />)
-  /* the rail item also renders its count, so match the label as a prefix */
-  const accounts = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.startsWith('Accounts'))!
-  await act(async () => accounts.click())
 
   /* each account row's own Ban/Unban button: climb from the button to the
      widest ancestor that still holds no other ban control, then match its text */

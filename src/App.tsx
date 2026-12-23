@@ -216,7 +216,7 @@ export function App() {
   const screen = prototypeOf ? (
     <PrototypePage canvasId={prototypeOf} key={prototypeOf} />
   ) : canvasId ? (
-    <CanvasPage canvasId={canvasId} key={canvasId} />
+    <CanvasPage canvasId={canvasId} key={canvasId} userId={session.user.id} />
   ) : path === CODEX_SETUP_PATH ? (
     <DesktopCodexSetup key={route} />
   ) : path === VIBE_SETUP_PATH ? (

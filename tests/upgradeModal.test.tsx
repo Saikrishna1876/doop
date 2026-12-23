@@ -81,6 +81,9 @@ it('makes a workspace for someone who has none at checkout, to be named once pai
 
   /* seats are picked up front: two more than the one person there is */
   const more = document.querySelector<HTMLButtonElement>('button[aria-label="More seats"]')!
+  expect(more.classList).toContain('ph-no-rageclick')
+  expect(document.querySelector('button[aria-label="Fewer seats"]')!.classList).toContain('ph-no-rageclick')
+  expect(document.querySelector('input[aria-label="Seats"]')!.closest('.ph-no-rageclick')).toBeNull()
   await act(async () => more.click())
   await act(async () => more.click())
   expect(document.querySelector<HTMLInputElement>('input[aria-label="Seats"]')!.value).toBe('3')

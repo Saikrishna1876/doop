@@ -1,7 +1,8 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest'
 import type { Page } from 'puppeteer-core'
+import sharp from 'sharp'
 import { findBrowserPath } from '../server/screenshot'
-import { fixtureUrl, pagePerTest, waitForFrameZoom } from './browser'
+import { fixtureUrl, pagePerTest } from './browser'
 import type { ElementComment, Frame } from '../shared/types'
 
 /* The fixture's stage starts 40px down the page. At 800% the grid is fully on. */
@@ -54,7 +55,7 @@ function stackAt(page: Page, [x, y]: [number, number]) {
       return hits.map((el) =>
         el.hasAttribute('data-pixel-grid')
           ? `grid:${el.getAttribute('data-pixel-grid')}`
-          : el.closest('[title]')?.getAttribute('title')?.startsWith('Tester:')
+          : el.closest('[aria-label]')?.getAttribute('aria-label')?.startsWith('Tester:')
             ? 'pin'
             : el.tagName === 'IFRAME'
               ? 'iframe'
@@ -96,7 +97,6 @@ describe.skipIf(!findBrowserPath())('pixel grid', { timeout: 30_000 }, () => {
     await page.waitForSelector('[aria-label="Canvas tools"]')
     await page.evaluate((vp) => window.rulersHarness.viewport(vp), CAMERA)
     await page.waitForSelector('[data-pixel-grid="paper"]:not([hidden])')
-    await waitForFrameZoom(page, 'iframe[title="Card"]')
     /* the pins pop in; their resting box is the one to hit */
     await page.evaluate(() =>
       Promise.all(
@@ -120,6 +120,33 @@ describe.skipIf(!findBrowserPath())('pixel grid', { timeout: 30_000 }, () => {
     /* the paper's grid is under the frame, which covers it */
     expect(inFrame.indexOf('iframe')).toBeLessThan(inFrame.indexOf('grid:paper'))
     expect(await page.$eval('[data-pixel-grid="frame"]', (el) => getComputedStyle(el).opacity)).toBe('1')
+  })
+
+  it.each([5, 8])('draws a line every design pixel after the iframe settles at %d×', async (zoom) => {
+    await page.evaluate((vp) => window.rulersHarness.viewport(vp), { ...CAMERA, zoom })
+    await page.waitForFunction(
+      (zoom) => {
+        const stage = document.querySelector('.stage')!
+        const frame = stage.querySelector<HTMLIFrameElement>('iframe[title="Card"]')!
+        return (
+          Number(frame.style.zoom) === zoom &&
+          (!('startViewTransition' in stage) || !stage.matches(':active-view-transition'))
+        )
+      },
+      {},
+      zoom,
+    )
+
+    // Sample ten cells on the plain part of the card, between horizontal lines.
+    const clip = { x: CAMERA.x + 20 * zoom + 2, y: STAGE_TOP + CAMERA.y + 25 * zoom + 2, width: 10 * zoom, height: 1 }
+    const row = await sharp(await page.screenshot({ clip }))
+      .greyscale()
+      .raw()
+      .toBuffer()
+    const threshold = (Math.min(...row) + Math.max(...row)) / 2
+    const lines = Array.from(row).flatMap((value, x) => (value < threshold ? [x] : []))
+    expect(lines).toHaveLength(10)
+    expect(lines).toEqual(Array.from({ length: 10 }, (_, i) => lines[0]! + i * zoom))
   })
 
   it('keeps comment pins on the paper and on a frame above the grid', async () => {

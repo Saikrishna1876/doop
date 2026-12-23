@@ -96,6 +96,7 @@ describe('frame statuses (server)', () => {
     }
     const canvas = await json<Canvas>(await owner.get(`/api/canvases/${canvasId}`))
     expect(canvas.frameStatuses).toEqual(TEAM)
+    expect(await json(await member.get(`/api/canvases/${canvasId}/frame-statuses`))).toEqual({ statuses: TEAM })
   })
 
   it('moves a frame through the workflow and reopens a sign-off when the design changes', async () => {

@@ -1,6 +1,6 @@
 import { env } from './env.ts'
 import Anthropic from '@anthropic-ai/sdk'
-import { store } from './store.ts'
+import { NO_PAGES, store } from './store.ts'
 import * as actions from './actions.ts'
 
 /**
@@ -33,10 +33,13 @@ const running = new Set<string>()
  *  ("more white and blue, not so claude-esque" → "Prefer white and blue…"),
  *  then check whether enough decisions accumulated to propose a rule. */
 export function onDecision(canvasId: string, decisionId: string) {
-  if (!getClient()) return
-  summarizeDecision(canvasId, decisionId)
+  if (!getClient() || store.getCanvas(canvasId)?.decisionCaptureEnabled === false) return
+  /* the model calls take seconds: the canvas stays in memory until they are done (store.hold) */
+  const release = store.hold(canvasId, NO_PAGES)
+  void summarizeDecision(canvasId, decisionId)
     .catch((err) => console.error('[distill] summarize failed', err))
-    .finally(() => maybeDistill(canvasId))
+    .then(() => maybeDistill(canvasId))
+    .finally(release)
 }
 
 async function summarizeDecision(canvasId: string, decisionId: string) {
@@ -63,10 +66,8 @@ Rewrite it as ONE short, general style preference for this project's design memo
     .trim()
     .replace(/^["“]+|["”.]+$/g, '')
     .slice(0, 120)
-  if (summary) {
+  if (summary && store.getCanvas(canvasId)?.decisionCaptureEnabled !== false)
     actions.setDecisionSummary(canvasId, decisionId, summary)
-    console.log(`[distill] summarized canvas=${canvasId} "${decision.text.slice(0, 40)}…" -> "${summary}"`)
-  }
 }
 
 /* Every captured decision gets judged — no "wait for N" gate. Whether one
@@ -74,13 +75,13 @@ Rewrite it as ONE short, general style preference for this project's design memo
    standing rule on its own; "nudge this button left" is not), so the bar
    lives in the judge prompt, not in a counter. Decisions are only consumed
    when a rule IS proposed, so slow-building patterns keep their evidence. */
-function maybeDistill(canvasId: string) {
-  if (!getClient() || running.has(canvasId)) return
+async function maybeDistill(canvasId: string): Promise<void> {
+  if (!getClient() || running.has(canvasId) || store.getCanvas(canvasId)?.decisionCaptureEnabled === false) return
   if (actions.undistilledDecisions(canvasId).length === 0) return
   /* one open proposal at a time — a stack of pending cards reads as spam */
   if (actions.getProposals(canvasId).some((p) => p.status === 'pending')) return
   running.add(canvasId)
-  distill(canvasId)
+  await distill(canvasId)
     .catch((err) => console.error('[distill] run failed', err))
     .finally(() => running.delete(canvasId))
 }
@@ -181,6 +182,10 @@ Do not restate anything a guide already covers. Prefer an existing guide's slug;
     .replace(/[^a-z0-9-]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 64)
+  /* While the model was running an editor may have disabled capture or removed its evidence. */
+  if (store.getCanvas(canvasId)?.decisionCaptureEnabled === false) return
+  const current = actions.getDecisions(canvasId)
+  if (decisions.some((decision) => !current.includes(decision))) return
   const proposal = actions.addProposal(canvasId, {
     guideName: actions.GUIDELINE_NAME_RE.test(slug) ? slug : 'style-notes',
     guideTitle: input.guide_title?.trim().slice(0, 80) || undefined,

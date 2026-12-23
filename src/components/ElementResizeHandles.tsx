@@ -1,9 +1,12 @@
 import { useEffect, useRef } from 'react'
+import { partSelection, previewParts } from '../lib/partStyles'
+import { linkedLayers } from '../lib/layerTargets'
 import type { Frame } from '../../shared/types'
 import { pointerAngle, rotatedBy } from '../../shared/frameRotation'
 import { useCamera } from '../lib/camera'
 import { gesture } from '../lib/gesture'
 import { visibleGuides } from '../lib/guides'
+import { printSnapGuides } from '../lib/printGuides'
 import { guideDelta } from '../lib/snap'
 import { flexSizeAxis } from '../lib/flexLayout'
 import { editElementGeometry, styleElement, styleGesture, type ElementInfo, type StylePatch } from '../lib/frameBridge'
@@ -109,6 +112,17 @@ export function ElementResizeHandles({
   /* how the element's axes sit on screen: its own turn plus its frame's */
   const screenTurn = rotation + (frame.rotation ?? 0)
 
+  function resolveGesture() {
+    const linked = linkedLayers(frame, [selector]) ? partSelection(frame, [selector]) : null
+    if (linked === undefined) {
+      onResizing(false)
+      return
+    }
+    const stage = (phase: 'begin' | 'commit' | 'cancel') =>
+      linked ? previewParts(linked, phase) : styleGesture(frame.id, selector, phase)
+    return { linked, stage }
+  }
+
   function start(e: React.PointerEvent, handle: ResizeHandle) {
     if (e.button !== 0) return
     /* the frame under the grip would otherwise start moving */
@@ -137,7 +151,10 @@ export function ElementResizeHandles({
     /* the runtime opens a style gesture: every style it gets until the
        gesture ends is a preview, committed as one discrete save on release
        or cancelled back to the element's own CSS */
-    const ready = styleGesture(frame.id, selector, 'begin').then((info) => {
+    const gestureTarget = resolveGesture()
+    if (!gestureTarget) return
+    const { linked, stage } = gestureTarget
+    const ready = stage('begin').then((info) => {
       if (!info) return false
       base = { width: info.width ?? info.rect.width, height: info.height ?? info.rect.height }
       original = Object.fromEntries(
@@ -160,7 +177,10 @@ export function ElementResizeHandles({
 
     function send(patch: StylePatch) {
       inFlight = true
-      styleElement(frame.id, selector, patch)
+      ;(linked
+        ? previewParts(linked, 'preview', [{ selector, styles: patch }])
+        : styleElement(frame.id, selector, patch)
+      )
         .then((info: ElementInfo | null) => {
           inFlight = false
           if (info) {
@@ -201,11 +221,11 @@ export function ElementResizeHandles({
       return patch
     }
     /** The pointer's travel (world px) adjusted so a growing edge lands on
-     *  a ruler guide it comes close to; ⌥ resizes freely. A pull on a west
+     *  a ruler guide or a print frame's trim or safe line it comes close to; ⌥ resizes freely. A pull on a west
      *  or north side grows the box the other way, so its sign flips. */
     function snapToGuides(world: { dx: number; dy: number }, zoom: number, free: boolean) {
       if (free) return world
-      const guides = visibleGuides()
+      const guides = [...visibleGuides(), ...printSnapGuides(frame)]
       const sx = handle.includes('w') ? -1 : 1
       const sy = handle.includes('n') ? -1 : 1
       return {
@@ -252,7 +272,7 @@ export function ElementResizeHandles({
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onUp)
-      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('keydown', onKey, true)
       onResizing(false)
     }
     /* messages reach the runtime in order, so the final size sent just
@@ -264,7 +284,7 @@ export function ElementResizeHandles({
           const final = last ? patchFor(last) : null
           if (final) send(final)
         }
-        styleGesture(frame.id, selector, phase)
+        stage(phase)
           .then((info) => {
             if (info) onGeometry(geometryOf(info))
           })
@@ -290,6 +310,8 @@ export function ElementResizeHandles({
     }
     function onKey(ev: KeyboardEvent) {
       if (ev.key !== 'Escape') return
+      // Consume Escape before the canvas clears the selection.
+      ev.preventDefault()
       ev.stopPropagation()
       cancel()
     }
@@ -297,7 +319,7 @@ export function ElementResizeHandles({
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
     window.addEventListener('pointercancel', onUp)
-    window.addEventListener('keydown', onKey)
+    window.addEventListener('keydown', onKey, true)
     stop.current = cancel
   }
 
@@ -319,7 +341,10 @@ export function ElementResizeHandles({
       : { x: e.clientX, y: e.clientY }
     const startAngle = pointerAngle(center, { x: e.clientX, y: e.clientY })
     const startRotation = rotation
-    const ready = styleGesture(frame.id, selector, 'begin').then((info) => !!info)
+    const gestureTarget = resolveGesture()
+    if (!gestureTarget) return
+    const { linked, stage } = gestureTarget
+    const ready = stage('begin').then((info) => !!info)
     let last: { x: number; y: number; shift: boolean } | null = null
     let latest: number | null = null
     let inFlight = false
@@ -328,7 +353,10 @@ export function ElementResizeHandles({
 
     function send(value: number) {
       inFlight = true
-      editElementGeometry(frame.id, selector, { kind: 'rotate', value })
+      ;(linked
+        ? previewParts(linked, 'preview', [{ selector, geometry: { kind: 'rotate', value } }])
+        : editElementGeometry(frame.id, selector, { kind: 'rotate', value })
+      )
         .then((info) => {
           inFlight = false
           if (info) onGeometry(geometryOf(info))
@@ -369,7 +397,7 @@ export function ElementResizeHandles({
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onUp)
-      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('keydown', onKey, true)
       onResizing(false)
     }
     function end(phase: 'commit' | 'cancel') {
@@ -379,7 +407,7 @@ export function ElementResizeHandles({
           const final = last ? turnFor(last) : null
           if (final !== null) send(final)
         }
-        styleGesture(frame.id, selector, phase)
+        stage(phase)
           .then((info) => {
             if (info) onGeometry(geometryOf(info))
           })
@@ -402,13 +430,15 @@ export function ElementResizeHandles({
     }
     function onKey(ev: KeyboardEvent) {
       if (ev.key !== 'Escape') return
+      // Consume Escape before the canvas clears the selection.
+      ev.preventDefault()
       ev.stopPropagation()
       cancel()
     }
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
     window.addEventListener('pointercancel', onUp)
-    window.addEventListener('keydown', onKey)
+    window.addEventListener('keydown', onKey, true)
     stop.current = cancel
   }
 

@@ -12,7 +12,7 @@ const STEP_MS = 1000 / 60
 /** one profile, emptied at every launch: each run starts from a fresh browser, and none are left behind */
 const PROFILE = path.join(WORK_DIR, 'profile')
 
-export async function launch(): Promise<Browser> {
+export async function launch({ isolateSandboxedIframes = true } = {}): Promise<Browser> {
   const executablePath = findBrowserPath()
   if (!executablePath) throw new Error('No Chrome found: set CHROME_PATH')
   /* puppeteer's defaults switch IsolateSandboxedIframes off, which runs every frame in the editor's own
@@ -20,7 +20,8 @@ export async function launch(): Promise<Browser> {
   const defaults = (await puppeteer.defaultArgs({ headless: false })).map((arg) => {
     if (!arg.startsWith('--disable-features=')) return arg
     const off = arg.slice('--disable-features='.length).split(',')
-    return `--disable-features=${[...off.filter((f) => f !== 'IsolateSandboxedIframes'), 'CalculateNativeWinOcclusion'].join(',')}`
+    const kept = isolateSandboxedIframes ? off.filter((f) => f !== 'IsolateSandboxedIframes') : off
+    return `--disable-features=${[...kept, 'CalculateNativeWinOcclusion'].join(',')}`
   })
   rmSync(PROFILE, { recursive: true, force: true })
   return puppeteer.launch({
@@ -205,6 +206,22 @@ export async function drag(
   const released = epochNow()
   await send('mouseReleased', to.x, to.y)
   return released
+}
+
+/** Two clicks at `at`, the second counted as a double-click. */
+export async function doubleClick(cdp: CDPSession, at: { x: number; y: number }): Promise<void> {
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x, y: at.y, pointerType: 'mouse' })
+  for (const clickCount of [1, 2])
+    for (const type of ['mousePressed', 'mouseReleased'] as const)
+      await cdp.send('Input.dispatchMouseEvent', {
+        type,
+        x: at.x,
+        y: at.y,
+        button: 'left',
+        buttons: type === 'mousePressed' ? 1 : 0,
+        clickCount,
+        pointerType: 'mouse',
+      })
 }
 
 const KEYS = {

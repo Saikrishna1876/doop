@@ -3,6 +3,7 @@ import { rotateVector } from '../../../shared/frameRotation'
 import type { Frame } from '../../../shared/types'
 import type { RuntimePortMessage } from '../../frame-runtime/protocol'
 import { unpark } from '../../hooks/use-parked-frames'
+import { useStore } from '../../lib/store'
 import { useCamera } from '../../lib/camera'
 import {
   finishFrameSettle,
@@ -81,6 +82,10 @@ export function useFrameRuntime({ frame, layoutZoom, iframeRef, surfaceRef, onEd
       }
       if (relay?.event === 'settled') {
         if (typeof relay.reqId === 'number') finishFrameSettle(iframe.contentWindow, relay.reqId)
+        return
+      }
+      if (relay?.event === 'edit-click') {
+        useStore.getState().setOpenCommentThread(null)
         return
       }
       /* replayed on the iframe, the wheel bubbles to the stage, which zooms or pans

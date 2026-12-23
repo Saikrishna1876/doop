@@ -41,7 +41,13 @@
          for the new one's screens */
       const mountPlayer = (props) =>
         flushSync(() =>
-          root.render(React.createElement(PrototypePlayer, { key: `${props.startFrameId}:${Date.now()}`, ...props })),
+          root.render(
+            React.createElement(
+              TooltipProvider,
+              null,
+              React.createElement(PrototypePlayer, { key: `${props.startFrameId}:${Date.now()}`, ...props }),
+            ),
+          ),
         )
       window.play = (startFrameId) =>
         mountPlayer({

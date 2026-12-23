@@ -192,6 +192,8 @@ describe.each([
         const from = { legacy: legacy.messages.length, web: web.messages.length }
         expect((await setToken('--brand', '#00aa00')).status).toBe(200)
         await Promise.all([legacy.next('tokens', undefined, from.legacy), web.next('tokens', undefined, from.web)])
+        // Legacy documents arrive independently of later writes to other frames.
+        await legacy.next('frame:updated', (message) => message.frame.id === page.id, from.legacy)
         await settle([legacy, web])
 
         const toLegacy = legacy.frameUpdates(from.legacy).filter((frame) => frame.id === page.id)
@@ -224,6 +226,28 @@ describe.each([
       }
     },
   )
+
+  it('pushes recomposed HTML to a legacy viewer when the component stylesheet changes', async () => {
+    const legacy = new Room(false)
+    const web = new Room(true)
+    try {
+      const [init] = await Promise.all([legacy.next('init'), web.next('init')])
+      const id = init.canvas.components![0]!.id
+      const css = BADGE_CSS + ' .badge { padding-left: 13px }'
+      expect((await owner.patch(`/api/canvases/${canvas.id}/components/${id}`, { css })).status).toBe(200)
+      await web.next('component', (msg) => msg.id === id)
+      const update = await legacy.next(
+        'frame:updated',
+        (msg) => msg.frame.id === page.id && !!msg.frame.html?.includes('13px'),
+      )
+      expect(update.frame.html).toContain('--accent:#0000ff')
+      expect(legacy.frameUpdates(0).filter((f) => f.id === plain.id)).toHaveLength(0)
+      if (lean) expect(web.frameUpdates(0).filter((f) => f.id === page.id)).toEqual([])
+    } finally {
+      legacy.close()
+      web.close()
+    }
+  })
 
   it('a token rename rewrites the frames naming it', async () => {
     const web = new Room(true)
@@ -267,13 +291,6 @@ describe.each([
     expect(shared(version.html)).toEqual({ tokens: true, component: true })
     expect(version.html).toContain('--brand:#00aa00')
     expect(version.html.match(new RegExp(DOOP_ATTR.tokens, 'g'))).toHaveLength(1)
-  })
-
-  it('pins a reference as a document of its own', async () => {
-    const pinned = (await (await owner.post(`/api/canvases/${canvas.id}/references`, { frameId: page.id })).json()) as {
-      html: string
-    }
-    expect(shared(pinned.html)).toEqual({ tokens: true, component: true })
   })
 
   describe.skipIf(!findBrowserPath())('with a renderer', () => {

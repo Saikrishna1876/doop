@@ -1,7 +1,8 @@
 import { useState, type MutableRefObject } from 'react'
 import type { Frame } from '../../shared/types'
 import { api, errorMessage } from '../lib/api'
-import { copyFrames, duplicateFrames, hasFrameClip, pasteFrameAtScreen } from '../lib/frameClipboard'
+import { copyFrames, duplicateFrames, hasFrameClip } from '../lib/frameClipboard'
+import { pasteFrameClip } from '../lib/elementClipboard'
 import { writeCanvasClipboard } from '../lib/canvasClipboard'
 import { copyFramePng } from '../lib/frameExport'
 import { getExportSettings } from '../lib/exportSettings'
@@ -27,9 +28,20 @@ import { CheckIcon } from './ui/icons'
 import { MenuHint } from './ui/menu'
 import { ActionHint, MoveToPageMenu } from './ActionMenuItem'
 import { FrameExportModal } from './FrameExportModal'
+import { clientIntegrations } from '../integrations'
 import { FrameHistoryModal } from './FrameHistoryModal'
 import { trackPngCopy } from '../lib/exportEvents'
 import { copyElementLink, type LinkTarget } from '../lib/elementLink'
+
+async function copyImageUrl(frame: Frame) {
+  const notify = useStore.getState().pushNotice
+  try {
+    await navigator.clipboard.writeText(`${location.origin}/i/${frame.id}.png?scale=2`)
+    notify(translate('stage.imageUrlCopied'))
+  } catch (err) {
+    notify(errorMessage(err, translate('stage.copyImageUrlFailed')))
+  }
+}
 
 /** "Set as thumbnail" (or back to the default): shown at once, put back if the save fails. */
 async function setThumbnail(frame: Frame, picked: boolean) {
@@ -45,16 +57,6 @@ async function setThumbnail(frame: Frame, picked: boolean) {
     if (current.canvas?.id === frame.canvasId && (current.canvas.thumbnailFrameId ?? null) === next)
       current.setThumbnailLocal(before)
     s.pushNotice(errorMessage(err, translate('stage.thumbnailFailed')))
-  }
-}
-
-async function copyImageUrl(frame: Frame) {
-  const notify = useStore.getState().pushNotice
-  try {
-    await navigator.clipboard.writeText(`${location.origin}/i/${frame.id}.png?scale=2`)
-    notify(translate('stage.imageUrlCopied'))
-  } catch (err) {
-    notify(errorMessage(err, translate('stage.copyImageUrlFailed')))
   }
 }
 
@@ -193,7 +195,7 @@ function FrameMenuItems({
         <>
           <ContextMenuItem
             disabled={!hasFrameClip()}
-            onSelect={() => pasteFrameAtScreen(frame.canvasId, at.current.x, at.current.y)}
+            onSelect={() => pasteFrameClip(frame.canvasId, groupSize === 1 ? frame : undefined, at.current)}
           >
             {t('stage.paste')}
             <MenuHint>{MOD_KEY}V</MenuHint>
@@ -239,6 +241,7 @@ function FrameMenuItems({
       <ContextMenuItem onSelect={() => void copyImageUrl(frame)}>{t('stage.copyImageUrl')}</ContextMenuItem>
       <ContextMenuItem onSelect={() => onExport(groupFrames())}>{t('stage.exportEllipsis')}</ContextMenuItem>
       <ContextMenuItem onSelect={onHistory}>{t('stage.versionHistory')}</ContextMenuItem>
+      {clientIntegrations.map(({ id, FrameMenuItem }) => FrameMenuItem && <FrameMenuItem key={id} frame={frame} />)}
       {!readOnly && groupSize === 1 && (
         <ContextMenuItem onSelect={() => void setThumbnail(frame, !isThumbnail)}>
           {isThumbnail ? t('stage.removeThumbnail') : t('stage.setAsThumbnail')}

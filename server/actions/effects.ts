@@ -1,27 +1,21 @@
 import { nanoid } from 'nanoid'
 import { afterCommit, detached, inTransaction, recordUndo } from '../journal.ts'
 import * as persist from '../db/persist.ts'
-import { colorFor } from '../../shared/types.ts'
+import {
+  colorFor,
+  type Actor,
+  type ActivityItem,
+  type AgentTask,
+  type DesignDecision,
+  type ElementComment,
+  type MemoryProposal,
+  type ServerMessage,
+  type TaskFeedback,
+} from '../../shared/types.ts'
 import type { AgentBrand } from '../../shared/agentBrand.ts'
 import { emitCanvasEvent } from '../events.ts'
-import type {
-  Actor,
-  ActivityItem,
-  AgentTask,
-  DesignDecision,
-  ElementComment,
-  MemoryProposal,
-  ServerMessage,
-  TaskFeedback,
-} from '../../shared/types.ts'
-
-/**
- * Mutations shared by the REST API and the MCP tools. Every mutation
- * appends to the canvas activity log and broadcasts to the ws room.
- */
 
 type Broadcast = (canvasId: string, msg: ServerMessage, excludeClientId?: string) => void
-
 type AgentTouch = (
   canvasId: string,
   agent: Pick<Actor, 'name' | 'owner' | 'brand' | 'agentKey'>,
@@ -30,10 +24,8 @@ type AgentTouch = (
 ) => void
 
 let send: Broadcast = () => {}
-
-/* the canvases with a room open (server/index.ts): a notice for many canvases goes to those only */
+/* the canvases with a room open (server/realtime/rooms.ts): a notice for many canvases goes to those only */
 export let openRooms: () => Iterable<string> = () => []
-
 /* presence is a heartbeat, not a write: it is never queued, so a tool call that takes long
    shows its agent alive from its first moment */
 export let agentTouch: AgentTouch = () => {}
@@ -44,21 +36,13 @@ export function wire(b: Broadcast, t: AgentTouch, rooms: () => Iterable<string> 
   openRooms = rooms
 }
 
-/* ------------------------------------------------------------------ */
-/* The write boundary (server/journal.ts). Inside an operation nothing  */
-/* here leaves the process before the commit: a broadcast, a presence   */
-/* touch, a database write, an event and a kick to another module all   */
-/* queue, in order, and are dropped if the operation is refused (the   */
-/* presence heartbeat alone is sent at once). What                     */
-/* this module keeps in memory (its logs, streams, reveals, bursts) is  */
-/* changed through the helpers below, which record how to put it back.  */
-/* With no operation open each of these acts at once, as it always did. */
-/* ------------------------------------------------------------------ */
-
+/* Effects leave the process after commit. A refused write drops them and
+   restores in-memory state through the undo helpers below. Agent heartbeats
+   go out immediately so long tool calls keep their presence alive. */
 export const broadcast: Broadcast = (canvasId, msg, excludeClientId) =>
   afterCommit(() => (excludeClientId === undefined ? send(canvasId, msg) : send(canvasId, msg, excludeClientId)))
 
-/** The database writes of this module, each waiting for the commit. The row is read when
+/** The database writes of the action modules, each waiting for the commit. The row is read when
  *  it is written, so a record changed again before then is stored as it ended up. */
 export const stored = {
   saveTask: (canvasId: string, task: AgentTask) => afterCommit(() => persist.saveTask(canvasId, task)),
@@ -69,8 +53,8 @@ export const stored = {
     afterCommit(() => persist.saveDecision(canvasId, decision)),
   saveProposal: (canvasId: string, proposal: MemoryProposal) =>
     afterCommit(() => persist.saveProposal(canvasId, proposal)),
-  saveFrameVersion: (version: Parameters<typeof persist.saveFrameVersion>[0]) =>
-    afterCommit(() => persist.saveFrameVersion(version)),
+  saveFrameVersion: (...args: Parameters<typeof persist.saveFrameVersion>) =>
+    afterCommit(() => persist.saveFrameVersion(...args)),
   saveGuidelineVersion: (...args: Parameters<typeof persist.saveGuidelineVersion>) =>
     afterCommit(() => persist.saveGuidelineVersion(...args)),
 }

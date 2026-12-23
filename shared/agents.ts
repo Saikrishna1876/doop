@@ -1,3 +1,6 @@
+import { optionalJobWorkers } from './optionalExtensions.ts'
+import { STORYBOOK_WORKER } from './storybookSource.ts'
+
 export interface AgentRole {
   id: string
   /** the identity this agent works under — presence, tasks, @mentions */
@@ -160,4 +163,13 @@ export function withoutMentions(text: string, roster: Roster): string {
   for (const role of roster)
     for (const mention of mentionsFor(role)) out = out.replace(mentionPattern(mention, 'gi'), '$1')
   return out
+}
+
+/** Server-side jobs that show up in the Agents panel the way an agent does —
+ *  a named worker with a task and a progress bar — but are no one's AI: they
+ *  don't count as "you connected an agent", and there is no one to reply to. */
+const JOB_WORKERS = new Set([STORYBOOK_WORKER, ...optionalJobWorkers].map((name) => name.toLowerCase()))
+
+export function isJobWorker(name: string | undefined): boolean {
+  return !!name && JOB_WORKERS.has(name.toLowerCase())
 }

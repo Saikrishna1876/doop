@@ -13,6 +13,8 @@ vi.mock('../server/db/persist.ts', () => ({
   saveTask: () => {},
   saveComponent: () => {},
   deleteComponent: () => {},
+  saveToken: () => {},
+  deleteToken: () => {},
 }))
 
 import { buildMcpServer } from '../server/mcp.ts'
@@ -127,6 +129,40 @@ describe('the work budget', () => {
     expect(snapshot(canvas.id)).toEqual(before)
     expect(store.getComponents(canvas.id).find((d) => d.id === def.id)).toBe(before.components[0])
     expect(propagation.pendingFrames(canvas.id)).toBe(0)
+  })
+
+  it('refuses a token rename whose restyle runs past its limit, and changes nothing', () => {
+    const { canvas, frames } = setup(3)
+    runOperation('mcp create_tokens', canvas.id, () =>
+      actions.createTokens(canvas.id, [{ name: '--ink', type: 'color', value: '#111' }], actor),
+    )
+    for (const frame of frames)
+      actions.updateFrame(
+        frame.id,
+        { html: framed(frame.id).replace('<body>', '<body style="color:var(--ink)">') },
+        actor,
+      )
+    const before = snapshot(canvas.id)
+    stubEnv('DOOP_WORK_BUDGET_RESTYLE_MS', '15')
+    /* a clock on which every frame's restyle takes at least 10 ms: the pass goes over */
+    let clock = 0
+    vi.spyOn(performance, 'now').mockImplementation(() => (clock += 10))
+
+    let refusal: unknown
+    try {
+      runOperation('mcp set_tokens', canvas.id, () =>
+        actions.setTokens(canvas.id, [{ name: '--ink', newName: '--text' }], actor),
+      )
+    } catch (error) {
+      refusal = error
+    }
+    expect(refusal).toBeInstanceOf(WorkBudgetError)
+    const error = refusal as WorkBudgetError
+    expect(error.reason).toBe('restyle')
+    expect(error.message).toContain('Nothing was changed')
+    expect(error.message).toContain('fewer tokens at a time')
+    expect(snapshot(canvas.id)).toEqual(before)
+    expect(store.getTokens(canvas.id).map((token) => token.name)).toEqual(['--ink'])
   })
 
   it('puts a component back when its update ran out part of the way', () => {

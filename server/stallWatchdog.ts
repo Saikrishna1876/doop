@@ -1,6 +1,8 @@
 import { monitorEventLoopDelay } from 'node:perf_hooks'
 import { Worker } from 'node:worker_threads'
 import { env } from './env.ts'
+import { watchGcPauses } from './gcPauses.ts'
+import { heapJumpLog, readHeap } from './heapJumps.ts'
 import { onOperation, type Operation } from './workBudget.ts'
 
 /**
@@ -18,8 +20,15 @@ import { onOperation, type Operation } from './workBudget.ts'
  *   STALL_LOG_MS it logs one line naming the operations in flight and their
  *   ages; older than STALL_EXIT_MS, it logs them again and kills the process,
  *   for the supervisor to start a fresh one.
+ *   With STALL_STACK it also asks this thread for its JavaScript stack through
+ *   the inspector and logs that.
+ * - Collection pauses: a garbage collection that paused the process for
+ *   GC_PAUSE_LOG_MS is logged when it ends (server/gcPauses.ts).
  * - Slow-op ledger: an operation that took SLOW_OP_LOG_MS or more is logged
  *   when it ends, with the worst event-loop delay measured while it ran.
+ * - Heap jumps: each heartbeat also reads the heap, and a rise of
+ *   HEAP_JUMP_LOG_MB within a minute is logged with the operations in flight
+ *   (server/heapJumps.ts).
  *
  * Limitation, on purpose: a kill from the watcher cannot flush the store's
  * debounced frame writes (persist.flush), because the thread that would flush
@@ -38,6 +47,8 @@ const FLAG_COUNT = 4
 const HEARTBEAT_MS = 500
 /** how far back the event-loop delay samples go: the longest operation the ledger can speak for */
 const DELAY_SAMPLES = 1200
+/** how far back the low a heap jump is measured from goes */
+const HEAP_JUMP_WINDOW_MS = 60_000
 
 const layout = {
   beat: 0,
@@ -57,6 +68,12 @@ export interface StallWatchdogOptions {
   logMs?: number
   exitMs?: number
   slowMs?: number
+  /** a heap rise within a minute, in MB, that is logged with the operations in flight; 0 never */
+  heapJumpMb?: number
+  /** ask a stalled main thread for its JavaScript stack */
+  stack?: boolean
+  /** a collection that paused the process this long is logged; 0 never */
+  gcPauseMs?: number
   /** how often the watcher looks */
   checkMs?: number
   /** the watcher appends its lines here instead of writing them to stderr */
@@ -126,6 +143,7 @@ export function startStallWatchdog(options: StallWatchdogOptions = {}): StallWat
   const logMs = options.logMs ?? env.STALL_LOG_MS
   const exitMs = options.exitMs ?? env.STALL_EXIT_MS
   const slowMs = options.slowMs ?? env.SLOW_OP_LOG_MS
+  const heapJumpMb = options.heapJumpMb ?? env.HEAP_JUMP_LOG_MB
   const buffer = new SharedArrayBuffer(layout.labels + SLOTS * LABEL_BYTES)
   const beat = new BigInt64Array(buffer, layout.beat, 1)
   const registry: Registry = {
@@ -150,13 +168,40 @@ export function startStallWatchdog(options: StallWatchdogOptions = {}): StallWat
     samples.reduce((worst, entry) => (entry.at >= startedAt ? Math.max(worst, entry.maxMs) : worst), delay.max / 1e6)
 
   let stopped = false
+  /* this thread's own list of what is in flight, for the heap-jump line: the shared one above
+     is written for the watcher, which can read it while this thread is blocked */
+  const open = new Map<number, Operation>()
+  let heapJump =
+    heapJumpMb > 0
+      ? heapJumpLog({
+          thresholdBytes: heapJumpMb * 2 ** 20,
+          windowMs: HEAP_JUMP_WINDOW_MS,
+          inFlight: () =>
+            Array.from(open.values(), (operation) => ({ label: labelOf(operation), startedAt: operation.startedAt })),
+          log: (line) => console.log(line),
+        })
+      : undefined
+  const sampleHeap = () => {
+    if (!heapJump) return
+    try {
+      heapJump(readHeap(Date.now()))
+    } catch (error) {
+      /* a line that is only there to explain memory must never take the process down */
+      heapJump = undefined
+      console.error('[heap-jump] stopped watching the heap', error)
+    }
+  }
   const stopListening = onOperation({
-    begin: (operation) => begin(registry, operation),
+    begin: (operation) => {
+      open.set(operation.id, operation)
+      begin(registry, operation)
+    },
     changed: (operation) => {
       const slot = registry.slotOf.get(operation.id)
       if (slot !== undefined) writeLabel(registry, slot, operation)
     },
     end: (operation) => {
+      open.delete(operation.id)
       end(registry, operation)
       const took = Date.now() - operation.startedAt
       if (stopped || !slowMs || took < slowMs || operation.quiet) return
@@ -172,6 +217,9 @@ export function startStallWatchdog(options: StallWatchdogOptions = {}): StallWat
     },
   })
 
+  const gcPauseMs = options.gcPauseMs ?? env.GC_PAUSE_LOG_MS
+  const stopGcWatch = gcPauseMs > 0 ? watchGcPauses({ minMs: gcPauseMs, log: (line) => console.log(line) }) : undefined
+
   Atomics.store(beat, 0, BigInt(Date.now()))
   /* well inside the shortest threshold, or the gap between two beats would read as a stall */
   const shortest = Math.min(...[logMs, exitMs].filter((ms) => ms > 0), HEARTBEAT_MS * 4)
@@ -179,6 +227,7 @@ export function startStallWatchdog(options: StallWatchdogOptions = {}): StallWat
     () => {
       Atomics.store(beat, 0, BigInt(Date.now()))
       sample()
+      sampleHeap()
     },
     Math.max(10, Math.min(HEARTBEAT_MS, Math.floor(shortest / 4))),
   )
@@ -196,6 +245,7 @@ export function startStallWatchdog(options: StallWatchdogOptions = {}): StallWat
           checkMs: options.checkMs ?? Math.max(20, Math.min(250, Math.floor(shortest / 4))),
           logFile: options.logFile,
           exitMode: options.exit ?? 'kill',
+          stack: options.stack ?? env.STALL_STACK,
           pid: process.pid,
         },
       })
@@ -210,6 +260,7 @@ export function startStallWatchdog(options: StallWatchdogOptions = {}): StallWat
       clearInterval(heartbeat)
       delay.disable()
       stopListening()
+      stopGcWatch?.()
       await worker?.terminate()
     },
     exitRequested: () => Atomics.load(registry.flags, FLAG_EXIT) === 1,

@@ -291,4 +291,10 @@ export const canvas = {
   errStartInstall: 'could not start the GitHub install',
   errConnectRepo: 'could not connect the repository',
   errAnalysis: 'repository analysis failed',
+  showPrintGuides: 'Show print guides',
+  hidePrintGuides: 'Hide print guides',
+  revokeKeyFailed: 'Couldn’t revoke the key, so it still works. Please try again.',
+  copyFailedShort: 'Failed',
+  createKeyFailed: 'Couldn’t create the key. Please try again.',
+  disconnectRepoFailed: 'Couldn’t disconnect the repository. Please try again.',
 } as const

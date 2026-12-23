@@ -3,8 +3,10 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { Page } from 'puppeteer-core'
+import { chooseSizing } from './imageSizing'
 import { findBrowserPath } from '../server/screenshot'
 import { fixtureUrl, pagePerTest, screenshotPath } from './browser'
+import type { DesignToken } from '../shared/designTokens'
 import type { Frame } from '../shared/types'
 import type { ElementInfo, GeometryEdit } from '../src/lib/frameBridge'
 
@@ -30,6 +32,9 @@ declare global {
     }
   }
 }
+
+/* the harness's token call, which the Window declaration shared with other test files leaves out */
+type TokensWindow = { elementPanelHarness: { tokens: (tokens: DesignToken[]) => void } }
 
 describe.skipIf(!findBrowserPath())('element design controls', () => {
   const pages = pagePerTest()
@@ -312,7 +317,10 @@ describe.skipIf(!findBrowserPath())('element design controls', () => {
         expect(placement.left).toBeGreaterThanOrEqual(12)
         expect(placement.top).toBeGreaterThanOrEqual(12)
         expect(placement.bottom).toBeLessThanOrEqual(888)
-        expect(await page.$eval('[aria-label="Image URL"]', (el) => (el as HTMLInputElement).value)).toBe(originalUrl)
+        expect(await page.$('[aria-label="Image URL"]')).toBeNull()
+        expect(await page.$eval('[aria-label="Upload image"] img', (el) => (el as HTMLImageElement).src)).toBe(
+          originalUrl,
+        )
         await expect
           .poll(
             async () => {
@@ -344,16 +352,24 @@ describe.skipIf(!findBrowserPath())('element design controls', () => {
     await page.waitForSelector('[aria-label="Image fill"]')
     await page.click('[aria-label="Image fill"]')
     const before = saved.html
+    await page.click('::-p-text(Use image link)')
+    expect(await page.$eval('[aria-label="Image URL"]', (el) => (el as HTMLInputElement).value)).toBe('')
+    await page.click('[aria-label="Image fill settings"] [aria-label="Cancel"]')
+    expect(await page.$('[aria-label="Image URL"]')).toBeNull()
     await pasteUrl('javascript:alert(1)')
     await page.waitForSelector('[role="alert"]')
     expect(saved.html).toBe(before)
     await pasteUrl('data:image/png;base64,aGVsbG8=')
+    expect(await page.$eval('[aria-label="Image URL"]', (el) => (el as HTMLInputElement).value)).toBe('')
+    await pasteUrl(new URL('/index.html', page.url()).href)
     await page.waitForFunction(() => document.querySelector('[role="alert"]')?.textContent?.includes('Couldn’t load'))
     expect(saved.html).toBe(before)
-    await pasteUrl(replacementUrl)
-    await expect.poll(() => saved.html).toContain(replacementUrl)
+    const link = new URL('/logo.png', page.url()).href
+    await pasteUrl(link)
+    await expect.poll(() => saved.html).toContain(link)
+    expect(await page.$('[aria-label="Image URL"]')).toBeNull()
     await page.waitForFunction(() => !document.querySelector('[aria-busy]'))
-    await page.select('[aria-label="Image sizing"]', 'contain')
+    await chooseSizing(page, 'Fit')
     await expect.poll(() => saved.html).toContain('object-fit: contain')
     expect(await frame.$eval('#photo', (el) => [getComputedStyle(el).width, getComputedStyle(el).height])).toEqual([
       '120px',
@@ -361,16 +377,17 @@ describe.skipIf(!findBrowserPath())('element design controls', () => {
     ])
     await page.evaluate(() => window.elementPanelHarness.undo())
     await frame.waitForFunction(() => getComputedStyle(document.querySelector('#photo')!).objectFit === 'cover')
-    await page.waitForFunction(
-      () => document.querySelector<HTMLSelectElement>('[aria-label="Image sizing"]')?.value === 'cover',
-    )
+    await page.waitForFunction(() => document.querySelector('[aria-label="Image sizing"]')?.textContent === 'Fill')
     await page.evaluate(() => window.elementPanelHarness.redo())
     await frame.waitForFunction(() => getComputedStyle(document.querySelector('#photo')!).objectFit === 'contain')
-    await page.waitForFunction(
-      () => document.querySelector<HTMLSelectElement>('[aria-label="Image sizing"]')?.value === 'contain',
-    )
-    for (const mode of ['fill', 'none', 'scale-down', 'cover']) {
-      await page.select('[aria-label="Image sizing"]', mode)
+    await page.waitForFunction(() => document.querySelector('[aria-label="Image sizing"]')?.textContent === 'Fit')
+    for (const [mode, label] of Object.entries({
+      fill: 'Stretch',
+      none: 'Original size',
+      'scale-down': 'Scale down',
+      cover: 'Fill',
+    })) {
+      await chooseSizing(page, label)
       await frame.waitForFunction(
         (mode) => getComputedStyle(document.querySelector('#photo')!).objectFit === mode,
         {},
@@ -440,12 +457,12 @@ describe.skipIf(!findBrowserPath())('element design controls', () => {
       }),
     ).toEqual({ image: `url("${replacementUrl}")`, size: 'cover', position: '50% 50%', color: 'rgb(18, 52, 86)' })
     for (const [mode, size, repeat] of [
-      ['contain', 'contain', 'no-repeat'],
-      ['tile', 'auto', 'repeat'],
-      ['fill', '100% 100%', 'no-repeat'],
-      ['contain', 'contain', 'no-repeat'],
-    ]) {
-      await page.select('[aria-label="Image sizing"]', mode!)
+      ['Fit', 'contain', 'no-repeat'],
+      ['Tile', 'auto', 'repeat'],
+      ['Stretch', '100% 100%', 'no-repeat'],
+      ['Fit', 'contain', 'no-repeat'],
+    ] as const) {
+      await chooseSizing(page, mode)
       await frame.waitForFunction(
         (size, repeat) => {
           const cs = getComputedStyle(document.querySelector('#photo')!)
@@ -456,7 +473,7 @@ describe.skipIf(!findBrowserPath())('element design controls', () => {
         repeat,
       )
     }
-    await expect.poll(() => saved.html).toContain('background-size: contain')
+    await expect.poll(() => saved.html).toMatch(/(?:background-size: |\/ )contain/)
   })
 
   it.each(['', '#photo { width: 50%; height: auto; }'])('preserves image sizing without Typed OM (%s)', async (css) => {
@@ -547,12 +564,13 @@ describe.skipIf(!findBrowserPath())('element design controls', () => {
         {},
         replacementUrl,
       )
-      await pasteUrl(originalUrl)
+      const linked = new URL('/logo.png', page.url()).href
+      await pasteUrl(linked)
       await expect.poll(() => saved.html).not.toContain(replacementUrl)
       await frame.waitForFunction(
         (url) => document.querySelector<HTMLImageElement>('#photo')?.currentSrc === url,
         {},
-        originalUrl,
+        linked,
       )
       expect(await dimensions()).toEqual(before)
       await page.evaluate(() => window.elementPanelHarness.undo())
@@ -565,6 +583,34 @@ describe.skipIf(!findBrowserPath())('element design controls', () => {
     },
     15_000,
   )
+
+  it('edits an imported gradient and preserves its color token across edits and undo', async () => {
+    const frame = await seedPanel(
+      '<body style="--brand:#ef446c"><div id="box" style="width:120px;height:80px;background:linear-gradient(to right,#30289d,var(--brand) 49%,#ffa746)"></div></body>',
+      '#box',
+    )
+    await page.evaluate(() =>
+      (window as unknown as TokensWindow).elementPanelHarness.tokens([
+        { name: '--brand', type: 'color', value: '#ef446c', order: 0, updatedAt: 0, updatedBy: 'Tester' },
+      ]),
+    )
+    await page.click('[data-fill="gradient"] [aria-label="Edit fill"]')
+    await page.waitForSelector('button[aria-label^="Detach from"]')
+    await number('Gradient angle', 142)
+    await frame.waitForFunction(() =>
+      getComputedStyle(document.querySelector('#box')!).backgroundImage.includes('142deg'),
+    )
+    await page.click('[aria-label="Flip gradient"]')
+    await page.waitForSelector('[aria-label="Stop 2"][aria-valuenow="51"]')
+    await expect.poll(() => saved.html).toContain('var(--brand) 51%')
+    await page.evaluate(() => window.elementPanelHarness.undo())
+    await page.waitForSelector('[aria-label="Stop 2"][aria-valuenow="49"]')
+    // Click the centre of the icon, where the hidden token picker used to intercept the press.
+    await page.click('[aria-label="Detach from brand"]')
+    await expect.poll(() => saved.html).not.toContain('var(--brand)')
+    await page.evaluate(() => window.elementPanelHarness.undo())
+    await page.waitForSelector('[aria-label="Detach from brand"]')
+  })
 
   it('keeps background color and opacity editable alongside an image fill', async () => {
     const frame = await seedPanel(
@@ -648,10 +694,8 @@ describe.skipIf(!findBrowserPath())('element design controls', () => {
     await page.keyboard.press('Enter')
   }
 
-  /* A URL goes in the way a person enters one: pasted over the field's text
-     in one input event. Typed key by key, a data URL is nearly two hundred
-     round trips to a busy renderer, seconds of a test's budget on CI. */
   async function pasteUrl(url: string) {
+    if (!(await page.$('[aria-label="Image URL"]'))) await page.click('::-p-text(Use image link)')
     await page.click('input[aria-label="Image URL"]', { count: 3 })
     await page.keyboard.sendCharacter(url)
     await page.keyboard.press('Enter')
@@ -811,7 +855,16 @@ describe.skipIf(!findBrowserPath())('element design controls', () => {
     const previousSave = saved.html
     await number('X position', 80)
     await expect.poll(() => saved.html).not.toBe(previousSave)
-    await page.evaluate(() => window.elementPanelHarness.undo())
+    /* Edits less than 1.5s apart merge into one undo step (COALESCE_MS in history.ts), so on a slow
+       run these edits are several steps. Undo until a step changes nothing: the seeded frame is back. */
+    await page.evaluate(async () => {
+      const html = () => window.commentPositionStore.getState().canvas?.frames[0]?.html
+      for (let steps = 0; steps < 20; steps++) {
+        const current = html()
+        await window.elementPanelHarness.undo()
+        if (html() === current) return
+      }
+    })
     await frame.waitForFunction(
       (before) => document.querySelector<HTMLElement>('#box')?.style.translate === before,
       {},
@@ -1283,6 +1336,171 @@ describe.skipIf(!findBrowserPath())('element design controls', () => {
     const unit = (await page.$('label:has(input[aria-label="Minimum width"]) > span'))!
     expect(await unit.evaluate((el) => getComputedStyle(el).cursor)).not.toBe('ew-resize')
     await expect.poll(() => saved.html).toContain('min-width: auto')
+  }, 15_000)
+
+  it('edits the value on a click of a unit or scrub handle, and leaves the text alone after a drag', async () => {
+    const frame = await seedScrubTarget()
+    const focused = () =>
+      page.evaluate(() => {
+        const input = document.activeElement as HTMLInputElement
+        const selected = input.value?.slice(input.selectionStart ?? 0, input.selectionEnd ?? 0)
+        return `${input.getAttribute('aria-label')}: ${selected}`
+      })
+    const blur = () => page.evaluate(() => (document.activeElement as HTMLElement).blur())
+    /* the icon or letter handle, the unit beside it, and a unit that is the handle */
+    for (const [part, value] of [
+      ['label:has(input[aria-label="Width"]) [data-scrub]', '120'],
+      ['label:has(input[aria-label="Width"]) [data-unit]', '120'],
+      ['label:has(input[aria-label="Font size"]) [data-unit]', '18'],
+      ['label:has(input[aria-label="Minimum width"]) [data-scrub]', '1.5'],
+    ] as const) {
+      await blur()
+      await page.click(part)
+      expect(await focused(), part).toBe(`${part.match(/"(.+)"/)![1]}: ${value}`)
+    }
+    await blur()
+    await page.click('label:has(input[aria-label="Width"]) [data-scrub]')
+    await page.keyboard.type('150')
+    await page.keyboard.press('Enter')
+    await frame.waitForFunction(() => (document.querySelector('#scrub') as HTMLElement).style.width === '150px')
+
+    await blur()
+    await drag('Width', 10)
+    await frame.waitForFunction(() => (document.querySelector('#scrub') as HTMLElement).style.width === '160px')
+    expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true)
+  }, 15_000)
+
+  it('shows the bound name and resolved value for the frame theme, or just the name for a broken alias', async () => {
+    await seedPanel(
+      '<html><body><p id="copy" style="width:120px;font-size:var(--text-base);color:var(--ink);font-weight:var(--bold)">Hello</p></body></html>',
+      '#copy',
+    )
+    await page.evaluate(() => {
+      const meta = { updatedAt: 0, updatedBy: 'Tester' }
+      ;(window as unknown as TokensWindow).elementPanelHarness.tokens([
+        { ...meta, name: '--text-base', type: 'fontSize', value: 'var(--size)', order: 0 },
+        { ...meta, name: '--size', type: 'fontSize', value: '14px', themes: { dark: '1rem' }, order: 1 },
+        { ...meta, name: '--ink', type: 'color', value: '#123456', themes: { dark: '#abcdef' }, order: 2 },
+        { ...meta, name: '--bold', type: 'fontWeight', value: 'var(--missing)', order: 3 },
+      ])
+    })
+    const titles = () => page.$$eval('[data-token-chip]', (chips) => chips.map((chip) => chip.getAttribute('title')))
+    await expect.poll(titles).toEqual(['Bound to text-base (14px)', 'Bound to bold', 'Bound to ink (#123456)'])
+    await page.evaluate((frame) => window.elementPanelHarness.remote(frame), {
+      ...saved,
+      html: saved.html.replace('<html>', '<html data-doop-theme="dark">'),
+    })
+    await expect.poll(titles).toEqual(['Bound to text-base (1rem)', 'Bound to bold', 'Bound to ink (#abcdef)'])
+  })
+
+  it("opens the token menu from a bound token's name, to swap the token or detach it", async () => {
+    const frame = await seedScrubTarget(undefined, {
+      target:
+        '<div id="scrub" style="width:120px">Scrub me</div><p id="bound" style="font-size:var(--size-lg)">Big</p>',
+    })
+    await page.evaluate(() =>
+      (window as unknown as TokensWindow).elementPanelHarness.tokens([
+        { name: '--size-lg', type: 'fontSize', value: '18px', order: 0, updatedAt: 0, updatedBy: 'Tester' },
+        { name: '--size-xl', type: 'fontSize', value: '24px', order: 1, updatedAt: 0, updatedBy: 'Tester' },
+      ]),
+    )
+    await page.evaluate(() => window.elementPanelHarness.select('#bound'))
+    const options = '[data-slot="popover-content"] [role="option"]'
+    const picked = () =>
+      page.$$eval(options, (rows) =>
+        rows.filter((row) => row.getAttribute('aria-selected') === 'true').map((row) => row.textContent),
+      )
+    /* the name opens the menu with the bound token ticked, and a second press leaves it open */
+    await (await page.waitForSelector('[data-token-chip]'))!.click()
+    await page.waitForSelector(options)
+    expect(await picked()).toEqual([expect.stringContaining('size-lg')])
+    await page.click('[data-token-chip]')
+    expect(await page.$(options)).not.toBeNull()
+    expect(await frame.$eval('#bound', (el) => (el as HTMLElement).style.fontSize)).toBe('var(--size-lg)')
+    /* Esc closes it, and only it: the layer stays picked, and the focus goes back to the token's
+       button, since the menu's own button is hidden */
+    await page.keyboard.press('Escape')
+    await page.waitForFunction((sel) => !document.querySelector(sel), {}, options)
+    expect(await page.evaluate(() => window.elementPanelHarness.picked())).toEqual(['#bound'])
+    expect(await page.evaluate(() => document.activeElement?.getAttribute('title'))).toBe('Bound to size-lg (18px)')
+    /* a press on another field closes it and leaves the focus in that field */
+    await page.keyboard.press('Enter')
+    await page.waitForSelector(options)
+    await page.click('input[aria-label="Width"]')
+    await page.waitForFunction((sel) => !document.querySelector(sel), {}, options)
+    expect(await page.evaluate(() => document.activeElement?.getAttribute('aria-label'))).toBe('Width')
+
+    await page.click('[data-token-chip]')
+    await page.click(`${options}:nth-child(2)`)
+    await frame.waitForFunction(
+      () => (document.querySelector('#bound') as HTMLElement).style.fontSize === 'var(--size-xl)',
+    )
+    await page.waitForFunction((sel) => !document.querySelector(sel), {}, options)
+
+    /* the field's icon opens it too, and the list lines up with the field's right edge */
+    await (await page.waitForSelector('[data-token-chip] svg'))!.click()
+    const detach = (await page.waitForSelector('[data-slot="popover-content"] ::-p-text(Detach from size-xl)'))!
+    const edges = await page.evaluate(() => [
+      document.querySelector('[data-field]:has([data-token-chip])')!.getBoundingClientRect().right,
+      document.querySelector('[data-slot="popover-content"]')!.getBoundingClientRect().right,
+    ])
+    expect(Math.abs(edges[0]! - edges[1]!)).toBeLessThan(2)
+    /* and follows the field when the panel scrolls under it */
+    const gap = () =>
+      page.evaluate(
+        () =>
+          document.querySelector('[data-slot="popover-content"]')!.getBoundingClientRect().top -
+          document.querySelector('[data-field]:has([data-token-chip])')!.getBoundingClientRect().bottom,
+      )
+    const before = await gap()
+    const scrolled = await page.evaluate(() => {
+      let el = document.querySelector('[data-field]:has([data-token-chip])')!.parentElement
+      while (el && !(el.scrollHeight > el.clientHeight && /auto|scroll/.test(getComputedStyle(el).overflowY)))
+        el = el.parentElement
+      if (!el) return 0
+      const start = el.scrollTop
+      el.scrollTop = start > 30 ? start - 30 : start + 30
+      return Math.abs(el.scrollTop - start)
+    })
+    expect(scrolled).toBeGreaterThan(0)
+    await expect.poll(gap).toBeCloseTo(before, 0)
+    await detach.click()
+    await frame.waitForFunction(
+      () => !(document.querySelector('#bound') as HTMLElement).style.fontSize.includes('var('),
+    )
+    await page.waitForSelector('input[aria-label="Font size"]')
+  }, 15_000)
+
+  it('binds a dropdown field to a token from its own menu, as a number field is', async () => {
+    const frame = await seedScrubTarget(undefined, {
+      target: '<div id="scrub" style="width:120px">Scrub me</div><p id="bound">Big</p>',
+    })
+    await page.evaluate(() =>
+      (window as unknown as TokensWindow).elementPanelHarness.tokens([
+        { name: '--font-display', type: 'fontFamily', value: 'Georgia, serif', order: 0, updatedAt: 0, updatedBy: 'T' },
+      ]),
+    )
+    await page.evaluate(() => window.elementPanelHarness.select('#bound'))
+    /* the token menu sits inside the field; the dropdown lists fonts, not tokens */
+    const fontField = '[data-field]:has(select[aria-label="Font family"])'
+    await page.waitForSelector(fontField)
+    expect(
+      await page.$$eval('select[aria-label="Font family"] option', (all) =>
+        all.some((o) => o.textContent === 'font-display'),
+      ),
+    ).toBe(false)
+    await page.click(`${fontField} [aria-label="Use a token"]`)
+    await (await page.waitForSelector('[data-slot="popover-content"] ::-p-text(font-display)'))!.click()
+    await frame.waitForFunction(
+      () => (document.querySelector('#bound') as HTMLElement).style.fontFamily === 'var(--font-display)',
+    )
+    /* bound, it shows the token like every field, and its name opens the menu to detach it */
+    await (await page.waitForSelector('[title="Bound to font-display (Georgia, serif)"]'))!.click()
+    await (await page.waitForSelector('[data-slot="popover-content"] ::-p-text(Detach from font-display)'))!.click()
+    await frame.waitForFunction(
+      () => !(document.querySelector('#bound') as HTMLElement).style.fontFamily.includes('var('),
+    )
+    await page.waitForSelector('select[aria-label="Font family"]')
   }, 15_000)
 
   it('lets an edit win over a stylesheet rule marked !important', async () => {
@@ -1836,7 +2054,7 @@ describe.skipIf(!findBrowserPath())('element design controls', () => {
     )
     await expect.poll(() => saved.html).toContain('border-radius: var(--card)')
     /* bound: the field shows the token's name, and the broken chain detaches it */
-    await page.waitForSelector('label:has(span[title="Bound to card"])')
+    await page.waitForSelector('[title="Bound to card (3px)"]')
     await page.click('button[aria-label="Detach from card"]')
     /* detached to the computed literal (the fixture's frame carries no token block, so 0px here) */
     await frame.waitForFunction(

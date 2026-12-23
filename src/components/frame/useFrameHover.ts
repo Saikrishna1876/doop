@@ -30,12 +30,14 @@ export function useFrameHover({ frame, iframeRef, runtimeReady, runtimeDocument,
   /* where the pointer last was over this frame, in design px, while it is
      still over it: the document under it can change without it moving */
   const hoverAt = useRef<{ x: number; y: number } | null>(null)
-  function sendHover(x: number, y: number, force = false) {
+  function sendHover(x: number, y: number, source: 'pointer' | 'camera' | 'refresh') {
     hoverAt.current = { x, y }
     /* pointermove fires every frame — one probe per ~40ms is plenty */
     const now = Date.now()
-    if (!force && now - hoverLast.current < 40) return
-    hoverLast.current = now
+    if (source === 'pointer') {
+      if (now - hoverLast.current < 40) return
+      hoverLast.current = now
+    }
     const request = ++hoverReq.current
     hoverAsked.current = { x, y }
     const win = iframeRef.current?.contentWindow
@@ -43,7 +45,9 @@ export function useFrameHover({ frame, iframeRef, runtimeReady, runtimeDocument,
     void askFrameWindow(win, 'doop:hover', { x, y, text, selected: pickedHere(frame.id) }).then((reply) => {
       /* a newer hover, or a clear, has asked since */
       if (!reply || request !== hoverReq.current) return
-      const hit = reply.hit
+      /* A pan can cross many layers. Keep the current one while the pointer
+         still hits it, then wait for the camera to settle before picking another. */
+      const hit = source === 'camera' && reply.hit?.selector !== hover?.selector ? null : reply.hit
       hoverAnswered.current = hoverAsked.current
       /* only re-render when the outlined element actually changes */
       const key = hit ? JSON.stringify([hit.selector, hit.rect, hit.href, hit.linkRect]) : null
@@ -79,7 +83,7 @@ export function useFrameHover({ frame, iframeRef, runtimeReady, runtimeDocument,
       clearHover()
       return
     }
-    sendHover(at.x, at.y, true)
+    sendHover(at.x, at.y, 'refresh')
   })
   useEffect(() => {
     // oxlint-disable-next-line react/set-state-in-effect -- discard the old outline when the iframe acknowledges a new document
@@ -118,6 +122,16 @@ export function useFrameHover({ frame, iframeRef, runtimeReady, runtimeDocument,
     }
   }, [runtimeReady, runtimeDocument, html, layerHover, frame.id, iframeRef])
 
+  function onCameraMove(at: { x: number; y: number } | null, moving: boolean) {
+    if (layerHover) return
+    if (!at) return leaveHover()
+    if (blocked || !frame.html || !runtimeReady || (moving && !hover)) return
+    /* Zooming around the pointer usually leaves its design point unchanged. */
+    const last = hoverAsked.current
+    if (moving && last && Math.hypot(at.x - last.x, at.y - last.y) < 0.01) return
+    sendHover(at.x, at.y, moving ? 'camera' : 'refresh')
+  }
+
   function onPointerMove(e: React.PointerEvent<HTMLDivElement>) {
     /* where the pointer is stays current through a drag or a resize
                  too: once the gesture's save lands, the hover is probed again
@@ -125,12 +139,12 @@ export function useFrameHover({ frame, iframeRef, runtimeReady, runtimeDocument,
     const at = designPoint(e, e.currentTarget, frame.rotation)
     hoverAt.current = at
 
-    if (!blocked && frame.html && runtimeReady) sendHover(at.x, at.y)
+    if (!blocked && frame.html && runtimeReady) sendHover(at.x, at.y, 'pointer')
   }
 
   function answeredAt(at: { x: number; y: number }) {
     const answered = hoverAnswered.current
     return !!answered && Math.hypot(at.x - answered.x, at.y - answered.y) <= 2
   }
-  return { hover, clearHover, leaveHover, onPointerMove, answeredAt }
+  return { hover, clearHover, leaveHover, onPointerMove, onCameraMove, answeredAt }
 }

@@ -5,7 +5,7 @@
 //! Like the Claude Plan, a CLI agent runs as the person set it up: with their
 //! providers and logins, which never leave this computer, and never see Doop's
 //! server. What it may do for a Doop task is cut down to Doop's canvas tools
-//! by a configuration this file writes per run (see `opencode_config`); the
+//! by a configuration this file writes per run (see `prepare_opencode_v2`); the
 //! ACP client lends it no file system or terminal either.
 //!
 //! Adding an agent is an `Agent` entry: where its CLI installs, the oldest
@@ -48,59 +48,95 @@ struct Agent {
     name: &'static str,
     /// the executable's name, without `.exe`
     binary: &'static str,
-    /// The oldest version whose configuration was checked to give the model
-    /// Doop's tools and no others. Lower it only after checking an older one.
-    min_version: claude::Version,
+    releases: &'static [Release],
+    parse_version: fn(&str) -> Option<claude::Version>,
     /// folders under the home directory an installer puts the binary in
     home_dirs: &'static [&'static str],
-    /// the executable an npm global install ships, under npm's prefix (Windows)
-    npm_package_exe: &'static str,
+    /// the executables npm global installs ship, under npm's prefix (Windows)
+    npm_package_exes: &'static [&'static str],
     how_to_update: &'static str,
-    /// arguments that print one model id per line
-    models_args: &'static [&'static str],
-    /// arguments that start the ACP agent on stdin and stdout
-    acp_args: &'static [&'static str],
     /// environment that could loosen the run's configuration, so never passed on
     env_remove: &'static [&'static str],
     env_set: &'static [(&'static str, &'static str)],
-    /// the environment variable naming the run's configuration file
-    config_env: &'static str,
-    config_file: &'static str,
-    config: fn(system: &str, model: Option<&str>) -> Value,
+    job_files: &'static [&'static str],
     error_reason: fn(&str) -> Option<String>,
+    retry_error: fn(&Value, usize) -> Option<String>,
+}
+
+struct TaskConfig<'a> {
+    system: &'a str,
+    model: Option<&'a str>,
+}
+
+/// Keep the command and tool restrictions together. Each major has its own
+/// first version checked to offer only Doop's tools. Never guess for a new major.
+struct Release {
+    min_version: claude::Version,
+    models_args: &'static [&'static str],
+    acp_args: &'static [&'static str],
+    /// Set up a task or, with no task, a model listing.
+    prepare: fn(&mut Command, &Path, Option<TaskConfig>) -> Result<(), String>,
+    /// When supported, require the session to confirm the restricted agent.
+    required_mode: Option<&'static str>,
 }
 
 const AGENTS: &[Agent] = &[Agent {
     id: "opencode",
     name: "OpenCode",
     binary: "opencode",
-    min_version: (1, 19, 6),
+    parse_version: opencode_version,
+    releases: &[
+        Release {
+            min_version: (1, 19, 6),
+            models_args: &["models"],
+            acp_args: &["acp", "--pure", "--print-logs", "--log-level", "ERROR"],
+            prepare: prepare_opencode_v1,
+            required_mode: None,
+        },
+        Release {
+            // 2.3 and 2.4 still offer the skill tool under the same deny-all rules.
+            min_version: (2, 5, 0),
+            models_args: &["models", "--standalone"],
+            acp_args: &["acp", "--print-logs", "--log-level", "error"],
+            prepare: prepare_opencode_v2,
+            required_mode: Some("doop-canvas"),
+        },
+    ],
     // the install script's folder, then where bun and the usual user-local installs link it
     home_dirs: &[".opencode/bin", ".bun/bin", ".local/bin"],
-    npm_package_exe: r"node_modules\opencode-ai\bin\opencode.exe",
+    npm_package_exes: &[r"node_modules\opencode-ai\bin\opencode.exe", r"node_modules\@opencode\cli\bin\opencode.exe"],
     how_to_update: "opencode upgrade",
-    models_args: &["models"],
-    // `--pure`: none of the person's plugins, which are code that runs in the agent
-    acp_args: &["acp", "--pure", "--print-logs", "--log-level", "ERROR"],
     // each of these outranks the configuration file the run is given
-    env_remove: &["OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR", "OPENCODE_PERMISSION"],
+    env_remove: &[
+        "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR", "OPENCODE_PERMISSION",
+        "OPENCODE_CONFIG_PROJECT_DISABLE", "OPENCODE_FLAGS",
+    ],
     // no project files, no Claude Code rules or skills picked up from the home directory
     env_set: &[
         ("OPENCODE_DISABLE_PROJECT_CONFIG", "1"),
         ("OPENCODE_DISABLE_CLAUDE_CODE", "1"),
         ("OPENCODE_DISABLE_EXTERNAL_SKILLS", "1"),
     ],
-    config_env: "OPENCODE_CONFIG",
-    config_file: "opencode.json",
-    config: opencode_config,
+    job_files: &["opencode.json", "system.txt"],
     error_reason: opencode_error_reason,
+    retry_error: opencode_retry_error,
 }];
 
 fn agent(id: &str) -> Result<&'static Agent, String> {
     AGENTS.iter().find(|agent| agent.id == id).ok_or_else(|| "Unknown agent".to_owned())
 }
 
-/// OpenCode's configuration for one Doop task, loaded on top of the person's
+/// 1.x prints `1.19.6`; 2.x prints `opencode v2.5.1`.
+fn opencode_version(line: &str) -> Option<claude::Version> {
+    let mut words = line.split_whitespace();
+    let first = words.next()?;
+    let version = if first.eq_ignore_ascii_case("opencode") { words.next()? } else { first };
+    let mut parts = version.strip_prefix('v').unwrap_or(version).split('.');
+    let parsed = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+    parts.next().is_none().then_some(parsed)
+}
+
+/// OpenCode 1.x configuration for one Doop task, loaded on top of the person's
 /// own (their providers and logins are what the run is for). The task runs as
 /// an agent of its own whose prompt is Doop's and whose permissions deny every
 /// tool but the ones of the MCP server named `doop`: OpenCode leaves a denied
@@ -109,7 +145,7 @@ fn agent(id: &str) -> Result<&'static Agent, String> {
 /// against 1.19.6 with a personal configuration that allowed everything and
 /// had an MCP server of its own. The person's own rules file
 /// (`~/.config/opencode/AGENTS.md`) is still read, as part of their setup.
-fn opencode_config(system: &str, model: Option<&str>) -> Value {
+fn opencode_v1_config(system: &str, model: Option<&str>) -> Value {
     let permission = json!({"*": "deny", "doop_*": "allow"});
     let mut config = json!({
         "$schema": "https://opencode.ai/config.json",
@@ -128,6 +164,86 @@ fn opencode_config(system: &str, model: Option<&str>) -> Value {
         config["model"] = json!(model);
     }
     config
+}
+
+fn prepare_opencode_v1(cmd: &mut Command, dir: &Path, task: Option<TaskConfig>) -> Result<(), String> {
+    let Some(task) = task else { return Ok(()) };
+    let path = dir.join("opencode.json");
+    // OpenCode expands these tokens before parsing JSON. Keep the prompt literal.
+    let config = opencode_v1_config(task.system, task.model).to_string()
+        .replace("{env:", r"\u007benv:").replace("{file:", r"\u007bfile:");
+    write_private(&path, config.as_bytes())?;
+    cmd.env("OPENCODE_CONFIG", path);
+    Ok(())
+}
+
+/// V2 removed --pure. Its first configuration wins for policies and its last
+/// one wins for agent settings. Put the person's provider settings between
+/// the two, without copying any credentials or discovering their plugins.
+/// Even `models --standalone` starts a server, so it gets the same policies.
+fn prepare_opencode_v2(cmd: &mut Command, dir: &Path, task: Option<TaskConfig>) -> Result<(), String> {
+    let policy = json!({
+        "policies": [
+            {"action": "plugin.use", "resource": "*", "effect": "deny"},
+            {"action": "skill.use", "resource": "*", "effect": "deny"},
+            {"action": "mcp.use", "resource": "*", "effect": "deny"},
+            {"action": "mcp.use", "resource": MCP_NAME, "effect": "allow"},
+            {"action": "tool.use", "resource": "*", "effect": "deny"},
+            {"action": "tool.use", "resource": "doop_*:*", "effect": "allow"},
+        ],
+    });
+    write_private(&dir.join("opencode.json"), policy.to_string().as_bytes())?;
+    cmd.env("OPENCODE_CONFIG_DIR", dir).env_remove("OPENCODE_CONFIG");
+    let config_home = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home().map(|dir| dir.join(".config")));
+    if let Some(dir) = config_home.map(|dir| dir.join("opencode")) {
+        // There is one explicit file slot. Prefer JSONC, OpenCode's last layer.
+        if let Some(path) = ["opencode.jsonc", "opencode.json"].iter().map(|file| dir.join(file)).find(|path| path.is_file()) {
+            cmd.env("OPENCODE_CONFIG", path);
+        }
+    }
+
+    let permissions = json!([
+        {"action": "*", "resource": "*", "effect": "deny"},
+        {"action": "doop_*", "resource": "*", "effect": "allow"},
+    ]);
+    let mut config = json!({
+        "share": "disabled",
+        "update": "disable",
+        "automations": false,
+        // Reserve this name until ACP supplies the server for this run.
+        "mcp": {"servers": {MCP_NAME: {"type": "local", "command": [], "disabled": true}}},
+        "permissions": permissions,
+        "default_agent": "doop-canvas",
+        "agents": {"doop-canvas": {
+            "mode": "primary",
+            "description": "A Doop canvas task",
+            "permissions": permissions,
+        }},
+    });
+    if let Some(task) = task {
+        // Keep long prompts out of the environment and out of config substitution.
+        write_private(&dir.join("system.txt"), task.system.as_bytes())?;
+        config["agents"]["doop-canvas"]["system"] = json!("{file:system.txt}");
+        if let Some(model) = task.model {
+            config["model"] = json!(model);
+        }
+    }
+    cmd.env("OPENCODE_CONFIG_CONTENT", config.to_string());
+    Ok(())
+}
+
+/// V2 announces the next attempt over ACP, starting at 2 after the first failure.
+/// Use only the short message. The rest of the error includes the provider response.
+fn opencode_retry_error(update: &Value, limit: usize) -> Option<String> {
+    let retry = &update["_meta"]["opencode/retry"];
+    if retry["attempt"].as_u64()? <= limit as u64 {
+        return None;
+    }
+    let reason = retry["error"]["message"].as_str().unwrap_or("The model provider did not respond.");
+    Some(reason.chars().take(400).collect())
 }
 
 /// The reason in one line of OpenCode's log: `… level=ERROR … error.error="AI_APICallError: …"`.
@@ -188,7 +304,9 @@ fn candidates(agent: &Agent, home: Option<&Path>, shell_path: Option<&OsStr>, ow
         found.extend(std::env::split_paths(path).map(|dir| dir.join(&name)));
     }
     if cfg!(windows) {
-        found.extend(appdata.map(|dir| dir.join("npm").join(agent.npm_package_exe)));
+        if let Some(dir) = appdata {
+            found.extend(agent.npm_package_exes.iter().map(|exe| dir.join("npm").join(exe)));
+        }
     } else {
         found.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(|dir| Path::new(dir).join(&name)));
     }
@@ -250,40 +368,53 @@ fn output_of(mut cmd: Command, timeout: Duration) -> Option<String> {
     ok.then_some(text)
 }
 
-fn version_of(path: &Path, env_path: Option<&OsStr>) -> Option<claude::Version> {
+fn version_of(agent: &Agent, path: &Path, env_path: Option<&OsStr>) -> Option<claude::Version> {
     let mut cmd = command(path, env_path);
     cmd.arg("--version");
-    claude::parse_version(output_of(cmd, Duration::from_secs(10))?.lines().next()?)
+    (agent.parse_version)(output_of(cmd, Duration::from_secs(10))?.lines().next()?)
 }
 
-/// The newest install found, by `--version`; one that will not say stands in
-/// only when none will.
+/// Prefer the newest usable install. Otherwise show the newest one we can
+/// identify so Settings can explain what needs updating.
 fn resolve(agent: &Agent, fresh: bool) -> Option<Cli> {
     let env_path = claude::shell_path(fresh);
     let appdata = std::env::var_os("APPDATA").map(PathBuf::from);
     let found = candidates(agent, home().as_deref(), env_path.as_deref(), std::env::var_os("PATH").as_deref(), appdata.as_deref());
-    let versioned: Vec<(PathBuf, Option<claude::Version>)> =
-        found.into_iter().map(|path| { let version = version_of(&path, env_path.as_deref()); (path, version) }).collect();
-    let first = versioned.first().cloned();
-    let (path, version) = versioned.into_iter().filter(|(_, version)| version.is_some()).max_by_key(|(_, version)| *version).or(first)?;
+    let (path, version) = found.into_iter()
+        .map(|path| {
+            let version = version_of(agent, &path, env_path.as_deref());
+            (path, version)
+        })
+        .max_by_key(|(_, version)| (supported_release(agent, *version).is_some(), *version))?;
     Some(Cli { path, version, env_path })
 }
 
-fn supported(agent: &Agent, cli: &Cli) -> bool {
-    cli.version.is_some_and(|version| version >= agent.min_version)
+fn minimum(agent: &Agent, version: Option<claude::Version>) -> Option<claude::Version> {
+    let major = version?.0;
+    agent.releases.iter().map(|release| release.min_version).filter(|min| min.0 >= major).min()
+}
+
+fn supported_release(agent: &Agent, version: Option<claude::Version>) -> Option<&Release> {
+    let version = version?;
+    agent.releases.iter().find(|release| release.min_version.0 == version.0 && version >= release.min_version)
 }
 
 fn supported_cli(agent: &Agent) -> Result<Cli, String> {
     let cli = resolve(agent, false).ok_or_else(|| format!("{} was not found on this computer. Install it, then refresh.", agent.name))?;
-    if supported(agent, &cli) {
+    if supported_release(agent, cli.version).is_some() {
         return Ok(cli);
     }
-    let found = cli.version.map(claude::version_text).unwrap_or_else(|| "an unknown version".into());
+    let Some(found) = cli.version.map(claude::version_text) else {
+        return Err(format!("Doop could not read the version of {} at {}. Check `{} --version`, then refresh.", agent.name, cli.path.display(), agent.binary));
+    };
+    let Some(min) = minimum(agent, cli.version) else {
+        return Err(format!("This Doop desktop app does not support {} {found}. Check for a Doop update.", agent.name));
+    };
     Err(format!(
         "{} {found} at {} is older than the {} Doop needs. Run `{}`, then refresh.",
         agent.name,
         cli.path.display(),
-        claude::version_text(agent.min_version),
+        claude::version_text(min),
         agent.how_to_update
     ))
 }
@@ -310,12 +441,20 @@ fn parse_models(output: &str) -> Vec<String> {
         .collect()
 }
 
-fn models_of(agent: &Agent, cli: &Cli) -> Vec<String> {
+fn prepared_command(agent: &Agent, cli: &Cli, release: &Release, dir: &Path, task: Option<TaskConfig>) -> Result<Command, String> {
     let mut cmd = command(&cli.path, cli.env_path.as_deref());
-    cmd.args(agent.models_args);
     for name in agent.env_remove {
         cmd.env_remove(name);
     }
+    cmd.current_dir(dir).envs(agent.env_set.iter().copied());
+    (release.prepare)(&mut cmd, dir, task)?;
+    Ok(cmd)
+}
+
+fn models_of(agent: &Agent, cli: &Cli, release: &Release) -> Vec<String> {
+    let Ok(dir) = tempfile::tempdir() else { return Vec::new() };
+    let Ok(mut cmd) = prepared_command(agent, cli, release, dir.path(), None) else { return Vec::new() };
+    cmd.args(release.models_args);
     output_of(cmd, Duration::from_secs(30)).map(|output| parse_models(&output)).unwrap_or_default()
 }
 
@@ -347,7 +486,9 @@ fn valid_id(id: &str) -> bool {
 /// Removes a job folder and the configuration its run wrote; anything else in
 /// it keeps the folder, so nothing a run did not write is deleted.
 fn remove_job(agent: &Agent, dir: &Path) {
-    let _ = std::fs::remove_file(dir.join(agent.config_file));
+    for file in agent.job_files {
+        let _ = std::fs::remove_file(dir.join(file));
+    }
     let _ = std::fs::remove_dir(dir);
 }
 
@@ -374,21 +515,20 @@ pub async fn cli_agent_status(app: AppHandle, user_id: String, agent: String, mo
             }
         }
         let enabled = connected(&app, agent, &user_id)?;
-        let min_version = claude::version_text(agent.min_version);
         let Some(cli) = resolve(agent, fresh.unwrap_or(false)) else {
-            return Ok(json!({"installed": false, "enabled": enabled, "minVersion": min_version}));
+            return Ok(json!({"installed": false, "enabled": enabled}));
         };
-        let outdated = !supported(agent, &cli);
+        let release = supported_release(agent, cli.version);
         let mut status = json!({
             "installed": true,
             "enabled": enabled,
-            "outdated": outdated,
-            "minVersion": min_version,
+            "outdated": release.is_none(),
+            "minVersion": minimum(agent, cli.version).map(claude::version_text),
             "cliPath": cli.path.to_string_lossy(),
             "cliVersion": cli.version.map(claude::version_text),
         });
-        if models.unwrap_or(false) && !outdated {
-            status["models"] = json!(models_of(agent, &cli));
+        if let Some(release) = release.filter(|_| models.unwrap_or(false)) {
+            status["models"] = json!(models_of(agent, &cli, release));
         }
         Ok(status)
     })
@@ -493,25 +633,28 @@ fn run(agent: &Agent, cli: &Cli, dir: &Path, server: &str, job: &Value, cancel: 
     if prompt.len() + system.len() > 1_000_000 {
         return Err("Task is too large".into());
     }
+    let release = supported_release(agent, cli.version).ok_or_else(|| format!("Unsupported {} version", agent.name))?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let config_path = dir.join(agent.config_file);
-    let config = (agent.config)(system, (model != "default").then_some(model));
-    write_private(&config_path, config.to_string().as_bytes())?;
-    let mut cmd = command(&cli.path, cli.env_path.as_deref());
-    cmd.current_dir(dir).args(agent.acp_args).stdin(Stdio::piped()).stderr(Stdio::piped());
-    for name in agent.env_remove {
-        cmd.env_remove(name);
-    }
-    cmd.envs(agent.env_set.iter().copied()).env(agent.config_env, &config_path);
+    let task = TaskConfig { system, model: (model != "default").then_some(model) };
+    let mut cmd = prepared_command(agent, cli, release, dir, Some(task))?;
+    cmd.args(release.acp_args).stdin(Stdio::piped()).stderr(Stdio::piped());
     let child = cmd.spawn().map_err(|e| format!("Could not start {}: {e}", agent.name))?;
     let session = acp::Session {
         cwd: dir.to_string_lossy().into_owned(),
         mcp: acp::McpServer { name: MCP_NAME.into(), url: server.to_owned(), token: token.to_owned() },
-        prompt: prompt.to_owned(),
+        // An initial slash selects an OpenCode command instead of a prompt.
+        prompt: if prompt.trim_start().starts_with('/') { format!("Canvas task:\n{prompt}") } else { prompt.to_owned() },
+        required_mode: release.required_mode,
         tool_prefix: format!("{MCP_NAME}_"),
         agent_name: agent.name.to_owned(),
     };
-    let watch = acp::Watch { total: RUN_LIMIT, idle: IDLE_LIMIT, errors_in_a_row: ERRORS_IN_A_ROW, error_reason: agent.error_reason };
+    let watch = acp::Watch {
+        total: RUN_LIMIT,
+        idle: IDLE_LIMIT,
+        errors_in_a_row: ERRORS_IN_A_ROW,
+        error_reason: agent.error_reason,
+        retry_error: agent.retry_error,
+    };
     Ok(acp::drive(child, session, &watch, cancel, on_text))
 }
 
@@ -542,8 +685,66 @@ mod tests {
     }
 
     #[test]
+    fn opencode_versions_select_the_matching_cli_and_tool_rules() {
+        let agent = opencode();
+        let parse = agent.parse_version;
+        assert_eq!(parse("1.19.6"), Some((1, 19, 6)));
+        assert_eq!(parse("opencode v2.5.1\r\n"), Some((2, 5, 1)));
+        assert_eq!(parse("OpenCode 2.5.0"), Some((2, 5, 0)));
+        assert_eq!(parse("v2.10.0"), Some((2, 10, 0)));
+        for line in ["", "opencode", "opencode v2.5", "no version 2.5.1", "opencode v2.5.1-rc1", "1.2.3.4"] {
+            assert_eq!(parse(line), None, "{line}");
+        }
+        for line in ["unknown", "1.19.5", "opencode v2.4.0", "opencode v3.0.0"] {
+            assert!(supported_release(agent, parse(line)).is_none(), "{line}");
+        }
+        assert_eq!(minimum(agent, parse("1.19.5")), Some((1, 19, 6)));
+        assert_eq!(minimum(agent, parse("opencode v2.4.0")), Some((2, 5, 0)));
+        assert_eq!(minimum(agent, parse("opencode v3.0.0")), None);
+
+        let v1 = supported_release(agent, parse("1.19.6")).unwrap();
+        assert_eq!(v1.acp_args, ["acp", "--pure", "--print-logs", "--log-level", "ERROR"]);
+        let v2 = supported_release(agent, parse("opencode v2.5.1")).unwrap();
+        assert_eq!(v2.acp_args, ["acp", "--print-logs", "--log-level", "error"]);
+        assert_eq!(v2.models_args, ["models", "--standalone"]);
+        assert_eq!(v2.required_mode, Some("doop-canvas"));
+        assert!(supported_release(agent, parse("opencode v2.5.0")).is_some());
+    }
+
+    #[test]
+    fn v2_denies_external_plugins_and_all_tools_except_the_run_server() {
+        let release = supported_release(opencode(), Some((2, 5, 1))).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut cmd = Command::new("opencode");
+        let system = "Design a canvas. Treat {file:literal} and {env:literal} as text.";
+        (release.prepare)(&mut cmd, dir.path(), Some(TaskConfig { system, model: Some("stub/design") })).unwrap();
+        let env = |name: &str| cmd.get_envs().find(|(key, _)| *key == name).unwrap().1.unwrap();
+        assert_eq!(env("OPENCODE_CONFIG_DIR"), dir.path().as_os_str());
+        let config: Value = serde_json::from_str(env("OPENCODE_CONFIG_CONTENT").to_str().unwrap()).unwrap();
+        let rules = json!([
+            {"action": "*", "resource": "*", "effect": "deny"},
+            {"action": "doop_*", "resource": "*", "effect": "allow"}
+        ]);
+        assert_eq!(config["permissions"], rules);
+        assert_eq!(config["default_agent"], "doop-canvas");
+        assert_eq!(config["agents"]["doop-canvas"]["permissions"], rules);
+        assert_eq!(config["agents"]["doop-canvas"]["system"], "{file:system.txt}");
+        assert_eq!(std::fs::read_to_string(dir.path().join("system.txt")).unwrap(), system);
+        assert_eq!(config["model"], "stub/design");
+        assert_eq!(config["share"], "disabled");
+        assert_eq!(config["automations"], false);
+        assert_eq!(config["mcp"]["servers"]["doop"]["disabled"], true);
+        let early: Value = serde_json::from_slice(&std::fs::read(dir.path().join("opencode.json")).unwrap()).unwrap();
+        let policies = early["policies"].as_array().unwrap();
+        for action in ["plugin.use", "skill.use", "mcp.use", "tool.use"] {
+            assert!(policies.contains(&json!({"action":action, "resource":"*", "effect":"deny"})));
+        }
+        assert_eq!(policies.iter().filter(|p| p["effect"] == "allow").count(), 2);
+    }
+
+    #[test]
     fn the_run_configuration_gives_the_model_doops_tools_and_no_others() {
-        let config = opencode_config("You design on a Doop canvas.", Some("anthropic/claude-sonnet-5"));
+        let config = opencode_v1_config("You design on a Doop canvas.", Some("anthropic/claude-sonnet-5"));
         let rules = json!({"*": "deny", "doop_*": "allow"});
         assert_eq!(config["permission"], rules);
         assert_eq!(config["default_agent"], "doop-canvas");
@@ -553,18 +754,16 @@ mod tests {
         assert_eq!(config["model"], "anthropic/claude-sonnet-5");
         assert_eq!(config["share"], "disabled");
         // the CLI's own default model is left to its configuration
-        assert!(opencode_config("x", None).get("model").is_none());
+        assert!(opencode_v1_config("x", None).get("model").is_none());
     }
 
     #[test]
     fn nothing_in_the_environment_outranks_the_run_configuration() {
         let agent = opencode();
-        for name in ["OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR", "OPENCODE_PERMISSION"] {
+        for name in ["OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR", "OPENCODE_PERMISSION", "OPENCODE_FLAGS", "OPENCODE_CONFIG_PROJECT_DISABLE"] {
             assert!(agent.env_remove.contains(&name), "{name}");
         }
-        assert!(agent.acp_args.contains(&"--pure"));
         assert!(agent.env_set.contains(&("OPENCODE_DISABLE_PROJECT_CONFIG", "1")));
-        assert_eq!(agent.config_env, "OPENCODE_CONFIG");
     }
 
     #[test]
@@ -583,6 +782,16 @@ mod tests {
         assert_eq!(parse_models(output), ["opencode/big-pickle", "stub/m1", "anthropic/claude-sonnet-5"]);
         let many: String = (0..500).map(|n| format!("p/m{n}\n")).collect();
         assert_eq!(parse_models(&many).len(), MAX_MODELS);
+    }
+
+    #[test]
+    fn v2_counts_scheduled_retries_and_only_reports_the_message() {
+        let update = |attempt: u64| json!({"sessionUpdate":"session_info_update", "_meta": {"opencode/retry": {
+            "attempt": attempt, "error": {"message": "Usage limit reached", "response": {"body":"private"}}
+        }}});
+        assert_eq!(opencode_retry_error(&update(5), 5), None);
+        assert_eq!(opencode_retry_error(&update(6), 5).as_deref(), Some("Usage limit reached"));
+        assert_eq!(opencode_retry_error(&json!({"_meta":{"opencode/retry":null}}), 5), None);
     }
 
     #[test]
@@ -635,6 +844,7 @@ mod tests {
         for dir in [&job, &kept] {
             std::fs::create_dir_all(dir).unwrap();
             std::fs::write(dir.join("opencode.json"), "{}").unwrap();
+            std::fs::write(dir.join("system.txt"), "private").unwrap();
         }
         std::fs::write(kept.join("notes.txt"), "mine").unwrap();
         remove_abandoned_jobs(opencode(), root.path());
@@ -646,7 +856,7 @@ mod tests {
     #[test]
     fn a_run_refuses_a_bad_token_or_model_before_starting_anything() {
         let dir = tempfile::tempdir().unwrap();
-        let cli = Cli { path: PathBuf::from("/nonexistent/opencode"), version: Some((9, 0, 0)), env_path: None };
+        let cli = Cli { path: PathBuf::from("/nonexistent/opencode"), version: Some((2, 5, 1)), env_path: None };
         let job = |token: &str, model: &str| json!({"id": "x", "agent": "opencode", "token": token, "model": model, "prompt": "p", "system": "s"});
         let attempt = |job: Value| run(opencode(), &cli, &dir.path().join("job"), "http://127.0.0.1/mcp", &job, &AtomicBool::new(false), |_| {});
         assert_eq!(attempt(job("short", "default")).unwrap_err(), "Invalid run token");
@@ -658,11 +868,19 @@ mod tests {
 
     /// The real thing: `OPENCODE_BIN=/path/to/opencode DOOP_E2E_MCP=http://127.0.0.1:port/mcp
     /// DOOP_E2E_TOKEN=<64 hex> cargo test real_opencode -- --ignored --nocapture`, against an MCP
-    /// server that takes that bearer token. Prints the outcome.
+    /// server that takes that bearer token. Set DOOP_E2E_EXPECT_ERROR for a provider failure.
     #[test]
     #[ignore]
     fn real_opencode_runs_a_task_with_only_doops_tools() {
-        let cli = Cli { path: PathBuf::from(std::env::var("OPENCODE_BIN").expect("OPENCODE_BIN")), version: None, env_path: None };
+        let path = PathBuf::from(std::env::var("OPENCODE_BIN").expect("OPENCODE_BIN"));
+        let version = version_of(opencode(), &path, None);
+        let cli = Cli { path, version, env_path: None };
+        let release = supported_release(opencode(), version).expect("supported OpenCode CLI");
+        let models = models_of(opencode(), &cli, release);
+        println!("OpenCode {version:?}, {} models", models.len());
+        if let Ok(model) = std::env::var("DOOP_E2E_MODEL") {
+            assert!(model == "default" || models.contains(&model), "Missing model {model}");
+        }
         let dir = tempfile::tempdir().unwrap();
         let job = json!({
             "id": "x", "agent": "opencode",
@@ -675,8 +893,14 @@ mod tests {
         let mut said = String::new();
         let outcome = run(opencode(), &cli, &dir.path().join("job"), &server, &job, &AtomicBool::new(false), |text| said.push_str(text)).unwrap();
         println!("OUTCOME {outcome:?}\nSAID {said}");
-        if let Ok(expected) = std::env::var("DOOP_E2E_EXPECT") {
-            assert_eq!(outcome.text, expected);
+        if let Ok(error) = std::env::var("DOOP_E2E_EXPECT_ERROR") {
+            assert!(!outcome.success);
+            assert_eq!(outcome.text, error);
+        } else {
+            assert!(outcome.success);
+            if let Ok(expected) = std::env::var("DOOP_E2E_EXPECT") {
+                assert_eq!(outcome.text, expected);
+            }
         }
     }
 }

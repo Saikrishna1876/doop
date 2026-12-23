@@ -81,7 +81,7 @@ An extension (`server/storybook/`, `src/integrations/storybook/`), removable as 
   make is left alone and said.
 - Fidelity: the main rendered (`renderFrame`, layer `[data-doop-component]`) against the story's
   PNG, sized alike, as a share of matching pixels. Under 90% is flagged.
-- One progress task ("Storybook Import") shows on the canvas while it runs, as Figma's does.
+- One progress task ("Storybook Import") shows on the canvas while it runs.
 
 ## Sync
 

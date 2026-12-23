@@ -62,6 +62,20 @@ it('rejects a document that embeds another, so the server renders it whole', asy
   }
 })
 
+it('only fetches public local assets for automatic zoom previews, without credentials', async () => {
+  const asset = new URL('/a/design-1.png', location.origin).href
+  const calls = serve({ [asset]: { body: PNG, type: 'image/png' } })
+  const svg = await inlineDocument(
+    `<html><head><link rel="stylesheet" href="https://fonts.example/private.css"></head><body>
+      <img src="${asset}"><img src="/api/private"><img src="https://other.example/a/other.png">
+      <div style="background:url(/a/picture.png?extra)"></div></body></html>`,
+    { ...opts(), preview: true },
+  )
+  expect(calls).toEqual([asset])
+  expect(fetch).toHaveBeenCalledWith(asset, expect.objectContaining({ credentials: 'omit', cache: 'force-cache' }))
+  expect(svg).toContain(PNG_DATA)
+})
+
 it('inlines images, stylesheets and the fonts they name as data: URLs', async () => {
   const calls = serve({
     'http://localhost:3000/a/pic.png': { body: PNG, type: 'image/png' },

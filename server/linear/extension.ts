@@ -7,7 +7,7 @@ import { disconnectAgent, startLinearWorker } from './jobs.ts'
 import { linearWebhookRouter } from './webhook.ts'
 import { getIssue, LinearError, listIssues, listIssuesInput } from './client.ts'
 import { automationTeams, createAutomationIssue } from './automation.ts'
-import { AutomationPullError } from '../extensions.ts'
+import { AutomationPullError } from '../automationPullError.ts'
 
 export const linearExtension: ServerExtension = {
   id: 'linear',

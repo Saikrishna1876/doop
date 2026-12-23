@@ -109,8 +109,8 @@ figcaption{font:11px/1.3 ui-monospace,monospace;color:#777}
 }
 
 /** The sheet as a frame-shaped value for the screenshot renderer. */
-function previewFrame(canvasId: string, def: ComponentDef, combos: Record<string, string>[]): Frame {
-  const { html, width, height } = previewDocument(canvasId, def, combos)
+export function previewFrame(canvasId: string, def: ComponentDef, sheet: ReturnType<typeof previewDocument>): Frame {
+  const { html, width, height } = sheet
   const now = Date.now()
   /* the sheet brings its own stylesheets, in its own order */
   return wholeDocument({
@@ -138,7 +138,7 @@ export async function renderPreview<T extends { scale: number; opts?: RenderOpti
   choose: (size: Frame) => T,
 ) {
   const { image, frame, laidOut, choice } = await renderGrown(
-    previewFrame(canvasId, def, combos),
+    previewFrame(canvasId, def, previewDocument(canvasId, def, combos)),
     MAX_PREVIEW_SIDE,
     choose,
   )

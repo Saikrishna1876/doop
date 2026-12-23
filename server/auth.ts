@@ -13,11 +13,14 @@ import { store } from './store.ts'
 import * as demo from './demo.ts'
 import { mailerConfigured, sendMail } from './mailer.ts'
 import { acceptInvites, joinDefaultWorkspace } from './workspaces.ts'
+import { canvasesFor } from './access.ts'
 import { getInstanceSettings } from './instanceSettings.ts'
 import { purgeUserData } from './accountDeletion.ts'
 import { mcpOAuthPlugins, ssoRedirectUri } from './mcpOAuth.ts'
 import { createHash } from 'node:crypto'
 import { createRemoteJWKSet, jwtVerify } from 'jose'
+import { revokeUserActorAccess } from './actorFrames.ts'
+import { CANVAS_ACTORS, featureFlags } from './featureFlags.ts'
 import {
   announceEmailChange,
   completedEmailChange,
@@ -27,6 +30,10 @@ import {
   verificationMail,
   withLanding,
 } from './emailChange.ts'
+
+/** canvas-actors: canvases an account being deleted could reach, kept from before
+ *  its data is purged until the delete hook revokes their actor sockets */
+const deletingReach = new Map<string, string[]>()
 
 /**
  * better-auth on our own database: email/password + cookie sessions now;
@@ -639,6 +646,12 @@ function buildAuth() {
       deleteUser: {
         enabled: true,
         beforeDelete: async (user) => {
+          /* canvas-actors: what the account can reach, read while it still can, for the
+             delete hook below (a shared canvas it owns outlives it, and owners are not members) */
+          deletingReach.set(
+            user.id,
+            (await canvasesFor(user.id)).map((canvas) => canvas.id),
+          )
           await purgeUserData(user.id)
         },
       },
@@ -647,11 +660,29 @@ function buildAuth() {
        on it the first time they arrive (see server/demo.ts) */
     databaseHooks: {
       user: {
+        /* canvas-actors: actor sockets are checked only when they open, so a
+           banned or deleted account's open ones are closed here */
+        update: {
+          after: async (user) => {
+            if ((user as { banned?: boolean | null }).banned)
+              await revokeUserActorAccess(
+                user.id,
+                (await canvasesFor(user.id)).map((canvas) => canvas.id),
+              )
+          },
+        },
+        delete: {
+          after: async (user) => {
+            await revokeUserActorAccess(user.id, deletingReach.get(user.id) ?? [])
+            deletingReach.delete(user.id)
+          },
+        },
         create: {
           before: async (user) => {
             assertSignupDomainAllowed(user.email)
           },
           after: async (user) => {
+            const canvasActors = await joinCanvasActors(user.id)
             const first = (user.name || 'Your').split(/\s+/)[0]
             /* the rest of sign-up goes on when its row could not be stored: they start with none */
             const canvas = await store
@@ -674,6 +705,16 @@ function buildAuth() {
                waits for a proven address the same way; a provider sign-up
                (SSO, Google) arrives verified and joins at once */
             if (!mailerConfigured || user.emailVerified) await joinDefaultWorkspace(user.id, defaultWorkspaceId())
+            /* The webhook integrations import auth.ts while registering their routes. */
+            const { extensions } = await import('./extensions.ts')
+            const { id, name, email } = user
+            for (const extension of extensions) {
+              if (!extension.onAccountCreated) continue
+              // A slow notification must not delay signup or the other extensions.
+              void Promise.resolve()
+                .then(() => extension.onAccountCreated?.({ id, name, email }, canvasActors))
+                .catch((error: unknown) => console.error(`[auth] ${extension.id} account notification failed`, error))
+            }
           },
         },
       },
@@ -788,4 +829,18 @@ export async function isBanned(userId: string): Promise<boolean> {
   const banned = row ? !!row.banned : true
   banStates.set(userId, { banned, at: Date.now() })
   return banned
+}
+
+/** canvas-actors: a new account gets the flag while fewer than
+ *  CANVAS_ACTORS_SIGNUP_CAP accounts have it. Never in the way of a signup:
+ *  without actors configured, or when the write fails, the account is an
+ *  ordinary one. */
+async function joinCanvasActors(userId: string): Promise<boolean> {
+  if (!env.DURABLE_ACTORS_CONTROL_PLANE_URL) return false
+  try {
+    return await featureFlags.enableWhileUnder(CANVAS_ACTORS, userId, env.CANVAS_ACTORS_SIGNUP_CAP)
+  } catch (error) {
+    console.error('[feature flags] signup enrolment failed', error)
+    return false
+  }
 }

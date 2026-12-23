@@ -1,8 +1,66 @@
 import { askFrameWindow } from './frameBridge'
+import { zoomPreview } from './frameRaster'
+import { layoutZoomFor, MAX_ZOOM } from './layoutZoom'
 
-// Readiness only gates the transition. If a frame is busy, redraw without
-// the snapshot before the whole viewport spends seconds at the old density.
-const READY_TIMEOUT_MS = 500
+// A snapshot is optional. If two fresh animation ticks take too long,
+// change the density directly instead of waiting on a busy renderer.
+const READY_TIMEOUT_MS = 150
+const DEEP_ZOOM = 4
+// A recent animation callback doesn't mean the compositor has the new tiles.
+// A slow photo frame can take a second. This only limits the backing layer's
+// lifetime, never how long the user waits for the live iframe.
+const PREVIEW_LIFETIME_MS = 2000
+
+/* Chromium may only have tiles for a small part of a magnified iframe. Keep
+   one small rendering of the main visible document ready, outside the DOM.
+   On a deep zoom out it goes UNDER the iframe, so live pixels always win. */
+type Preview = { controller: AbortController; canvas: HTMLCanvasElement | null; cleanup?: number }
+const previews = new WeakMap<HTMLIFrameElement, Preview>()
+
+export function discardZoomPreview(frame: HTMLIFrameElement) {
+  const preview = previews.get(frame)
+  if (!preview) return
+  previews.delete(frame)
+  window.clearTimeout(preview.cleanup)
+  preview.controller.abort()
+  preview.canvas?.remove()
+}
+
+function prepareZoomPreview(frame: HTMLIFrameElement) {
+  const id = frame.parentElement?.dataset.frameHome
+  if (!id) return
+  const existing = previews.get(frame)
+  if (existing) {
+    window.clearTimeout(existing.cleanup)
+    existing.cleanup = undefined
+    existing.canvas?.remove()
+    return
+  }
+  const preview: Preview = { controller: new AbortController(), canvas: null }
+  previews.set(frame, preview)
+  const signal = AbortSignal.any([preview.controller.signal, AbortSignal.timeout(2000)])
+  const width = parseFloat(frame.style.width)
+  const height = parseFloat(frame.style.height)
+  // An unreadable document still zooms normally.
+  void zoomPreview(id, width, height, signal)
+    .catch(() => null)
+    .then((canvas) => {
+      if (previews.get(frame) !== preview) return
+      if (!canvas || signal.aborted) return discardZoomPreview(frame)
+      canvas.className = 'pointer-events-none absolute inset-0 size-full'
+      canvas.setAttribute('aria-hidden', 'true')
+      preview.canvas = canvas
+      // A fast reversal can land while the preview is finishing.
+      if (preview.cleanup !== undefined) frame.before(canvas)
+    })
+}
+
+function showZoomPreview(frame: HTMLIFrameElement) {
+  const preview = previews.get(frame)
+  if (!preview || preview.cleanup !== undefined) return
+  if (preview.canvas) frame.before(preview.canvas)
+  preview.cleanup = window.setTimeout(() => discardZoomPreview(frame), PREVIEW_LIFETIME_MS)
+}
 
 /* Scoped transitions are available in newer Chromium. A document transition
    would capture unrelated panels and take the whole editor out of hit testing. */
@@ -10,25 +68,96 @@ type Stage = HTMLElement & Partial<Pick<Document, 'startViewTransition'>>
 
 /** Chromium passes an iframe's own CSS zoom into its document as pixel
  *  density. Scale the box back around its top left to keep its place in the
- *  world. The iframe keeps this density while parked. */
-function setDensity(frame: HTMLIFrameElement, density: number) {
+ *  world. */
+export function setFrameDensity(frame: HTMLIFrameElement, density: number) {
   frame.style.zoom = String(density)
   frame.style.transform = density === 1 ? '' : `scale(${1 / density})`
+}
+
+/** A zoomed-in document only has pixels for the exposed part of the frame.
+ * Let Chrome draw the full frame during a deep zoom out, before the
+ * camera settles. Parked documents need only the base density. */
+export function releaseFrameDensity(frame: HTMLIFrameElement, zoom: number | 'parked') {
+  const density = Number(frame.style.zoom)
+  // Keep normal zoom steps sharp. At four times the required density Chrome
+  // would be drawing sixteen times the pixels for the newly exposed area.
+  if (zoom === 'parked') discardZoomPreview(frame)
+  if (density > 1 && (zoom === 'parked' || density >= DEEP_ZOOM * Math.max(1, zoom))) setFrameDensity(frame, 1)
 }
 
 /** One pending change per stage. A camera move invalidates both late replies
  *  from the old viewport and callbacks from a skipped transition. */
 export function visibleFrameZoom() {
   let generation = 0
+  let main: HTMLIFrameElement | undefined
+  let prepareTimer = 0
+  let settleTimer = 0
+  let redraw = false
   let active: { stage: Stage; swap: ViewTransition } | undefined
 
   function cancel() {
     generation++
+    window.clearTimeout(prepareTimer)
+    window.clearTimeout(settleTimer)
+    settleTimer = 0
     if (active) {
       active.swap.skipTransition()
       active.stage.style.viewTransitionName = ''
     }
     active = undefined
+  }
+
+  function schedule(stage: Stage, world: HTMLElement, zoom: number, reason: 'camera' | 'frames') {
+    if (reason === 'camera') cancel()
+    else if (settleTimer) {
+      // Background batches must not restart the timer or cancel the change
+      // while we wait for a reply. Recheck frames that arrive during it.
+      redraw = true
+      return
+    }
+    preview(stage, world, zoom)
+    redraw = false
+    const current = generation
+    // At high magnification the stretched pixels are particularly visible.
+    // Leave enough time to coalesce successive steps of a pinch.
+    settleTimer = window.setTimeout(
+      () => {
+        void settle(stage, world, layoutZoomFor(zoom, MAX_ZOOM)).finally(() => {
+          if (current !== generation) return
+          settleTimer = 0
+          if (redraw) schedule(stage, world, zoom, 'frames')
+        })
+      },
+      zoom >= DEEP_ZOOM ? 50 : 250,
+    )
+  }
+
+  function preview(stage: HTMLElement, world: HTMLElement, zoom: number) {
+    if (main && !main.isConnected) main = undefined
+    if (zoom <= 1 && main) showZoomPreview(main)
+    if (zoom < DEEP_ZOOM) return
+
+    // Start the first preview as soon as the camera step finishes. Only
+    // reconsider which frame to use after a pause in a magnified pan.
+    const delay = main && previews.has(main) ? 50 : 0
+    prepareTimer = window.setTimeout(() => {
+      const bounds = stage.getBoundingClientRect()
+      let candidate: HTMLIFrameElement | undefined
+      let largest = 0
+      for (const frame of world.querySelectorAll<HTMLIFrameElement>(
+        '[data-frame-home] > iframe:not([data-standalone])',
+      )) {
+        const r = frame.getBoundingClientRect()
+        const w = Math.min(bounds.right, r.right) - Math.max(bounds.left, r.left)
+        const h = Math.min(bounds.bottom, r.bottom) - Math.max(bounds.top, r.top)
+        if (w <= 0 || h <= 0 || w * h < largest) continue
+        candidate = frame
+        largest = w * h
+      }
+      if (main && main !== candidate) discardZoomPreview(main)
+      main = candidate
+      if (main) prepareZoomPreview(main)
+    }, delay)
   }
 
   async function settle(stage: Stage, world: HTMLElement, density: number) {
@@ -50,7 +179,7 @@ export function visibleFrameZoom() {
 
     function update() {
       for (const frame of visible) {
-        if (world.contains(frame)) setDensity(frame, density)
+        if (world.contains(frame)) setFrameDensity(frame, density)
       }
     }
     if (!stage.startViewTransition) return update()
@@ -84,5 +213,5 @@ export function visibleFrameZoom() {
       active = undefined
     }
   }
-  return { settle, cancel }
+  return { schedule, cancel }
 }

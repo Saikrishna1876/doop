@@ -3,7 +3,7 @@ import { APIError, createAuthMiddleware, getSessionFromCtx } from 'better-auth/a
 import { jwtVerify } from 'jose'
 import { env } from './env.ts'
 import { mailerConfigured, sendMail } from './mailer.ts'
-import { capture } from './analytics.ts'
+import { captureDurable } from './analytics.ts'
 import { SIGN_IN_PATH } from '../shared/signInPath.ts'
 import {
   EMAIL_CHANGE_REFUSALS,
@@ -133,7 +133,7 @@ export function announceEmailChange(user: Person & { id: string }, oldEmail: str
   sendMail(changedNotice(user, oldEmail)).catch((error: unknown) =>
     console.error('[email change] the notice to the old address failed', error),
   )
-  capture(user.id, 'account_email_changed', { $set: { email: user.email } })
+  void captureDurable(user.id, 'account_email_changed', { $set: { email: user.email } })
 }
 
 function refusal(code: string, message: string, details: Record<string, unknown> = {}): APIError {

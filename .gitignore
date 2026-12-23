@@ -1,5 +1,14 @@
 node_modules
 dist
+/addons/
+/server/optionalExtensions.ts
+/server/optionalEnv.ts
+/shared/optionalExtensions.ts
+/src/integrations/optionalFormats.ts
+/src/integrations/optionalIntegrations.tsx
+/src/integrations/optionalMessages.ts
+/public/optional/
+/public/*-plugin/
 public/claude-extension
 public/cli
 cli/dist

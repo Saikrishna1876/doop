@@ -13,21 +13,17 @@ import type { Canvas } from '../shared/types.ts'
 const database = vi.hoisted(() => ({ client: undefined as unknown as PGlite }))
 
 vi.mock('../server/db/index.ts', async () => {
-  const { PGlite } = await import('@electric-sql/pglite')
+  const { migratedPglite } = await import('./support/pgliteSnapshot.ts')
   const { drizzle } = await import('drizzle-orm/pglite')
-  const { migrate } = await import('drizzle-orm/pglite/migrator')
-  const { fileURLToPath } = await import('node:url')
   const schema = await import('../server/db/schema.ts')
-  const client = new PGlite()
-  const db = drizzle(client, { schema })
-  await migrate(db, { migrationsFolder: fileURLToPath(new URL('../server/db/migrations', import.meta.url)) })
+  const client = await migratedPglite()
   database.client = client
-  return { db }
+  return { db: drizzle(client, { schema }) }
 })
 
 const persist = await import('../server/db/persist.ts')
 const { bumpRevision } = await import('../server/components.ts')
-const { renameInComponents } = await import('../server/tokenRenames.ts')
+const { renameInComponents } = await import('../shared/tokenCommands.ts')
 const { store } = await import('../server/store.ts')
 
 const def = (patch: Partial<ComponentDef> = {}): ComponentDef => ({
@@ -85,10 +81,15 @@ async function save(canvasId: string, component: ComponentDef, historyWhole = tr
   await persist.pendingComponentWrites()
 }
 
+/** The canvas as a boot and then an open of it leave it (store.open): without its revisions. */
+async function booted(canvasId: string): Promise<Canvas | undefined> {
+  await persist.hydrate()
+  return persist.readCanvas(canvasId)
+}
+
 /** A canvas's components as a boot and then a read of its revisions leave them (store.loadRevisions). */
 async function loaded(canvasId: string): Promise<ComponentDef[]> {
-  const { canvases } = await persist.hydrate()
-  const defs = canvases.find((candidate) => candidate.id === canvasId)?.components ?? []
+  const defs = (await booted(canvasId))?.components ?? []
   const read = await persist.readComponentRevisions(canvasId)
   return defs.map((component) => ({ ...component, history: read.get(component.id) ?? [] }))
 }
@@ -127,16 +128,14 @@ describe('component revisions', () => {
     await save(canvasId, first)
     const held = [first]
     /* the definitions a token store hands the rename, each save filed as the server files it */
-    renameInComponents(
-      held,
-      { kind: 'token', from: '--ink', to: '--text' },
-      (component) => bumpRevision(component, 'Grace'),
-      (component) => {
+    const tokenStore = {
+      components: () => held,
+      saveComponent: (component: ComponentDef) => {
         held.splice(0, 1, component)
         persist.saveComponent(canvasId, component, true)
-        return component
       },
-    )
+    }
+    renameInComponents(tokenStore, { kind: 'token', from: '--ink', to: '--text' }, 'Grace')
     await persist.pendingComponentWrites()
     expect((await revisions(canvasId)).map((row) => [row.rev, row.template])).toEqual([[1, first.template]])
     const [stored] = await loaded(canvasId)
@@ -206,10 +205,9 @@ describe('component revisions', () => {
     for (let step = 0; step < 3; step++) current = next(current)
     await save(canvasId, current)
     /* a boot: the rows stay, and memory's history is empty until something reads them */
-    const { canvases } = await persist.hydrate()
-    const [booted] = canvases.find((candidate) => candidate.id === canvasId)?.components ?? []
-    expect(booted!.history).toEqual([])
-    await save(canvasId, next(booted!), false)
+    const [component] = (await booted(canvasId))?.components ?? []
+    expect(component!.history).toEqual([])
+    await save(canvasId, next(component!), false)
     expect((await revisions(canvasId)).map((row) => row.rev)).toEqual([1, 2, 3, 4])
     const [read] = await loaded(canvasId)
     expect(read!.history.map((entry) => entry.rev)).toEqual([1, 2, 3, 4])
@@ -273,8 +271,8 @@ describe('the store reading a canvas’s revisions when needed', () => {
     for (let step = 0; step < 3; step++) current = next(current)
     await save(canvasId, current)
     /* a boot: the canvas in memory without its revisions */
-    const booted = (await persist.hydrate()).canvases.find((candidate) => candidate.id === canvasId)!
-    store.init([booted])
+    const canvas = (await booted(canvasId))!
+    store.init([canvas])
     const revs = () => store.getComponents(canvasId)[0]!.history.map((entry) => entry.rev)
     expect(revs()).toEqual([])
 
@@ -282,7 +280,7 @@ describe('the store reading a canvas’s revisions when needed', () => {
     expect(store.loadRevisions(canvasId)).toBe(reading)
     /* a save lands while the read is in flight, carrying only what it added */
     const added = next(store.getComponents(canvasId)[0]!)
-    booted.components![0] = added
+    canvas.components![0] = added
     await save(canvasId, added, false)
     await reading
     expect(revs()).toEqual([1, 2, 3, 4])

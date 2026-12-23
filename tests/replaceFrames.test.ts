@@ -8,9 +8,11 @@ vi.mock('../src/lib/api', async (importOriginal) => ({
   api: { createFrame: vi.fn(), updateFrame: vi.fn(), deleteFrame: vi.fn(), getCanvas: vi.fn() },
 }))
 const { api } = await import('../src/lib/api')
+const { frameHtmlReady } = await import('../src/lib/pages')
 const { useStore } = await import('../src/lib/store')
-const { clearHistory, undo } = await import('../src/lib/history')
-const { copyFrames, replaceFramesWithClip } = await import('../src/lib/frameClipboard')
+const { clearHistory, undo, redo, recordUpdate } = await import('../src/lib/history')
+const { copyFrames, duplicateFrames, pasteFrameCentered, pasteFramesOver, replaceFramesWithClip } =
+  await import('../src/lib/frameClipboard')
 
 const frame = (id: string, x: number): Frame => ({
   id,
@@ -48,8 +50,211 @@ beforeEach(() => {
     db.set(made.id, made)
     return made
   })
-  vi.mocked(api.deleteFrame).mockImplementation(async (id) => {
+  vi.mocked(api.updateFrame).mockImplementation(async (id, patch, expected) => {
+    if (patch.html !== undefined && !frameHtmlReady(useStore.getState(), id)) throw new Error('Page not ready')
+    const current = db.get(id)!
+    if (expected !== undefined && expected !== current.updatedAt) throw new Error('version mismatch')
+    const saved = { ...current, ...patch, updatedAt: current.updatedAt + 1 }
+    db.set(id, saved)
+    return saved
+  })
+  vi.mocked(api.deleteFrame).mockImplementation(async (id, expected) => {
+    if (expected !== undefined && db.get(id)?.updatedAt !== expected)
+      throw Object.assign(new Error('version mismatch'), { status: 409 })
     db.delete(id)
+  })
+})
+
+const { createDragCopies } = await import('../src/components/frame/frameDuplicate')
+const { settleSaves } = await import('../src/lib/editorMutation')
+const { editorSession } = await import('../src/lib/editorSession')
+
+function flow() {
+  return [
+    { ...frame('start', 0), html: '<a data-doop-action="navigate:end"></a><i data-doop-action="overlay:outside"></i>' },
+    { ...frame('end', 150), html: '<b data-doop-action="overlay:start"></b>' },
+  ]
+}
+
+function expectFlow(start: string, end: string) {
+  expect(db.get(start)?.html).toBe(
+    `<a data-doop-action="navigate:${end}"></a><i data-doop-action="overlay:outside"></i>`,
+  )
+  expect(db.get(end)?.html).toBe(`<b data-doop-action="overlay:${start}"></b>`)
+}
+
+async function undoReplacement() {
+  copyFrames(flow())
+  replaceFramesWithClip('c', [db.get('a')!])
+  await undo()
+}
+
+describe('prototype links between frame copies', () => {
+  it.each(['paste', 'paste over'])('keeps internal and external targets on %s', async (action) => {
+    copyFrames(flow())
+    if (action === 'paste') pasteFrameCentered('c')
+    else pasteFramesOver('c', [db.get('a')!])
+    await settleSaves(editorSession())
+    expectFlow('new-1', 'new-2')
+  })
+
+  it('relinks drag copies again on redo', async () => {
+    const frames = flow()
+    const group = frames.map(({ id, x, y, width, height }) => ({ id, orig: { x, y, width, height } }))
+    createDragCopies(frames, group, vi.fn()).commit(frames)
+    await settleSaves(editorSession())
+    expectFlow('new-1', 'new-2')
+    await undo()
+    await redo()
+    expectFlow('new-3', 'new-4')
+  })
+
+  it('keeps a later HTML edit linked to the recreated copies when both steps are replayed', async () => {
+    duplicateFrames(flow())
+    await settleSaves(editorSession())
+    const first = db.get('new-1')!
+    const next = { html: first.html + '<p>Revised</p>' }
+    const edited = await api.updateFrame(first.id, next)
+    useStore.getState().upsertFrame(edited)
+    recordUpdate(first.id, { html: first.html }, next)
+    await undo()
+    await undo()
+    await redo()
+    expectFlow('new-3', 'new-4')
+    await redo()
+    expect(db.get('new-3')?.html).toContain('Revised')
+    expect(db.get('new-3')?.html).toContain('navigate:new-4')
+    await undo()
+    expectFlow('new-3', 'new-4')
+  })
+
+  it('saves a self-link before an immediate undo and relinks it on redo', async () => {
+    duplicateFrames([{ ...frame('self', 0), html: '<a data-doop-action="swap-overlay:self"></a>' }])
+    await undo()
+    expect(db.has('new-1')).toBe(false)
+    await redo()
+    expect(db.get('new-2')?.html).toContain('swap-overlay:new-2')
+  })
+
+  it('gives each replaced target an independent copy of the flow', async () => {
+    copyFrames(flow())
+    replaceFramesWithClip('c', [db.get('a')!, db.get('b')!])
+    await settleSaves(editorSession())
+    expectFlow('new-1', 'new-2')
+    expectFlow('new-3', 'new-4')
+    await undo()
+    await redo()
+    expectFlow('new-7', 'new-8')
+    expectFlow('new-9', 'new-10')
+  })
+
+  it('keeps the target if saving a replacement link fails', async () => {
+    vi.mocked(api.updateFrame).mockRejectedValueOnce(new Error('save failed'))
+    copyFrames(flow())
+    replaceFramesWithClip('c', [db.get('a')!])
+    await settleSaves(editorSession())
+    expect([...db.keys()]).toEqual(['copied', 'a', 'b'])
+  })
+
+  it('finishes relinking even if deleting the replaced target fails on redo', async () => {
+    await undoReplacement()
+    vi.mocked(api.deleteFrame).mockRejectedValueOnce(new Error('offline'))
+    await redo()
+    expectFlow('new-4', 'new-5')
+    expect(db.has('new-3')).toBe(true)
+    await redo()
+    expect(db.has('new-3')).toBe(false)
+  })
+
+  it('rolls back a partial replacement and retries the full group on redo', async () => {
+    await undoReplacement()
+    const create = vi.mocked(api.createFrame).getMockImplementation()!
+    vi.mocked(api.createFrame).mockImplementationOnce(create).mockRejectedValueOnce(new Error('create failed'))
+    await redo()
+    expect([...db.keys()]).toEqual(['copied', 'b', 'new-3'])
+    await redo()
+    expectFlow('new-5', 'new-6')
+    expect(db.has('new-3')).toBe(false)
+  })
+
+  it('recovers links after failed saves on both duplicate and redo', async () => {
+    vi.mocked(api.updateFrame).mockRejectedValueOnce(new Error('offline'))
+    duplicateFrames(flow())
+    await undo()
+    vi.mocked(api.updateFrame).mockRejectedValueOnce(new Error('still offline'))
+    await redo()
+    await undo()
+    await redo()
+    expectFlow('new-5', 'new-6')
+  })
+
+  it('waits for a metadata-only echo to load before saving a copy', async () => {
+    const create = vi.mocked(api.createFrame).getMockImplementation()!
+    vi.mocked(api.createFrame).mockImplementation(async (...args) => {
+      const made = await create(...args)
+      const { html: _html, ...meta } = made
+      useStore.getState().upsertFrameMeta(meta)
+      return made
+    })
+    duplicateFrames(flow())
+    await vi.waitFor(() => expect(useStore.getState().pendingFrames['new-2']).toBe(true))
+    for (const id of ['new-1', 'new-2']) useStore.getState().upsertFrame(db.get(id)!)
+    await settleSaves(editorSession())
+    expectFlow('new-1', 'new-2')
+  })
+
+  it('waits for a stale page before relinking a redo', async () => {
+    duplicateFrames(flow())
+    await undo()
+    useStore.setState({ stalePages: { p: true } })
+    const replay = redo()
+    await vi.waitFor(() => expect(db.has('new-4')).toBe(true))
+    useStore.setState({ stalePages: {} })
+    await replay
+    expectFlow('new-3', 'new-4')
+  })
+
+  it('checks the saved copy version during cleanup when the target changes during relinking', async () => {
+    const update = vi.mocked(api.updateFrame).getMockImplementation()!
+    vi.mocked(api.updateFrame).mockImplementationOnce(async (...args) => {
+      const saved = await update(...args)
+      useStore.getState().upsertFrame({ ...db.get('a')!, updatedAt: 2 })
+      db.set(saved.id, { ...saved, updatedAt: 3, html: '<p>Teammate</p>' })
+      return saved
+    })
+    copyFrames(flow())
+    replaceFramesWithClip('c', [db.get('a')!])
+    await settleSaves(editorSession())
+    await undo()
+    expect(db.get('new-1')?.html).toBe('<p>Teammate</p>')
+    expect(db.has('a')).toBe(true)
+  })
+
+  it.each(['undo', 'redo'])(
+    'can clean up a failed replacement on the next %s even if the first cleanup failed',
+    async (direction) => {
+      await undoReplacement()
+      vi.mocked(api.updateFrame).mockRejectedValueOnce(new Error('offline'))
+      vi.mocked(api.deleteFrame).mockRejectedValueOnce(new Error('offline'))
+      await redo()
+      expect([...db.keys()]).toEqual(['copied', 'b', 'new-3', 'new-4'])
+      if (direction === 'undo') {
+        await undo()
+        expect(db.has('new-4')).toBe(false)
+      }
+      await redo()
+      expectFlow('new-6', 'new-7')
+      expect(db.has('new-4')).toBe(false)
+      await undo()
+      expect([...db.keys()]).toEqual(['copied', 'b', 'new-8'])
+    },
+  )
+
+  it('remaps surviving targets by source ID when a create fails', async () => {
+    failCreates = 1
+    duplicateFrames([frame('outside', 0), ...flow()])
+    await settleSaves(editorSession())
+    expectFlow('new-1', 'new-2')
   })
 })
 

@@ -57,7 +57,13 @@ const { forgetKeptTemplates, lostUsePlaceholder, reviveLostUses } = await import
 const { renderStamp, stampCurrent } = await import('../server/styleVersion.ts')
 const { transaction } = await import('../server/journal.ts')
 const { runOperation, usage } = await import('../server/workBudget.ts')
+const { newElementId, withIdStream } = await import('../shared/elementId.ts')
+const { readStored } = await import('../shared/frameWake.ts')
 const { canvasPages } = await import('../shared/pages.ts')
+
+/* the canvases stay in memory, as with someone in their room (their rows are not in this stand-in
+   database): only their pages leave when idle */
+store.setRoomOpen(() => true)
 type ComponentDef = import('../shared/components.ts').ComponentDef
 
 rows.atRest = (canvasId, html) => restingHtml(html, store.getComponents(canvasId))
@@ -215,6 +221,47 @@ describe('a frame at rest', () => {
     expect(stored).toContain('<ul><li>one</li></ul>')
   })
 
+  it('draws nothing from a command’s id stream when it renders a nested instance, or reads a frame', () => {
+    /* a canvas actor reads a frame from storage while a command runs, the server reads it from
+       memory: what a read mints must not move the command's stream along */
+    const { canvas, frame } = setup()
+    const page = frame('<doop-use component="Card" title="T"></doop-use>')
+    const stored = atRest(page.id)
+    const first = (read?: () => unknown) =>
+      withIdStream('seed', () => {
+        read?.()
+        return newElementId()
+      })
+    expect(first(() => awake(canvas.id, stored))).toBe(first())
+    expect(first(() => readStored(stored, defsOf(canvas.id), 'test'))).toBe(first())
+    /* working out the stored form neither */
+    expect(first(() => restingHtml(html(page.id), defsOf(canvas.id)))).toBe(first())
+    /* a restore's read of its version is the command's own: it may draw, on both hosts */
+    expect(readStored(stored, defsOf(canvas.id), 'test', { ownIds: true }).html).toBe(awake(canvas.id, stored))
+  })
+
+  it('derives a keyless nested instance’s id from where it sits, drawing nothing', () => {
+    /* a main saved before nested uses were keyed: its <doop-use> wears no part key */
+    const { canvas, frame } = setup()
+    const page = frame('<doop-use component="Card" title="T"></doop-use>')
+    const stored = atRest(page.id)
+    const keyless = defsOf(canvas.id).map((each) =>
+      each.name === 'Card'
+        ? { ...each, template: each.template.replace(/(<doop-use\b[^>]*?) data-doop-part="[a-z]{4}"/g, '$1') }
+        : each,
+    )
+    expect(keyless.find((each) => each.name === 'Card')!.template).toMatch(/<doop-use(?![^>]*data-doop-part)/)
+    const read = () =>
+      withIdStream('seed', () => {
+        const woken = wakingHtml(stored, keyless, 'test')
+        return { woken, next: newElementId() }
+      })
+    const once = read()
+    expect(once.next).toBe(withIdStream('seed', () => newElementId()))
+    expect(read().woken).toBe(once.woken)
+    expect(instanceIds(once.woken, def(canvas.id, 'Button').id)).toHaveLength(1)
+  })
+
   it('leaves a reference alone that is text of an attribute: rewritten children holding a nested instance', () => {
     const { canvas, frame } = setup()
     const page = frame('<doop-use component="Card" title="T"></doop-use>')
@@ -333,6 +380,9 @@ describe('a frame at rest', () => {
     expect(awake(canvas.id, compact)).toBe(html(page.id))
     unstubAllEnvs()
     expect(storesCompactly(canvas)).toBe(true)
+    /* a canvas on an actor keeps its frames there by the same rule (server/actorFrames.ts) */
+    const onActor = { ...canvas, frameStore: 'actor' as const }
+    expect(storesCompactly(onActor)).toBe(true)
   })
 })
 
@@ -593,7 +643,7 @@ describe('what reading and storing cost', () => {
     await store.load(canvas.id)
     unstubAllEnvs()
     /* the page is read, the frame's reference kept as a placeholder, and nothing is stored for it */
-    expect(logged.mock.calls.join('\n')).toContain('reading it failed')
+    expect(logged.mock.calls.join('\n')).toContain('component_render_failed')
     expect(html(page.id)).toContain(DOOP_ATTR.lostUse)
     expect(rows.frames.get(page.id)).toBe(row)
     expect(restingHtml(html(page.id), defsOf(canvas.id))).toBe(row)

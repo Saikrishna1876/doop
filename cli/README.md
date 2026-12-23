@@ -18,7 +18,7 @@ doop link "Onboarding v2"           # a canvas name, id or URL; --create "Name" 
 doop pull                           # frames -> designs/*.html, components -> designs/components/
 # edit the files
 doop push                           # changed files -> the canvas, live for everyone watching
-doop screenshot designs/hero.html   # prints the path of a PNG
+doop screenshot designs/hero.html   # prints the path to the frame JPEG
 doop wait                           # blocks until a person leaves feedback or a comment
 ```
 

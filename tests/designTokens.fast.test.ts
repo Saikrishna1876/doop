@@ -11,6 +11,8 @@ import {
   tokensCss,
   tokensMarkdown,
   tokensTailwind,
+  tokenDependencyNames,
+  tokenReaders,
   tokenLabel,
   tokensUsedBy,
   usesToken,
@@ -120,6 +122,47 @@ describe('values and aliases', () => {
     const loop = [token('--a', 'color', 'var(--b)'), token('--b', 'color', 'var(--a)')]
     expect(resolveToken(loop, '--a')).toBeNull()
     expect(resolveToken(TOKENS, '--missing')).toBeNull()
+  })
+})
+
+describe('token dependencies', () => {
+  it('matches a cold rebuild after in-place edits, rollback, rename, removal and recreation', () => {
+    const edge = token('--edge', 'color', 'var(--brand)', 0, { themes: { dark: 'var(--brand)' } })
+    const brand = token('--brand', 'color', 'var(--ink)')
+    const tokens = [edge, brand]
+    const css = 'var(--edge)'
+    const check = (names: string[], consumers: string[]) => {
+      const cold = structuredClone(tokens)
+      expect(tokenDependencyNames(css, tokens)).toEqual(new Set(names))
+      expect(tokenDependencyNames(css, tokens)).toEqual(tokenDependencyNames(css, cold))
+      expect(tokenReaders(tokens, '--brand').map((t) => t.name)).toEqual(consumers)
+      expect(tokenReaders(tokens, '--brand')).toEqual(tokenReaders(cold, '--brand'))
+      expect(tokensUsedBy(css, tokens)).toEqual(tokensUsedBy(css, cold))
+    }
+    check(['--edge', '--brand', '--ink'], ['--edge'])
+    edge.value = 'red'
+    check(['--edge', '--brand', '--ink'], ['--edge'])
+    edge.themes!.dark = 'blue'
+    check(['--edge'], [])
+    edge.themes!.dark = 'var(--brand)'
+    check(['--edge', '--brand', '--ink'], ['--edge'])
+    brand.name = '--accent'
+    check(['--edge', '--brand'], ['--edge'])
+    tokens.pop()
+    check(['--edge', '--brand'], ['--edge'])
+    tokens.push(token('--brand', 'color', 'var(--edge)'))
+    check(['--edge', '--brand'], ['--edge'])
+    tokens.shift()
+    check(['--edge'], [])
+  })
+
+  it('isolates resource lists and excludes malformed references and indirect users from renames', () => {
+    const a = [token('--top', 'color', 'var(--middle)'), token('--middle', 'color', 'var(--ink, red)')]
+    const b = [token('--middle', 'color', 'var(--ink.invalid)')]
+    expect(tokenReaders(a, '--ink')).toEqual([a[1]])
+    expect(tokenReaders(b, '--ink')).toEqual([])
+    expect(tokenReaders(a, '--ink')).toEqual([a[1]])
+    expect(tokenDependencyNames('var(--top)', a)).toEqual(new Set(['--top', '--middle', '--ink']))
   })
 })
 

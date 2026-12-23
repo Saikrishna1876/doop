@@ -15,6 +15,7 @@ vi.mock('../server/db/persist.ts', async (importOriginal) => ({
 
 import { buildMcpServer } from '../server/mcp.ts'
 import { LayerNotFoundError } from '../server/layerExport.ts'
+import { previewOf } from '../server/chatgptApp.ts'
 import { cachedCapture, getImage } from '../server/previews.ts'
 import { bumpStyle, tokenDependency } from '../server/styleVersion.ts'
 import { store } from '../server/store.ts'
@@ -23,9 +24,12 @@ const ownerId = 'test-owner-id'
 const canvasId = 'shot-canvas'
 let frame: Frame
 
+let seq = 0
+
 beforeEach(() => {
   frame = {
-    id: crypto.randomUUID(),
+    /* a frame of its own per test: the image cache outlives a test */
+    id: `shot-frame-${seq++}`,
     pageId: `${canvasId}:page1`,
     canvasId,
     name: 'Hero',
@@ -42,8 +46,12 @@ beforeEach(() => {
   mocks.renderFrame.mockReset()
 })
 
-async function screenshot(args: Record<string, unknown> = {}, clientName?: string) {
-  const server = buildMcpServer('Test Owner', ownerId, clientName)
+function screenshot(finishAnimations?: boolean, delay_ms?: number) {
+  return callScreenshot({ finish_animations: finishAnimations, delay_ms })
+}
+
+async function callScreenshot(args: Record<string, unknown>) {
+  const server = buildMcpServer('Test Owner', ownerId, 'ChatGPT')
   const client = new Client({ name: 'screenshot-cache-test', version: '1.0.0' })
   const [a, b] = InMemoryTransport.createLinkedPair()
   await server.connect(b)
@@ -59,61 +67,124 @@ async function screenshot(args: Record<string, unknown> = {}, clientName?: strin
   }
 }
 
-const textOf = (result: Awaited<ReturnType<typeof screenshot>>) =>
-  (result.content as Array<{ text?: string }>).map((c) => c.text ?? '').join('\n')
+/** The `/i/` request the preview card makes for this frame, read off its `image_url` as the
+ *  route reads it. */
+function cardRequest(ip: string) {
+  const url = new URL(previewOf({ id: canvasId, name: 'Shots' }, [frame]).frames[0]!.image_url)
+  expect(url.pathname).toBe(`/i/${frame.id}.jpg`)
+  expect(url.searchParams.get('v')).toBe(String(frame.updatedAt))
+  expect(url.searchParams.has('card')).toBe(true)
+  return {
+    ext: 'jpg' as const,
+    scale: Number(url.searchParams.get('scale')),
+    quality: Number(url.searchParams.get('quality')),
+    preview: false,
+    card: true,
+    ip,
+    isAuthenticated: () => Promise.resolve(false),
+  }
+}
 
-const request = (ip: string) => ({
-  ext: 'png' as const,
-  scale: 1 as const,
-  quality: 90,
-  preview: false,
-  ip,
-  isAuthenticated: () => Promise.resolve(false),
+type ImageBlock = { type: string; mimeType?: string; data?: string }
+
+it('returns a JPEG, and the preview card’s load after it is a cached serve', async () => {
+  mocks.renderFrame.mockResolvedValue(Buffer.from('first'))
+  const result = await callScreenshot({ element_id: '  ', selector: '' })
+  expect(result.structuredContent).toBeDefined()
+  expect(result.isError).toBeFalsy()
+  const [image] = result.content as ImageBlock[]
+  expect(image).toEqual({ type: 'image', mimeType: 'image/jpeg', data: Buffer.from('first').toString('base64') })
+  expect(mocks.renderFrame).toHaveBeenCalledWith(expect.anything(), 1, expect.objectContaining({ type: 'jpeg' }))
+  expect(await getImage(frame, cardRequest('ip-a'))).toEqual({ status: 'ok', buf: Buffer.from('first') })
+  expect(mocks.renderFrame).toHaveBeenCalledTimes(1)
 })
 
-it('primes the image cache so the preview card’s load is a free cached serve', async () => {
-  mocks.renderFrame.mockResolvedValue(Buffer.from('first'))
-  const result = await screenshot({ element_id: '  ', selector: '' }, 'ChatGPT')
-  expect(result.isError).toBeFalsy()
-  expect(result.structuredContent).toBeDefined()
-  expect(await getImage(frame, request('ip-a'))).toEqual({ status: 'ok', buf: Buffer.from('first') })
-  expect(mocks.renderFrame).toHaveBeenCalledTimes(1)
+it('links to the frame instead of requesting a different still when the first shot is natural', async () => {
+  mocks.renderFrame.mockResolvedValueOnce(Buffer.from('natural')).mockResolvedValueOnce(Buffer.from('settled'))
+  const natural = await screenshot(false)
+  expect(natural.structuredContent).toMatchObject({
+    frames: [{ image_url: '', url: expect.stringContaining(`?frame=${frame.id}`) }],
+  })
+  expect(natural.content).toContainEqual(
+    expect.objectContaining({ type: 'image', data: Buffer.from('natural').toString('base64') }),
+  )
+  const settled = await screenshot()
+  expect(settled.structuredContent).toMatchObject({ frames: [{ image_url: expect.stringContaining('&card') }] })
+  expect(mocks.renderFrame).toHaveBeenCalledTimes(2)
 })
 
 it.each([0, 1500, 10_000])('captures after %i ms without replacing the ordinary preview', async (delay) => {
   mocks.renderFrame.mockResolvedValueOnce(Buffer.from('ordinary')).mockResolvedValue(Buffer.from('timed'))
   await screenshot()
-  const result = await screenshot({ delay_ms: delay })
+  const result = await screenshot(undefined, delay)
   expect(result.isError).toBeFalsy()
   expect(result.content).toContainEqual(
     expect.objectContaining({ type: 'image', data: Buffer.from('timed').toString('base64') }),
   )
-  expect(mocks.renderFrame).toHaveBeenLastCalledWith(expect.objectContaining({ id: frame.id }), 1, { delayMs: delay })
-  expect(await getImage(frame, request('ip-c'))).toEqual({ status: 'ok', buf: Buffer.from('ordinary') })
+  expect(mocks.renderFrame).toHaveBeenLastCalledWith(
+    expect.objectContaining({ id: frame.id }),
+    1,
+    expect.objectContaining({ delayMs: delay, finishAnimations: false }),
+  )
+  expect(await getImage(frame, cardRequest('ip-c'))).toEqual({ status: 'ok', buf: Buffer.from('ordinary') })
   expect(mocks.renderFrame).toHaveBeenCalledTimes(2)
 })
 
 it.each([-1, 0.5, 10_001])('rejects delay_ms of %s before starting a render', async (delay) => {
-  expect((await screenshot({ delay_ms: delay })).isError).toBe(true)
+  expect((await screenshot(undefined, delay)).isError).toBe(true)
   expect(mocks.renderFrame).not.toHaveBeenCalled()
 })
 
-it('gives each embedded card its own timed PNG without triggering another render', async () => {
+it('gives each embedded card its own timed JPEG without triggering another render', async () => {
   const capture = async (label: string) => {
     mocks.renderFrame.mockResolvedValueOnce(Buffer.from(label))
-    const result = await screenshot({ delay_ms: 1500 }, 'ChatGPT')
+    const result = await screenshot(undefined, 1500)
     const { frames } = result.structuredContent as { frames: { image_url: string }[] }
     const url = new URL(frames[0]!.image_url)
-    expect(url.pathname).toBe(`/i/${frame.id}.png`)
+    expect(url.pathname).toBe(`/i/${frame.id}.jpg`)
     return url.searchParams.get('capture')!
   }
   const first = await capture('first')
   const second = await capture('second')
   expect(await cachedCapture(frame, first)).toEqual(Buffer.from('first'))
   expect(await cachedCapture(frame, second)).toEqual(Buffer.from('second'))
-  expect(cachedCapture({ ...frame, updatedAt: 2 }, first)).toBeUndefined()
+  expect(await cachedCapture({ ...frame, updatedAt: 2 }, first)).toBeUndefined()
   expect(mocks.renderFrame).toHaveBeenCalledTimes(2)
 })
+
+it('can explicitly finish animations after a timed wait', async () => {
+  mocks.renderFrame.mockResolvedValue(Buffer.from('timed'))
+  await screenshot(true, 1500)
+  expect(mocks.renderFrame).toHaveBeenCalledWith(
+    expect.anything(),
+    1,
+    expect.objectContaining({ delayMs: 1500, finishAnimations: true }),
+  )
+})
+
+it('takes a fresh natural screenshot without reading or replacing the settled one', async () => {
+  mocks.renderFrame.mockResolvedValueOnce(Buffer.from('settled')).mockResolvedValue(Buffer.from('natural'))
+  await screenshot()
+  await screenshot(false)
+  await screenshot(false)
+  await screenshot(true)
+  expect(mocks.renderFrame.mock.calls.map((call) => call[2].finishAnimations)).toEqual([true, false, false])
+  expect(await getImage(frame, cardRequest('ip-motion'))).toEqual({ status: 'ok', buf: Buffer.from('settled') })
+})
+
+it('does not render an unchanged frame again, and renders an edited one', async () => {
+  mocks.renderFrame.mockResolvedValue(Buffer.from('shot'))
+  await screenshot()
+  await screenshot()
+  expect(mocks.renderFrame).toHaveBeenCalledTimes(1)
+  frame.html = '<p>two</p>'
+  frame.updatedAt = 2
+  await screenshot()
+  expect(mocks.renderFrame).toHaveBeenCalledTimes(2)
+})
+
+const textOf = (result: Awaited<ReturnType<typeof screenshot>>) =>
+  (result.content as Array<{ text?: string }>).map((c) => c.text ?? '').join('\n')
 
 it.each(['frame', 'token'])('rejects stale pixels after a mid-render %s edit', async (edit) => {
   frame.html = '<p style="color:var(--brand)">one</p>'
@@ -127,7 +198,7 @@ it.each(['frame', 'token'])('rejects stale pixels after a mid-render %s edit', a
   })
   mocks.renderFrame.mockResolvedValue(Buffer.from('fresh'))
   await screenshot()
-  expect(await getImage(frame, request('ip-b'))).toEqual({ status: 'ok', buf: Buffer.from('fresh') })
+  expect(await getImage(frame, cardRequest('ip-b'))).toEqual({ status: 'ok', buf: Buffer.from('fresh') })
   expect(mocks.renderFrame).toHaveBeenCalledTimes(2)
 })
 
@@ -138,22 +209,20 @@ it.each([
 ] as const)('returns a crop for %o without priming the whole-frame cache', async (args, layer) => {
   frame.html = '<div data-doop-id="card01" class="note">hi</div>'
   mocks.renderFrame.mockResolvedValueOnce(Buffer.from('crop')).mockResolvedValue(Buffer.from('whole'))
-  const result = await screenshot(args, 'ChatGPT')
+  const result = await callScreenshot(args)
   expect(result.isError).toBeFalsy()
-  expect(mocks.renderFrame).toHaveBeenCalledWith(expect.anything(), 1, {
-    layer,
-    delayMs: 'delay_ms' in args ? args.delay_ms : undefined,
-  })
+  const delayMs = 'delay_ms' in args ? args.delay_ms : undefined
+  expect(mocks.renderFrame.mock.lastCall?.[2]).toMatchObject({ type: 'jpeg', layer, delayMs })
   expect(result.structuredContent).toBeUndefined()
   expect(textOf(result)).toContain('Screenshot of element')
-  expect(await getImage(frame, request('ip-c'))).toEqual({ status: 'ok', buf: Buffer.from('whole') })
+  expect(await getImage(frame, cardRequest('ip-c'))).toEqual({ status: 'ok', buf: Buffer.from('whole') })
 })
 
 it.each([
   [{ element_id: 'card01', selector: '.note' }, 'at most one'],
   [{ element_id: 'zzzzzz' }, 'zzzzzz'],
 ] as const)('rejects %o before rendering', async (args, message) => {
-  const result = await screenshot(args, 'ChatGPT')
+  const result = await callScreenshot(args)
   expect(result.isError).toBe(true)
   expect(textOf(result)).toContain(message)
   expect(mocks.renderFrame).not.toHaveBeenCalled()
@@ -161,7 +230,7 @@ it.each([
 
 it('says so plainly when the named element is not in the render', async () => {
   mocks.renderFrame.mockRejectedValue(new LayerNotFoundError('no element matches .missing'))
-  const result = await screenshot({ selector: '.missing' })
+  const result = await callScreenshot({ selector: '.missing' })
   expect(result.isError).toBe(true)
   expect(textOf(result)).toContain('no element matches .missing')
 })

@@ -380,7 +380,43 @@ describe('PATCH /api/comments/:id/anchor', () => {
   })
 })
 
-it('retains the element placement across a server restart', async () => {
+describe('PATCH /api/comments/:id', () => {
+  it('updates the author’s comment and reply in place for another person, with no new activity', async () => {
+    const author = await new Client(server).signUp('author@test.dev', 'Author')
+    const member = await owner.post(`/api/canvases/${canvasId}/members`, { email: 'author@test.dev', role: 'comment' })
+    expect(member.status).toBe(200)
+    const root = await (
+      await author.post(`/api/canvases/${canvasId}/comments`, { pageId, x: 4, y: 5, text: '@Owner 24px' })
+    ).json()
+    const reply = await (await author.post(`/api/comments/${root.id}/replies`, { text: 'Another typo' })).json()
+    const path = `/api/comments/${root.id}`
+    expect((await owner.patch(path, { text: '@Owner 99px' })).status).toBe(403)
+    expect((await stranger.patch(path, { text: '@Owner 99px' })).status).toBe(403)
+    expect((await author.patch(path, { text: '  ' })).status).toBe(400)
+    for (const text of ['42px', '@Author 42px', '@Owner @doop 42px', '@Owner @@designer', '@Owner @Owner']) {
+      expect(await (await author.patch(path, { text })).json()).toMatchObject({ error: 'mentions_changed' })
+    }
+    const room = await listen(owner)
+    try {
+      const edited = await (await author.patch(path, { text: ' @Owner 42px ', x: 20 })).json()
+      expect(edited).toMatchObject({ ...root, text: '@Owner 42px', editedAt: expect.any(Number) })
+      expect((await author.patch(path, { text: '@Owner stale' })).status).toBe(409)
+      expect(await (await author.patch(path, { text: edited.text, editedAt: edited.editedAt })).json()).toEqual(edited)
+      const corrected = await (await author.patch(`/api/comments/${reply.id}`, { text: 'Fixed' })).json()
+      expect(corrected).toMatchObject({ ...reply, text: 'Fixed', editedAt: expect.any(Number) })
+      await until(() => room.messages.filter((m) => m.type === 'comment').length === 2)
+      expect(room.messages.filter((m) => m.type === 'comment').map((m) => m.comment)).toEqual([edited, corrected])
+      expect(room.messages.some((m) => m.type === 'activity')).toBe(false)
+    } finally {
+      room.close()
+    }
+    await owner.post(`${path}/resolve`, {})
+    expect((await author.patch(`/api/comments/${reply.id}`, { text: 'Closed' })).status).toBe(403)
+    await owner.delete(`/api/canvases/${canvasId}/members/${root.fromUserId}`)
+  })
+})
+
+it('retains the element placement and edits across a server restart', async () => {
   const frame = await (
     await owner.post(`/api/canvases/${canvasId}/frames`, {
       name: 'Persisted',
@@ -398,11 +434,17 @@ it('retains the element placement across a server restart', async () => {
       elementOrigin: { x: 10, y: 20 },
     })
   ).json()
+  const edited = await (await owner.patch(`/api/comments/${root.id}`, { text: 'Corrected point' })).json()
+  expect(edited).toMatchObject({ ...root, text: 'Corrected point', editedAt: expect.any(Number) })
   /* the comment's row is written beside the answer, not before it */
   await server.settleWrites()
   const { dataDir, port } = server
   await server.stop({ keepData: true })
   server = await startServer({ PORT: String(port), RESIDENT_TASK_LIMIT: '0' }, dataDir)
+  const restored = await (
+    await owner.patch(`/api/comments/${root.id}`, { text: edited.text, editedAt: edited.editedAt })
+  ).json()
+  expect(restored).toEqual(edited)
   const reply = await (await owner.post(`/api/comments/${root.id}/replies`, { text: 'After restart' })).json()
   expect(reply).toMatchObject({ elementId: root.elementId, x: 45, y: 67, elementOrigin: { x: 10, y: 20 } })
 }, 70_000)

@@ -1,4 +1,11 @@
-import { isLayerLocked, isStandalonePick, standaloneDocument, standaloneSelector } from './layerTargets'
+import {
+  linkedLayers,
+  linkedDrop,
+  isLayerLocked,
+  isStandalonePick,
+  standaloneDocument,
+  standaloneSelector,
+} from './layerTargets'
 import type { StackRoom } from './layerTransfers'
 import { beginMutation } from './editorMutation'
 import { editorSession } from './editorSession'
@@ -53,7 +60,14 @@ import {
 } from './layers'
 import { DOOP_ATTR } from '../../shared/doopAttrs'
 
-export { isLayerLocked, isStandalonePick, standaloneDocument, standaloneSelector, takesLayers } from './layerTargets'
+export {
+  linkedLayers,
+  isLayerLocked,
+  isStandalonePick,
+  standaloneDocument,
+  standaloneSelector,
+  takesLayers,
+} from './layerTargets'
 export { detachLayer, transferLayer, transferLayers, type StackRoom } from './layerTransfers'
 
 /* ---- element edits shared by the Layers rail and the element panel ---- */
@@ -115,7 +129,7 @@ export function renameLayer(frameId: string, selector: string, value: string) {
       useStore.getState().pushNotice(t('panels.layersRenameChanged'))
       return
     }
-    if (isLayerLocked(frame, selector)) return
+    if (isLayerLocked(frame, selector) || linkedLayers(frame, [selector]) === 'internal') return
     const before = elementName(frame.html, selector)
     if (before === name) return
     /* the element's identity for undo and redo: the id it wears, else one
@@ -160,6 +174,8 @@ export function setFramesLocked(frames: Frame[], locked: boolean) {
 /** Set or clear the own lock of every element as one undo step; false when
  *  any selector no longer resolves. */
 function setLayersLocked(frame: Frame, selectors: string[], locked: boolean): boolean {
+  // A saved child lock prevents reset and detach. Allow clearing it.
+  if (locked && linkedLayers(frame, selectors) === 'internal') return false
   let html = frame.html
   // A lock is an attribute, so the positional paths hold between steps.
   for (const selector of selectors) {
@@ -208,6 +224,7 @@ export function deleteLayer(frame: Frame, selector: string): boolean {
  *  element's context menu, the Layers rail), rather than leaving an empty,
  *  invisible frame on the canvas. */
 export function deleteLayers(frame: Frame, selectors: string[]): boolean {
+  if (linkedLayers(frame, selectors) === 'internal') return false
   if (selectors.some((selector) => isLayerLocked(frame, selector))) return false
   const store = useStore.getState()
   const standalone = standaloneSelector(frame)
@@ -278,7 +295,7 @@ export function nudgeSelection(dx: number, dy: number): boolean {
   if (!picked) return false
   const frame = s.canvas?.frames.find((f) => f.id === picked.frameId)
   if (!frame || isCanvasElementHtml(frame.html)) return false
-  if (frame.locked) return true
+  if (frame.locked || linkedLayers(frame, pickedSelectors(s))) return true
   void nudgeElements(frame.id, pickedSelectors(s), dx, dy)
   return true
 }
@@ -287,6 +304,7 @@ export function nudgeSelection(dx: number, dy: number): boolean {
  *  the copies were made from the pick, the copies become the pick: the
  *  originals' positional paths would now point at shifted elements. */
 export function duplicateLayers(frame: Frame, selectors: string[]) {
+  if (linkedLayers(frame, selectors) === 'internal') return
   if (frame.locked || selectors.some((selector) => isLayerLocked(frame, selector))) return
   /* a standalone element's shape is the element: its copy is a second
      element on the canvas, not a second shape inside its shell */
@@ -391,6 +409,7 @@ export function setLayerHidden(frame: Frame, selector: string, hidden: boolean):
 /** Hide or show every element as one undo step; false when any selector no
  *  longer resolves. */
 export function setLayersHidden(frame: Frame, selectors: string[], hidden: boolean): boolean {
+  if (linkedLayers(frame, selectors) === 'internal') return false
   const html = setElementsHidden(frame.html, selectors, hidden)
   if (html === null) return false
   if (html !== frame.html) saveFrameHtml(frame, html)
@@ -411,7 +430,7 @@ export function formatSelectionText(command: TextFormatCommand): boolean {
   if (!picked) return false
   const frame = s.canvas?.frames.find((f) => f.id === picked.frameId)
   if (!frame) return false
-  if (frame.locked) return true
+  if (frame.locked || linkedLayers(frame, pickedSelectors(s))) return true
   const selectors = pickedSelectors(s)
   formatElementText(picked.frameId, selectors, command)
     .then((after) => {
@@ -469,7 +488,8 @@ function commitMove(frame: Frame, moved: MovedElement | null): boolean {
 
 /** Drop the element next to, or into, another; false when nothing moved. */
 function moveLayer(frame: Frame, selector: string, target: DropTarget, flow?: FlowPlacement): boolean {
-  if (isLayerLocked(frame, selector)) return false
+  if (isLayerLocked(frame, selector) || linkedLayers(frame, [selector]) === 'internal') return false
+  if (linkedDrop(frame, target)) return false
   return commitMove(frame, moveElement(frame.html, selector, target, flow))
 }
 
@@ -499,7 +519,9 @@ export function dropLayers(
 ): boolean {
   const frame = useStore.getState().canvas?.frames.find((f) => f.id === pressed.id)
   if (!frame || frame.html !== pressed.html) return false
+  if (linkedLayers(frame, selectors) === 'internal') return false
   if (selectors.some((selector) => isLayerLocked(frame, selector))) return false
+  if (linkedDrop(frame, target)) return false
   const moved = moveElements(frame.html, selectors, target, flows)
   if (!moved) return false
   saveFrameHtml(frame, moved.html)
@@ -515,10 +537,16 @@ export function dropLayers(
  *  original, which is the one the copy is moved in. */
 export function dropLayerCopy(pressed: Frame, selector: string, target: DropTarget, flow?: FlowPlacement): boolean {
   const frame = useStore.getState().canvas?.frames.find((f) => f.id === pressed.id)
-  if (!frame || frame.html !== pressed.html || isLayerLocked(frame, selector)) return false
+  if (
+    !frame ||
+    frame.html !== pressed.html ||
+    isLayerLocked(frame, selector) ||
+    linkedLayers(frame, [selector]) === 'internal'
+  )
+    return false
   const duplicated = styledCopy(frame.html, selector)
   const copy = duplicated?.selector
-  if (!duplicated || !copy) return false
+  if (!duplicated || !copy || linkedDrop({ html: duplicated.html }, target)) return false
   /* the copy takes room in the flow right after the original, so a drag
      that ends on that room is no move: the copy stays there */
   const moved =
@@ -709,7 +737,7 @@ function withoutElementIds(markup: string): string {
 
 /** Step the element one layer up (-1) or down (1) among its siblings. */
 export function shiftLayer(frame: Frame, selector: string, dir: -1 | 1): boolean {
-  if (isLayerLocked(frame, selector)) return false
+  if (isLayerLocked(frame, selector) || linkedLayers(frame, [selector]) === 'internal') return false
   return commitMove(frame, shiftElement(frame.html, selector, dir))
 }
 
@@ -717,6 +745,7 @@ export function shiftLayer(frame: Frame, selector: string, dir: -1 | 1): boolean
  *  siblings, one undo step; the pick follows them. False when any is
  *  locked or nothing could move. */
 export function reorderLayers(frame: Frame, selectors: string[], move: ReorderMove): boolean {
+  if (linkedLayers(frame, selectors) === 'internal') return false
   if (!selectors.length || selectors.some((sel) => isLayerLocked(frame, sel))) return false
   const moved = reorderElements(frame.html, selectors, move)
   if (!moved) return false

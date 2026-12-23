@@ -8,4 +8,6 @@ export const ui = {
   selectedOf: '{count} of {total} selected',
   errorTitle: 'This couldn’t be shown',
   errorRetry: 'Retry',
+  selectionOverLimit: ' — {count} at most',
+  selectionCapped: ' — stopped at the limit of {count}',
 } as const

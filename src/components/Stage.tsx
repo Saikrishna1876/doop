@@ -1,6 +1,8 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { roleOf, toolAllowed, useStore } from '../lib/store'
 import { useCamera, type Viewport } from '../lib/camera'
+import { CanvasViews } from '../lib/canvasViews'
+import { editorViews } from '../lib/editorSession'
 import { usePaper, type Paper } from '../lib/paper'
 import { roleAllows } from '../../shared/canvasRole'
 import { onViewCommand } from '../lib/viewMenu'
@@ -21,7 +23,9 @@ import { canvasPages, framePageId } from '../../shared/pages'
 import { FlowOverlay } from './FlowOverlay'
 import { PrototypeOverlay } from './PrototypeOverlay'
 import { PrototypeAnchorPreview } from './PrototypeAnchorPreview'
+import { clientIntegrations } from '../integrations'
 import { GhostFrames } from './GhostFrames'
+import { DoopMark } from './Logo'
 import { Cursors } from './Cursors'
 import { FollowFrame } from './FollowFrame'
 import {
@@ -40,6 +44,7 @@ import { isMenuTarget, isTypingTarget, MOD_KEY, pressedKey } from '../lib/keys'
 import { cn } from '../lib/utils'
 import { commentCursorStyle } from '../lib/commentCursor'
 import { hasFrameClip, pasteFrameAtScreen } from '../lib/frameClipboard'
+import { hasElementClip, pasteLayersOnCanvas } from '../lib/elementClipboard'
 import { MenuHint } from './ui/menu'
 import { ContextMenuArea, ContextMenuContent, ContextMenuItem, useContextMenu } from './ui/context-menu'
 import { Toolbar, ToolbarButton, ToolbarDivider, ToolbarHighlight } from './ui/toolbar'
@@ -64,16 +69,14 @@ import { useCanvasDrawing } from './CanvasDrawing'
 import { CommentThreadLayer, FrameLabelLayer, FramePopoverLayer } from './FrameLabelLayer'
 import { pixelGridLines } from './PixelGrid'
 import { visibleFrameZoom } from '../lib/visibleFrameZoom'
-import { FRAME_DOCUMENTS_TAKE_ZOOM_AS_DENSITY, layoutZoomFor, MAX_ZOOM } from '../lib/layoutZoom'
+import { FRAME_DOCUMENTS_TAKE_ZOOM_AS_DENSITY, layoutZoomFor, MAX_ZOOM, MIN_ZOOM } from '../lib/layoutZoom'
 import { useHoldAnimationsWhileZooming } from '../hooks/use-hold-animations'
 import { useParkedFrames } from '../hooks/use-parked-frames'
 import { useT, type PlainMessageKey } from '../lib/i18n'
 import { NO_INSETS, fitBox, fitColumnStart, type StageInsets } from '../lib/viewFit'
 import { spaceWouldScroll } from '../lib/spaceScroll'
+import { useCameraHover } from './stage/useCameraHover'
 import { useStageGestures } from './stage/useStageGestures'
-
-const MIN_ZOOM = 0.08
-const MAX_PAGE_CAMERAS = 64
 
 /* The Comment tool's cursor wins over everything under the stage — frames
    included, like the Hand tool's grab — except inside the comment UI itself
@@ -182,11 +185,43 @@ function paperStyle(paper: Paper): CSSProperties {
   return paper.background ? { background: paper.background } : {}
 }
 
+/** A slow join can run straight into a wait for the first page. Keep one
+ *  delay and one label until the stage has something it can show. */
+function StageLoading({ opening, area }: { opening: boolean; area: StageInsets }) {
+  const t = useT()
+  const [loadingCanvas] = useState(opening)
+  const [visible, setVisible] = useState(false)
+  useEffect(() => {
+    const timer = window.setTimeout(() => setVisible(true), 200)
+    return () => window.clearTimeout(timer)
+  }, [])
+  if (!visible) return null
+  const label = loadingCanvas ? t('stage.canvasLoading') : t('stage.pageLoading')
+  return (
+    <div className="pointer-events-none absolute grid place-items-center" style={area}>
+      <div
+        role="status"
+        data-page-loading
+        className="flex flex-col items-center gap-[7px] rounded-control bg-canvas px-3 py-2 text-body text-ink-soft motion-safe:animate-[fade-in_140ms_ease-out]"
+      >
+        {/* The menu's 14px mark plus a pixel of headroom for the dot's hop. */}
+        <DoopMark animated size={15} className="block" />
+        {/* Reveal the dots without moving the label or changing the live region's text. */}
+        <span className="whitespace-nowrap">
+          {label.replace(/…$/, '')}
+          <span className="inline-block motion-safe:animate-[loading-dots_1.2s_steps(3,jump-start)_infinite]">…</span>
+        </span>
+      </div>
+    </div>
+  )
+}
+
 export function Stage({
   onAddFrame,
   insets = NO_INSETS,
   bounds,
   docked = false,
+  panelShortcuts,
   hideTools = false,
 }: {
   onAddFrame: () => void
@@ -199,6 +234,8 @@ export function Stage({
   bounds?: StageInsets
   /** the panels are docked, so the tool rail is a full-height column too */
   docked?: boolean
+  /** The collapsed panel's three shortcuts share the desktop tool column. */
+  panelShortcuts?: React.ReactNode
   hideTools?: boolean
 }) {
   const ref = useRef<HTMLDivElement>(null)
@@ -233,7 +270,7 @@ export function Stage({
   )
   const drawing = useCanvasDrawing(ref)
   const worldRef = useRef<HTMLDivElement>(null)
-  /* where the iframes of frames far off screen wait, out of the camera's way */
+  /* where offscreen iframes wait, out of the camera's way */
   const parkRef = useRef<HTMLDivElement>(null)
   const pixelGridRef = useRef<HTMLDivElement>(null)
   const [labelLayer, setLabelLayer] = useState<HTMLDivElement | null>(null)
@@ -285,7 +322,7 @@ export function Stage({
      per-frame viewport writes */
   const [layoutZoom, setLayoutZoom] = useState(1)
   const layoutZoomRef = useRef(1)
-  const pageCameras = useRef(new Map<string, Viewport>())
+  const pageCameras = useMemo(() => (canvasId && editorViews(canvasId)) || new CanvasViews(), [canvasId])
   const cameraPage = useRef<string | null>(null)
   const deepLinkHandled = useRef(false)
   const [linkSearch, setLinkSearch] = useState(location.search)
@@ -301,21 +338,20 @@ export function Stage({
 
   const frameZoom = useMemo(() => visibleFrameZoom(), [])
   const settleTimer = useRef(0)
-  const scheduleZoom = useCallback(
-    (atLimit = false) => {
-      window.clearTimeout(settleTimer.current)
-      frameZoom.cancel()
-      settleTimer.current = window.setTimeout(
-        () => {
-          const next = layoutZoomFor(useCamera.getState().viewport.zoom, MAX_ZOOM)
-          if (!FRAME_DOCUMENTS_TAKE_ZOOM_AS_DENSITY) setLayoutZoom(next)
-          else if (ref.current && worldRef.current) void frameZoom.settle(ref.current, worldRef.current, next)
-        },
-        atLimit ? 0 : 250,
-      )
-    },
-    [frameZoom],
-  )
+  const scheduleZoom = useCallback(() => {
+    const zoom = useCamera.getState().viewport.zoom
+    if (FRAME_DOCUMENTS_TAKE_ZOOM_AS_DENSITY) {
+      if (ref.current && worldRef.current) frameZoom.schedule(ref.current, worldRef.current, zoom, 'camera')
+      return
+    }
+    window.clearTimeout(settleTimer.current)
+    settleTimer.current = window.setTimeout(() => setLayoutZoom(layoutZoomFor(zoom, MAX_ZOOM)), 250)
+  }, [frameZoom])
+  const refreshZoom = useCallback(() => {
+    if (FRAME_DOCUMENTS_TAKE_ZOOM_AS_DENSITY && ref.current && worldRef.current) {
+      frameZoom.schedule(ref.current, worldRef.current, useCamera.getState().viewport.zoom, 'frames')
+    }
+  }, [frameZoom])
 
   /* Viewport → DOM without React: no component subscribes to the viewport, so
      pan/zoom never renders anything. A camera subscription writes the world
@@ -358,18 +394,29 @@ export function Stage({
         zoomLabelRef.current.textContent = zoomText
     }
     apply(useCamera.getState().viewport)
+    /* Keep storage off the gesture path. Leaving the page, closing the tab or
+       starting a follow can happen before the last move has settled. */
+    let pendingSave = 0
+    const stage = ref.current
+    function save(state = useStore.getState()) {
+      window.clearTimeout(pendingSave)
+      const page = state.activePageId
+      if (!stage || !page || page !== cameraPage.current || state.following || state.canvas?.id !== canvasId) return
+      const { source, viewport } = useCamera.getState()
+      if (source !== 'local') return
+      pageCameras.save(page, viewport, { width: stage.clientWidth, height: stage.clientHeight })
+    }
+    const flush = () => save()
+    const onVisibility = () => {
+      if (document.hidden) flush()
+    }
+    window.addEventListener('pagehide', flush)
+    document.addEventListener('visibilitychange', onVisibility)
     const unsub = useStore.subscribe((s, prev) => {
       const sameCanvas = s.canvas?.id === prev.canvas?.id
-      if (!sameCanvas) pageCameras.current.clear()
+      /* The outgoing camera is still in the store until setActivePage returns. */
+      if (!sameCanvas || s.activePageId !== prev.activePageId || (s.following && !prev.following)) save(prev)
       if (!sameCanvas || s.activePageId !== prev.activePageId) {
-        /* setActivePage resets the camera after the page lands, so this is still the outgoing page's camera */
-        const page = sameCanvas ? prev.activePageId : null
-        if (page && page === cameraPage.current && !prev.following) {
-          const views = pageCameras.current
-          views.delete(page)
-          views.set(page, useCamera.getState().viewport)
-          if (views.size > MAX_PAGE_CAMERAS) views.delete(views.keys().next().value!)
-        }
         cameraPage.current = null
         refitRef.current = null
       }
@@ -379,25 +426,28 @@ export function Stage({
       if (s.connected && !prev.connected && ref.current) sendViewport(vp, ref.current)
       if (s.viewOptions.pixelGrid !== prev.viewOptions.pixelGrid) apply(vp)
     })
-    const unsubCamera = useCamera.subscribe(({ viewport }, { viewport: prev }) => {
-      // Wheel momentum can keep arriving at the zoom limit. An unchanged
-      // view must not cancel the sharper paint that's already on its way.
-      if (viewport.zoom === prev.zoom && viewport.x === prev.x && viewport.y === prev.y) return
+    const unsubCamera = useCamera.subscribe(({ viewport, source }, { viewport: previous }) => {
       apply(viewport)
       if (ref.current) sendViewport(viewport, ref.current)
-      // At maximum magnification there's no next zoom-in step to wait for.
-      scheduleZoom(viewport.zoom === MAX_ZOOM && prev.zoom !== MAX_ZOOM)
+      // More wheel ticks at the zoom limit do not move the camera.
+      if (viewport.zoom !== previous.zoom || viewport.x !== previous.x || viewport.y !== previous.y) scheduleZoom()
+      window.clearTimeout(pendingSave)
+      if (source === 'local') pendingSave = window.setTimeout(flush, 300)
     })
     return () => {
+      flush()
+      window.removeEventListener('pagehide', flush)
+      document.removeEventListener('visibilitychange', onVisibility)
       unsub()
       unsubCamera()
       window.clearTimeout(settleTimer.current)
       frameZoom.cancel()
     }
-  }, [frameZoom, scheduleZoom])
+  }, [frameZoom, scheduleZoom, canvasId, pageCameras])
 
+  useCameraHover(ref)
   useHoldAnimationsWhileZooming()
-  const framesDrawn = useParkedFrames(ref, worldRef, parkRef, scheduleZoom)
+  const framesDrawn = useParkedFrames(ref, worldRef, parkRef, refreshZoom)
 
   /* a new layout zoom lands in the same commit as the frames' counter-zoom
      (FrameView), so no paint sees one without the other */
@@ -617,7 +667,7 @@ export function Stage({
       s.setActivePage(c.pageId)
       cameraPage.current = c.pageId
       setViewport({ x: el.clientWidth / 2 - c.x, y: el.clientHeight / 2 - c.y, zoom: 1 })
-      s.requestOpenThread(c.id)
+      s.setOpenCommentThread(c.id)
     },
     [setViewport],
   )
@@ -698,9 +748,7 @@ export function Stage({
     if (target) {
       const element = params?.get('element')
       focusFrame(target, isElementId(element) ? elementIdSelector(element) : null)
-      /* the frame may be on another page, mounting already selected and
-         with the page switch's URL: ask its view to open the thread */
-      if (linked) useStore.getState().requestOpenThread(linked.id)
+      if (linked) useStore.getState().setOpenCommentThread(linked.id)
       return
     }
     const pinned = params ? linkedCanvasComment(params.get('comment')) : null
@@ -717,10 +765,10 @@ export function Stage({
     }
     if (cameraPage.current === activePageId) return
     cameraPage.current = activePageId
-    const saved = pageCameras.current.get(activePageId)
+    const saved = pageCameras.get(activePageId, stageSizeRef.current)
     if (saved) setViewport(saved)
     else fitFrames(currentPageCanvas()?.frames ?? [], true)
-  }, [canvasId, activePageId, pageLoading, fitFrames, focusFrame, focusPoint, linkSearch, setViewport])
+  }, [canvasId, activePageId, pageLoading, fitFrames, focusFrame, focusPoint, linkSearch, setViewport, pageCameras])
 
   /* wheel: pan / pinch-zoom — needs a non-passive listener. Trackpads fire
      wheel events faster than the display refreshes, so deltas accumulate and
@@ -902,10 +950,13 @@ export function Stage({
       if (isMenuTarget(e.target)) return
       if (e.key === 'Escape') {
         if (isTypingTarget(e.target) && !e.target.closest('[data-comment-ui], [data-drawing-input]')) return
-        if (useStore.getState().tool !== 'select') useStore.getState().setTool('select')
+        if (e.defaultPrevented || (e.target instanceof Element && e.target.closest('[data-slot=modal]'))) return
+        const state = useStore.getState()
+        if (state.openCommentThreadId) state.setOpenCommentThread(null)
+        if (state.tool !== 'select') state.setTool('select')
         return
       }
-      if (isTypingTarget(e.target)) return
+      if (pageLoading || isTypingTarget(e.target)) return
       const next = toolForKey(pressedKey(e))
       if (!next) return
       e.preventDefault()
@@ -922,7 +973,7 @@ export function Stage({
       window.removeEventListener('keyup', onKeyUp)
       window.removeEventListener('blur', release)
     }
-  }, [])
+  }, [pageLoading])
 
   /* ⌥ turns the Zoom tool's cursor into zoom-out, the way a click would go */
   useEffect(() => {
@@ -951,7 +1002,13 @@ export function Stage({
     () =>
       canvasId && (
         <ContextMenuContent>
-          <PasteItem onSelect={() => pasteFrameAtScreen(canvasId, bgAt.current.x, bgAt.current.y)} />
+          <PasteItem
+            onSelect={() =>
+              hasElementClip()
+                ? pasteLayersOnCanvas(canvasId, bgAt.current)
+                : pasteFrameAtScreen(canvasId, bgAt.current.x, bgAt.current.y)
+            }
+          />
           <ContextMenuItem onSelect={onAddFrame}>{t('stage.newFrame')}</ContextMenuItem>
         </ContextMenuContent>
       ),
@@ -960,16 +1017,17 @@ export function Stage({
   return (
     <>
       {/* Keep parked documents outside the visible stage's zoom snapshot.
-          They keep their own density and stay laid out at the world's zoom. */}
+          One transparent pixel inside the viewport keeps their paint available. */}
       <div
         ref={parkRef}
         {...{ [DOOP_ATTR.park]: '' }}
-        className="pointer-events-none absolute -left-[100000px] top-0"
+        className="pointer-events-none absolute left-0 top-0 size-px overflow-clip opacity-0"
         style={{ zoom: layoutZoom }}
       />
       <ContextMenuArea>
         <div
           ref={ref}
+          inert={pageLoading}
           /* `stage` is a behaviour hook, not a style: frameClipboard.ts queries
            `.stage` to map screen coordinates into the canvas. No CSS is
            attached to it — everything visual is in the utilities beside it. */
@@ -1038,6 +1096,7 @@ export function Stage({
               <GuideLines stage={ref} />
               <PrototypeOverlay />
               <PrototypeAnchorPreview />
+              {clientIntegrations.map(({ id, StageOverlay }) => StageOverlay && <StageOverlay key={id} />)}
               <SnapGuides />
               <MeasureOverlay />
               <CanvasComments composeAt={composeAt} onComposeDone={dismissCompose} />
@@ -1066,31 +1125,25 @@ export function Stage({
       </ContextMenuArea>
       <FollowFrame />
 
-      {pageLoading && (
-        <div
-          role="status"
-          data-page-loading
-          className="pointer-events-none absolute top-[calc(var(--chrome-top,0px)+16px)] left-1/2 z-[35] -translate-x-1/2 rounded-pill bg-surface px-3 py-1.5 text-label text-ink-soft shadow-pop"
-        >
-          {t('stage.pageLoading')}
-        </div>
-      )}
-      {/* the tool rail: a vertical island beside the Layers panel on desktop
+      {pageLoading && <StageLoading opening={!canvasId} area={bounds ?? insets} />}
+      {/* the tool rail: a vertical island to the right of the Layers panel on desktop
             (the page sets --rail-left and --chrome-top), a centred 36px strip
             8px off the bottom on phones and tablets: the zoom pill, the
             working-now line and the access banner stack from its 44px top */}
       <div
         className={cn(
           'absolute bottom-[calc(8px+env(safe-area-inset-bottom))] left-1/2 z-[35] -translate-x-1/2',
-          'md:top-[calc(var(--chrome-top,0px)+10px)] md:bottom-auto md:left-[var(--rail-left,14px)] md:translate-x-0 md:transition-[left] md:duration-150',
-          docked && 'md:top-[var(--chrome-top,0px)] md:bottom-0',
+          'md:pointer-events-none md:top-[var(--chrome-top,0px)] md:bottom-0 md:left-[var(--rail-left,14px)] md:w-10 md:translate-x-0',
           (uiHidden || hideTools) && 'hidden',
         )}
       >
-        {isDrawingTool(tool) && (
+        {!pageLoading && isDrawingTool(tool) && (
           <div
             data-drawing-hint
-            className="absolute bottom-full left-1/2 mb-2 flex w-max max-w-[min(340px,90vw)] -translate-x-1/2 flex-wrap items-center justify-center gap-2 rounded-pill bg-surface px-3 py-2 text-center text-label text-ink-soft shadow-pop md:top-0 md:bottom-auto md:left-full md:mb-0 md:ml-2.5 md:translate-x-0 md:justify-start md:text-left"
+            className={cn(
+              'pointer-events-auto absolute bottom-full left-1/2 mb-2 flex w-max max-w-[min(340px,90vw)] -translate-x-1/2 flex-wrap items-center justify-center gap-2 rounded-pill bg-surface px-3 py-2 text-center text-label text-ink-soft shadow-pop md:top-0 md:bottom-auto md:left-full md:mb-0 md:ml-2.5 md:translate-x-0 md:justify-start md:text-left',
+              !docked && 'md:mt-2.5',
+            )}
           >
             <span>
               {tool === 'path'
@@ -1119,37 +1172,55 @@ export function Stage({
             )}
           </div>
         )}
-        <Toolbar
-          aria-label={t('stage.canvasTools')}
+        {/* Constrain the stack to the canvas, leaving the hint outside the scroller.
+            The padding gives the floating islands room to cast their shadows. */}
+        <div
           className={cn(
-            'md:w-10 md:flex-col',
-            docked && 'md:h-full md:rounded-none md:border-r md:border-line-soft md:shadow-none',
+            'md:h-full md:overflow-y-auto md:[scrollbar-width:none]',
+            !docked && 'md:-mx-10 md:scroll-py-4 md:px-10 md:py-2.5',
           )}
         >
-          {/* one fill slides between tools; the buttons themselves stay
+          <div
+            data-canvas-tool-rail
+            className={cn('flex flex-col [&>*]:pointer-events-auto', docked ? 'min-h-full' : 'gap-2.5')}
+          >
+            {panelShortcuts}
+            <Toolbar
+              aria-label={t('stage.canvasTools')}
+              inert={pageLoading}
+              aria-orientation={isMobile ? 'horizontal' : 'vertical'}
+              className={cn(
+                'shrink-0 md:w-10 md:flex-col',
+                pageLoading && 'opacity-40',
+                docked && 'md:grow md:rounded-none md:border-r md:border-line-soft md:shadow-none',
+              )}
+            >
+              {/* one fill slides between tools; the buttons themselves stay
                 transparent so the pill is the only thing that moves */}
-          <ToolbarHighlight activeKey={tool} />
-          {TOOLS.filter((entry) => entry.id !== 'comment' && entry.id !== 'zoom' && toolAllowed(entry.id, role)).map(
-            (entry) => (
-              <Tooltip
-                key={entry.id}
-                label={t('stage.toolTooltip', { label: t(entry.label), key: entry.key })}
-                side="right"
-              >
-                <ToolbarButton
-                  aria-label={t(entry.label)}
-                  aria-pressed={tool === entry.id}
-                  className="relative z-[1] hover:bg-transparent aria-pressed:text-ink"
-                  onClick={() => setTool(entry.id)}
+              <ToolbarHighlight activeKey={tool} />
+              {TOOLS.filter(
+                (entry) => entry.id !== 'comment' && entry.id !== 'zoom' && toolAllowed(entry.id, role),
+              ).map((entry) => (
+                <Tooltip
+                  key={entry.id}
+                  label={t('stage.toolTooltip', { label: t(entry.label), key: entry.key })}
+                  side="right"
                 >
-                  {TOOL_ICONS[entry.id]}
-                </ToolbarButton>
-              </Tooltip>
-            ),
-          )}
-          <ToolbarDivider className="md:mx-0 md:my-1 md:h-px md:w-[18px]" />
-          <ModeSwitch canComment={toolAllowed('comment', role)} />
-        </Toolbar>
+                  <ToolbarButton
+                    aria-label={t(entry.label)}
+                    aria-pressed={tool === entry.id}
+                    className="relative z-[1] hover:bg-transparent aria-pressed:text-ink"
+                    onClick={() => setTool(entry.id)}
+                  >
+                    {TOOL_ICONS[entry.id]}
+                  </ToolbarButton>
+                </Tooltip>
+              ))}
+              <ToolbarDivider className="md:mx-0 md:my-1 md:h-px md:w-[18px]" />
+              <ModeSwitch canComment={toolAllowed('comment', role)} />
+            </Toolbar>
+          </div>
+        </div>
       </div>
 
       <ZoomControls
@@ -1166,11 +1237,11 @@ export function Stage({
 }
 
 /** The empty canvas's Paste, drawn when its menu opens: whether there is a
- *  frame to paste is read then, as the Stage is not drawn again on a copy. */
+ *  frame or layer to paste is read then, as the Stage is not drawn again on a copy. */
 function PasteItem({ onSelect }: { onSelect: () => void }) {
   const t = useT()
   return (
-    <ContextMenuItem disabled={!hasFrameClip()} onSelect={onSelect}>
+    <ContextMenuItem disabled={!hasFrameClip() && !hasElementClip()} onSelect={onSelect}>
       {t('stage.paste')}
       <MenuHint>{MOD_KEY}V</MenuHint>
     </ContextMenuItem>
@@ -1267,6 +1338,7 @@ const FrameStack = memo(function FrameStack({
   onDrawn: (frames: readonly Frame[]) => void
 }) {
   const frames = usePageCanvas()?.frames ?? NO_FRAMES
+  const pending = useStore((s) => s.pendingFrames)
   useLayoutEffect(() => onDrawn(frames), [frames, onDrawn])
   const mounted = useMemo(() => [...frames].sort(byCreation), [frames])
   const rank = useMemo(() => new Map(frames.map((f, i) => [f.id, i + 1])), [frames])
@@ -1275,6 +1347,25 @@ const FrameStack = memo(function FrameStack({
       {mounted.map((f) =>
         f.hidden ? (
           <HiddenFrameView key={f.id} frame={f} stack={rank.get(f.id)} />
+        ) : pending[f.id] && !f.html ? (
+          <Pressable
+            type="button"
+            key={f.id}
+            data-frame-pending={f.id}
+            aria-label={f.name}
+            className="absolute overflow-hidden bg-paper-deep/40 text-ink-faint"
+            style={{
+              left: f.x,
+              top: f.y,
+              width: f.width,
+              height: f.height,
+              zIndex: rank.get(f.id),
+              transform: f.rotation ? 'rotate(' + f.rotation + 'deg)' : undefined,
+            }}
+            onClick={() => useStore.getState().select(f.id)}
+          >
+            {f.name}
+          </Pressable>
         ) : (
           /* one frame that fails to draw shows in its own box; the rest of
              the page keeps working. A new version of it gets a fresh try. */

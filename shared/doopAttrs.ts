@@ -43,12 +43,17 @@ export const DOOP_ATTR = {
   rev: 'data-doop-rev',
   /** on an instance: its prop values, as JSON */
   props: 'data-doop-props',
+  /** On a nested override, the names in props that still follow the parent. */
+  inherited: 'data-doop-inherited',
   /** on an instance: its per-part overrides, as JSON */
   overrides: 'data-doop-overrides',
   /** a template element's stable key: what an override is pinned to */
   part: 'data-doop-part',
   /** a template element whose children each instance supplies */
   slot: 'data-doop-slot',
+  /** on a `<template slot>` of a stored reference: the part key of the slot it fills, which stays
+   *  the slot's when it is renamed */
+  slotKey: 'data-doop-slot-key',
   /** on a slot: the components suggested for it, comma-separated */
   slotSuggest: 'data-doop-slot-suggest',
   /** `label` binds the text; `href:link,--accent:accent,style.color:ink` bind attributes and styles */
@@ -129,3 +134,6 @@ export const DOOP_ATTR = {
 
 /** What every Doop attribute starts with: a prop may not take a name that would read as one. */
 export const DOOP_ATTR_PREFIX = 'data-doop-'
+
+/** Persisted import identity. Community copies strip it even without the original importer. */
+export const FIGMA_COMPONENT_ATTR = 'data-figma-component'

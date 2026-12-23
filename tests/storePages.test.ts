@@ -5,11 +5,14 @@ const rig = vi.hoisted(() => ({
   savedFrames: [] as { id: string; pageId?: string; immediate?: boolean }[],
   /* runs while a page copy is being written, before it lands in memory */
   duringCopy: null as (() => void) | null,
+  /* the page list each page copy handed to its durable write */
+  copiedLists: [] as string[][],
 }))
 vi.mock('../server/db/persist.ts', () => {
   const noop = () => undefined
   return {
     deleteCanvas: noop,
+    dropFrameSaves: noop,
     deleteFrame: noop,
     deleteGuideline: noop,
     deleteToken: noop,
@@ -22,12 +25,16 @@ vi.mock('../server/db/persist.ts', () => {
       rig.savedFrames.push({ id: frame.id, pageId: frame.pageId, immediate }),
     saveGuideline: noop,
     saveToken: noop,
-    savePageCopy: async () => rig.duringCopy?.(),
+    savePageCopy: async (canvas: Canvas) => {
+      rig.copiedLists.push((canvas.pages ?? []).map((page) => page.name))
+      rig.duringCopy?.()
+    },
     saveMember: noop,
     saveReference: noop,
   }
 })
 import { store } from '../server/store.ts'
+import { unloadHtml } from '../server/frameHtml.ts'
 import { canvasPages, pageFrames } from '../shared/pages.ts'
 import { MAX_GUIDES } from '../shared/guides.ts'
 
@@ -50,6 +57,31 @@ beforeEach(() => {
   for (const canvas of [...store.canvases.values()]) store.deleteCanvas(canvas.id)
   rig.savedFrames = []
   rig.duringCopy = null
+  rig.copiedLists = []
+})
+
+it('stores the copy of a canvas’s one unsaved page after that page', async () => {
+  /* no page list saved yet: the default page is made anew on every read, so the source is
+     found in the list by its id, never as the same object */
+  const canvas = store.createCanvas('Fresh', 'ada')
+  delete canvas.pages
+  const [only] = canvasPages(canvas)
+  const copy = await store.duplicatePage(canvas.id, only!.id, 'alice')
+  expect(rig.copiedLists).toEqual([[only!.name, copy!.page.name]])
+  expect(copy!.pages.map((page) => page.name)).toEqual([only!.name, copy!.page.name])
+})
+
+it('preserves imported coordinates across a rename and ordinary duplication but drops them on a gallery copy', async () => {
+  const canvas = store.createCanvas('Imported', 'alice')
+  const first = canvasPages(canvas)[0]!
+  const figmaSource = { fileKey: 'import-file', pageId: 'source-page' }
+  store.setPages(canvas.id, [{ ...first, figmaSource }])
+  store.setPages(canvas.id, [{ ...first, name: 'Renamed' }])
+  const publicCopy = (await store.duplicateCanvas(canvas.id, 'bob', 'Bob', { community: true }))!
+  expect(canvasPages(publicCopy)[0]).toEqual({ id: first.id, name: 'Renamed' })
+  expect(canvasPages(canvas)[0]!.figmaSource).toEqual(figmaSource)
+  const ordinary = (await store.duplicateCanvas(canvas.id, 'alice', 'Alice'))!
+  expect(canvasPages(ordinary)[0]!.figmaSource).toEqual(figmaSource)
 })
 
 it('rehomes a frame whose page no longer exists to the first page on boot', () => {
@@ -180,4 +212,43 @@ it('keeps a page’s background across page-list saves and gives it to copies of
     { id: copy!.page.id, name: 'Renamed copy', background: '#1e1e1e' },
     { id: 'second', name: 'Second' },
   ])
+})
+
+it('serializes legacy preview HTML reads and coalesces repeated dashboard visits', async () => {
+  const canvases = ['one', 'two'].map((id) => {
+    const banner = { ...frame(id, 'page'), canvasId: id }
+    const screen = { ...frame(id + '-screen', 'page'), canvasId: id, width: 800, height: 600 }
+    unloadHtml(screen)
+    return {
+      id,
+      name: id,
+      createdAt: 1,
+      updatedAt: 1,
+      pages: [{ id: 'page', name: 'Page' }],
+      frames: [banner, screen],
+      previewFrameId: banner.id,
+    }
+  })
+  store.init(canvases)
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const loads = vi.spyOn(store, 'loadPages').mockImplementation(async (id) => {
+    if (id === 'one') await gate
+    return store.canvasIfLoaded(id)
+  })
+  try {
+    store.reviewPreview('one')
+    store.reviewPreview('one')
+    store.reviewPreview('two')
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(loads.mock.calls.map(([id]) => id)).toEqual(['one'])
+    release()
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(loads.mock.calls.map(([id]) => id)).toEqual(['one', 'two'])
+  } finally {
+    release()
+    loads.mockRestore()
+  }
 })

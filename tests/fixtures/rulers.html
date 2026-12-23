@@ -14,6 +14,7 @@
       import { useCamera } from '/src/lib/camera.ts'
       import { clearHistory, undo, redo } from '/src/lib/history.ts'
       import { TooltipProvider } from '/src/components/ui/tooltip.tsx'
+      import { Modal, ModalTitle, ModalLede } from '/src/components/ui/modal.tsx'
       import '/src/styles.css'
       import { installActionKeys } from '/tests/fixtures/actionKeys.ts'
       /* the canvas page dispatches the registry's chords (⇧R among them) */
@@ -29,6 +30,7 @@
         },
         viewport: (viewport) => useStore.getState().setViewport(viewport),
         comments: (comments) => useStore.getState().setComments(comments),
+        showLimitWall: () => useStore.getState().setLimitWall(true),
         select: (ids) => useStore.getState().selectMany(ids),
         prototype: (on) => useStore.getState().setPrototypeMode(on),
         /* a layer picked in the Layers panel */
@@ -49,9 +51,22 @@
         undo,
         redo,
       }
-      createRoot(document.getElementById('root')).render(
-        React.createElement(TooltipProvider, null, React.createElement(Stage, { onAddFrame: () => {} })),
-      )
+      function FixtureStage() {
+        const limitWall = useStore((s) => s.limitWall)
+        return React.createElement(
+          TooltipProvider,
+          null,
+          React.createElement(Stage, { onAddFrame: () => {} }),
+          limitWall &&
+            React.createElement(
+              Modal,
+              { onClose: () => useStore.getState().setLimitWall(false) },
+              React.createElement(ModalTitle, null, 'Fixture modal'),
+              React.createElement(ModalLede, null, 'Dismiss this modal to return to the thread.'),
+            ),
+        )
+      }
+      createRoot(document.getElementById('root')).render(React.createElement(FixtureStage))
     </script>
   </body>
 </html>

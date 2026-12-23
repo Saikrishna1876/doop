@@ -1,33 +1,20 @@
-import express from 'express'
+import type express from 'express'
+import { PropertyCommitPending } from '../propertyCommit.ts'
 import { AccessNotSaved } from '../accessReads.ts'
 import { WorkBudgetError } from '../workBudget.ts'
-import { type OpenTransaction } from '../journal.ts'
+import type { OpenTransaction } from '../journal.ts'
+import { RendererBusyError } from '../renderBrowser.ts'
+import { reportError } from '../errorReports.ts'
 import { CanvasMismatchError, FRAME_CHANGED, FrameVersionConflict } from '../canvasWrites.ts'
-
-/** A route whose handler awaits a canvas write (server/canvasWrites.ts). Express 4 hands a
- *  synchronous handler's throw to the error handlers but drops an async one's rejection, so
- *  the rejection is passed on here: `undoRequest` then undoes the request's writes before
- *  anything answers it, as it did when these handlers were synchronous. */
-export function writeRoute<Params extends Record<string, string> = { id: string }>(
-  handler: (req: express.Request<Params>, res: express.Response) => Promise<unknown>,
-): express.RequestHandler<Params> {
-  return (req, res, next) => {
-    handler(req, res).catch(next)
-  }
-}
-
-/** The version a request said it edited (`expectedUpdatedAt`, which `requireFrame` has checked
- *  is a nonnegative integer), as the command's `ifUpdatedAt`: the host checks it again as it
- *  writes, which is the check that counts. */
-export function versionCheck(expectedUpdatedAt: unknown): { ifUpdatedAt?: number } {
-  return typeof expectedUpdatedAt === 'number' ? { ifUpdatedAt: expectedUpdatedAt } : {}
-}
+import { WriteRefusedError } from '../writeRefusal.ts'
 
 /** A canvas write refused for what its caller asserted: the frame moved past the version the
  *  request edited (the same 409 and body `requireFrame` answers), or is on another canvas. */
 export const canvasWriteRefusal: express.ErrorRequestHandler = (error, _req, res, next) => {
   if (res.headersSent) return next(error)
+  if (error instanceof WriteRefusedError) return res.status(422).json({ error: error.message })
   if (error instanceof FrameVersionConflict) return res.status(409).json({ error: FRAME_CHANGED, frame: error.frame })
+  if (error instanceof PropertyCommitPending) return res.status(409).json({ error: error.message })
   if (error instanceof CanvasMismatchError) return res.status(409).json({ error: error.message })
   next(error)
 }
@@ -43,9 +30,8 @@ export const undoRequest: express.ErrorRequestHandler = (error, _req, res, next)
   next(error)
 }
 
-/** An import route's failure, passed on by writeRoute: what the request wrote is undone, a spent
- *  work budget answers 422 as everywhere (passed on), anything else the JSON 400 the import routes
- *  always answered, a refused write included. */
+/** When an import handler undo the request before answering 400. A spent work budget
+ *  goes to the shared rollback and 422 handlers. */
 export const importRefusal =
   (fallback: string): express.ErrorRequestHandler =>
   (error, _req, res, next) => {
@@ -65,4 +51,15 @@ export const accessNotSaved: express.ErrorRequestHandler = (error, _req, res, ne
 export const workBudgetRefusal: express.ErrorRequestHandler = (error, _req, res, next) => {
   if (!(error instanceof WorkBudgetError) || res.headersSent) return next(error)
   res.status(422).json({ error: error.message, code: 'work_budget_exceeded' })
+}
+
+/** A full render queue is a 503 with Retry-After, not a 500: the renderer is
+ *  healthy, only busy, and the client should come back in a few seconds. */
+export function sendRenderFailure(res: express.Response, error: unknown, fallback = 'render failed') {
+  if (error instanceof RendererBusyError) {
+    res.set('Retry-After', '10')
+    return res.status(503).json({ error: error.message })
+  }
+  reportError(error, { where: 'render', req: res.req })
+  return res.status(500).json({ error: error instanceof Error ? error.message : fallback })
 }

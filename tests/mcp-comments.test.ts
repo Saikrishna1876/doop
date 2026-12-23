@@ -8,6 +8,12 @@ import type { Canvas, ElementComment, Frame } from '../shared/types.ts'
 
 /* access reads from the server's memory: there is no database here */
 vi.mock('../server/accessReads.ts', () => import('./memoryAccess.ts'))
+/* and a canvas or frame not in memory has no row */
+vi.mock('../server/db/persist.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../server/db/persist.ts')>()),
+  readCanvas: async () => undefined,
+  frameCanvasId: async () => undefined,
+}))
 
 const OWNER_ID = 'owner-1'
 
@@ -97,6 +103,8 @@ async function callComments(
 }
 
 function stubStore(canvases: Canvas[], frames: Frame[]) {
+  /* in memory, as the tool's entry point opens them */
+  store.init(canvases)
   vi.spyOn(store, 'getCanvas').mockImplementation((id: string) => canvases.find((c) => c.id === id))
   vi.spyOn(store, 'getFrame').mockImplementation((id: string) => frames.find((f) => f.id === id))
 }

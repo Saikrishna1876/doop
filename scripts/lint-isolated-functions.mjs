@@ -17,7 +17,7 @@ import globals from 'globals'
 
    One thing is left out: a `global` comment declares nothing here, as in oxlint's `no-undef`.
 
-   tests/portedLintRules.test.ts runs it through oxlint. */
+   tests/portedLintRules.fast.test.ts runs it through oxlint. */
 
 const FUNCTION_TYPES = ['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression']
 const MARKER = '@isolated'

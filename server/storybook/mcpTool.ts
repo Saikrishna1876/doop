@@ -230,7 +230,7 @@ export function registerStorybookMcpTools(server: McpServer, helpers: McpToolHel
       title: 'Sync components with Storybook',
       description:
         'Bring a canvas’s Storybook components up to date with the Storybook they came from: every component it imported is rendered again and updated where it changed (instances follow), unchanged ones are left alone, tokens it made take their new values. Pass url when the canvas imports from more than one Storybook. Call it after the Storybook was redeployed, e.g. from CI.',
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
       inputSchema: {
         canvas_id: z.string(),
         url: z.string().optional(),

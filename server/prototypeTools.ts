@@ -1,15 +1,9 @@
 import { env } from './env.ts'
 import * as actions from './actions.ts'
 import { canvasPages, framePageId } from '../shared/pages.ts'
-import {
-  actionString,
-  flowStartFrame,
-  overlayValues,
-  prototypeLinks,
-  targetsFrame,
-  triggerString,
-} from '../shared/prototype.ts'
+import { actionString, flowStartFrame, overlayValues, targetsFrame, triggerString } from '../shared/prototype.ts'
 import type { Actor, Canvas, CanvasPageInfo } from '../shared/types.ts'
+import { indexedPrototypeLinks } from './prototypeIndex.ts'
 
 /**
  * The prototype tools every agent gets, whether it connects over MCP
@@ -24,7 +18,8 @@ export function prototypeUrl(canvasId: string, pageId?: string): string {
 }
 
 /** Each page's flow start and every interaction, flagging targets that are not on the canvas. */
-export function prototypeReport(canvas: Canvas) {
+export async function prototypeReport(canvas: Canvas) {
+  // Read all metadata in the same turn that takes the worker's snapshot.
   const names = new Map(canvas.frames.map((f) => [f.id, f.name]))
   return {
     prototype_url: prototypeUrl(canvas.id),
@@ -38,7 +33,7 @@ export function prototypeReport(canvas: Canvas) {
         startIsExplicit: !!page.startFrameId && page.startFrameId === start?.id,
       }
     }),
-    interactions: prototypeLinks(canvas).map((link) => ({
+    interactions: (await indexedPrototypeLinks(canvas)).map((link) => ({
       frameId: link.fromFrameId,
       frameName: names.get(link.fromFrameId),
       element: link.element,

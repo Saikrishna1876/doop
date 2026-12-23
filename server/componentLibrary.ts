@@ -1,7 +1,6 @@
 import {
-  MAX_COMPONENTS,
-  MAX_COMPONENT_NAME,
   stableJson,
+  findComponent,
   isDeleted,
   type ComponentDef,
   type LibraryChange,
@@ -10,6 +9,13 @@ import {
 import { sameMarkup, sameMarkupList } from '../shared/attrAngles.ts'
 import type { Canvas } from '../shared/types.ts'
 import { libraryLandingPageId } from '../shared/pages.ts'
+import {
+  LibraryAdoptError,
+  linkedDef,
+  nestedRefs,
+  snapshotMatches,
+  type LibraryOrigin,
+} from '../shared/libraryCommands.ts'
 import { workspaceCanvasIds } from './accessReads.ts'
 import * as persist from './db/persist.ts'
 import { afterCommit, recordUndo } from './journal.ts'
@@ -34,6 +40,8 @@ function setPublished(canvasId: string, next: LibraryComponent[]) {
   const before = published.get(canvasId)
   if (next.length) published.set(canvasId, next)
   else published.delete(canvasId)
+  /* a canvas of its workspace reaches into its libraries (`contentReachOf`) */
+  store.reachChanged()
   recordUndo(() => {
     if (published.get(canvasId) !== (next.length ? next : undefined)) return
     if (before) published.set(canvasId, before)
@@ -59,11 +67,46 @@ export function isLibrary(canvasId: string): boolean {
   return publishedOn(canvasId).length > 0
 }
 
-/** Every canvas of a workspace, listed from Postgres: the canvases asked whether they use one
- *  of its libraries (server/componentActions.ts `libraryConsumers`). */
+/** The other canvases reading this canvas's components and tokens reaches into
+ *  (`store.loadContent` has theirs in memory with its own): the canvases its linked
+ *  components came from, and its workspace's libraries. Not the canvases that use it when it
+ *  is a library: the few answers that read those load them where they are asked
+ *  (`workspaceCanvases`). A library is told by its canvas in memory: one that is not is of
+ *  another workspace, or was read in by `openWorkspaceLibraries` before this is asked. */
+export function contentReachOf(canvas: Canvas): Set<string> {
+  const reach = new Set<string>()
+  for (const def of canvas.components ?? []) if (def.source) reach.add(def.source.canvasId)
+  if (canvas.workspaceId) {
+    for (const [canvasId, components] of published) {
+      if (components.length && store.canvasIfLoaded(canvasId)?.workspaceId === canvas.workspaceId) reach.add(canvasId)
+    }
+  }
+  reach.delete(canvas.id)
+  return reach
+}
+
+/** The libraries of the canvas's workspace that left memory, read again
+ *  (store.loadOthers), so `contentReachOf` and `librariesForCanvas` find them. Which workspace
+ *  such a library is in is asked of the canvases' rows, and only when one is not in memory.
+ *  Answers the libraries that could not be read, for the store to ask again next time. */
+export async function openWorkspaceLibraries(canvas: Pick<Canvas, 'workspaceId'>): Promise<ReadonlySet<string>> {
+  if (!canvas.workspaceId) return new Set()
+  const away = [...published.keys()].filter((canvasId) => !store.canvasIfLoaded(canvasId))
+  if (!away.length) return new Set()
+  const inWorkspace = new Set(await workspaceCanvasIds(canvas.workspaceId))
+  return store.loadOthers(
+    away.filter((canvasId) => inWorkspace.has(canvasId)),
+    { tolerant: true },
+  )
+}
+
+/** Every canvas of a workspace, listed from Postgres, with its components in memory: the
+ *  canvases asked whether they use one of its libraries (server/componentActions.ts
+ *  `libraryConsumers`). One whose actor is away has no components to show, so it uses nothing. */
 export async function workspaceCanvases(workspaceId: string): Promise<Canvas[]> {
   const ids = await workspaceCanvasIds(workspaceId)
-  return ids.flatMap((id) => store.getCanvas(id) ?? [])
+  const unavailable = await store.loadOthers(ids, { tolerant: true })
+  return ids.flatMap((id) => (unavailable.has(id) ? [] : (store.getCanvas(id) ?? [])))
 }
 
 /** Where a library canvas opens: see `libraryLandingPageId`. Reads frame
@@ -130,27 +173,32 @@ export function librariesOfWorkspace(workspaceId: string): Library[] {
   return libraries(workspaceId, () => true)
 }
 
+/** Over the library canvases in memory: the workspace's are, once its canvas is open (its
+ *  reach, `contentReachOf`) or its canvases are read (`workspaceCanvases`); those of other
+ *  workspaces may not be. */
 function libraries(workspaceId: string | undefined, keep: (source: Canvas) => boolean): Library[] {
   const found: Library[] = []
   for (const [canvasId, components] of published) {
     if (!components.length) continue
-    const source = store.getCanvas(canvasId)
+    const source = store.canvasIfLoaded(canvasId)
     if (!source || source.workspaceId !== workspaceId || !keep(source)) continue
+    /* its components are not in memory (its actor did not answer when this canvas was
+       opened): the library is left out until it does, rather than failing this canvas */
+    const defs = store.componentsIfLoaded(canvasId)
+    if (!defs) continue
     /* a component its library has deleted is published only as what others are built from
        (see `publication`): it comes along with them, and is not offered on its own */
-    const offered = components.filter((entry) => !isDeleted(source.components?.find((def) => def.id === entry.id)))
+    const offered = components.filter((entry) => !isDeleted(defs.find((def) => def.id === entry.id)))
     if (offered.length) found.push({ canvasId, name: source.name, components: offered })
   }
   return found.sort((a, b) => a.name.localeCompare(b.name))
 }
 
-function matches(snapshot: LibraryComponent, ref: string): boolean {
-  return snapshot.id === ref || snapshot.name.toLowerCase() === ref.trim().toLowerCase()
-}
-
 /** Published components a canvas could use under this name or id, across its libraries. */
 export function findInLibraries(canvas: LibraryUser, ref: string): LibraryComponent[] {
-  return librariesForCanvas(canvas).flatMap((library) => library.components.filter((entry) => matches(entry, ref)))
+  return librariesForCanvas(canvas).flatMap((library) =>
+    library.components.filter((entry) => snapshotMatches(entry, ref)),
+  )
 }
 
 function publishedSnapshot(canvasId: string, componentId: string): LibraryComponent | undefined {
@@ -169,16 +217,12 @@ export function originOf(canvas: LibraryUser, def: ComponentDef): LibraryCompone
 /* Publishing                                                          */
 /* ------------------------------------------------------------------ */
 
-function nestedRefs(template: string): string[] {
-  return [...template.matchAll(/component="([^"]+)"/g)].map((match) => match[1]!)
-}
-
 /** Which other library each nested component of a definition is linked to, on its canvas today. */
 function nestedSources(canvasId: string, def: ComponentDef): Record<string, string> | undefined {
   const defs = store.getComponents(canvasId)
   const sources: Record<string, string> = {}
   for (const ref of nestedRefs(def.template)) {
-    const nested = defs.find((candidate) => candidate.id === ref || candidate.name === ref)
+    const nested = findComponent(defs, ref)
     if (nested?.source?.library) sources[nested.id] = nested.source.canvasId
   }
   return Object.keys(sources).length ? sources : undefined
@@ -256,7 +300,7 @@ function withDependencies(canvas: Canvas, ids: readonly string[]): ComponentDef[
   const seen = new Map<string, ComponentDef>()
   const stack = [...ids]
   for (let ref = stack.pop(); ref; ref = stack.pop()) {
-    const def = defs.find((candidate) => candidate.id === ref || candidate.name === ref)
+    const def = findComponent(defs, ref)
     if (!def || seen.has(def.id)) continue
     seen.set(def.id, def)
     stack.push(...nestedRefs(def.template))
@@ -353,45 +397,11 @@ export function forgetLibrary(canvasId: string) {
 /* Using                                                               */
 /* ------------------------------------------------------------------ */
 
-export class LibraryAdoptError extends Error {}
-
-function freeLibraryName(name: string, taken: Set<string>): string {
-  if (!taken.has(name.toLowerCase())) return name
-  for (let n = 1; ; n++) {
-    const suffix = n === 1 ? ' (library)' : ` (library ${n})`
-    const candidate = `${name.slice(0, MAX_COMPONENT_NAME - suffix.length).trimEnd()}${suffix}`
-    if (!taken.has(candidate.toLowerCase())) return candidate
-  }
-}
+export { LibraryAdoptError }
 
 /** A snapshot read as a definition, for rendering it where no canvas holds it yet. */
 export function snapshotAsDef(snapshot: LibraryComponent): ComponentDef {
-  return linkedDef(snapshot, snapshot.name, snapshot.publishedBy)
-}
-
-function linkedDef(snapshot: LibraryComponent, name: string, by: string): ComponentDef {
-  const now = Date.now()
-  return {
-    id: snapshot.id,
-    name,
-    description: snapshot.description,
-    template: snapshot.template,
-    css: snapshot.css,
-    rawCss: snapshot.rawCss,
-    head: snapshot.head,
-    props: snapshot.props,
-    slots: snapshot.slots,
-    /* the publication's own number: a linked definition changes only by taking a
-       newer publication, so one count serves both and instance markers read true */
-    rev: snapshot.rev,
-    mainFrameId: null,
-    history: [],
-    ...(snapshot.code ? { code: snapshot.code } : {}),
-    source: { canvasId: snapshot.canvasId, componentId: snapshot.id, rev: snapshot.rev, library: true },
-    createdAt: now,
-    updatedAt: now,
-    updatedBy: by,
-  }
+  return linkedDef(snapshot, snapshot.name, snapshot.publishedBy, Date.now())
 }
 
 /** A nested component its own library does not publish: a library can be built
@@ -403,7 +413,8 @@ function linkedDef(snapshot: LibraryComponent, name: string, by: string): Compon
 function publishedElsewhere(entry: LibraryComponent, ref: string): LibraryComponent | undefined {
   const from = entry.nested?.[ref]
   if (!from) return undefined
-  const source = store.getCanvas(from)
+  /* not in memory: not a library of this workspace (those are, with any canvas of it open) */
+  const source = store.canvasIfLoaded(from)
   if (!source || source.workspaceId !== store.getCanvas(entry.canvasId)?.workspaceId) return undefined
   return publishedSnapshot(from, ref)
 }
@@ -416,7 +427,8 @@ export function snapshotClosure(snapshot: LibraryComponent): LibraryComponent[] 
     seen.set(entry.id, entry)
     for (const ref of nestedRefs(entry.template)) {
       const nested =
-        publishedOn(entry.canvasId).find((candidate) => matches(candidate, ref)) ?? publishedElsewhere(entry, ref)
+        publishedOn(entry.canvasId).find((candidate) => snapshotMatches(candidate, ref)) ??
+        publishedElsewhere(entry, ref)
       if (nested) visit(nested)
     }
   }
@@ -424,37 +436,8 @@ export function snapshotClosure(snapshot: LibraryComponent): LibraryComponent[] 
   return [...seen.values()].reverse()
 }
 
-/** Add a published component to a canvas as a linked definition with no main
- *  of its own, along with what it is built from. Returns the definitions that
- *  were added; ones the canvas already links are left as they are, since an
- *  update is pulled on request. Throws before writing anything when an id here
- *  belongs to the canvas's own component (a copied canvas shares ids). */
-export function adoptFromLibrary(canvasId: string, snapshot: LibraryComponent, by: string): ComponentDef[] {
-  const local = store.getComponents(canvasId)
-  const wanted = snapshotClosure(snapshot)
-  const missing = wanted.filter((entry) => {
-    const existing = local.find((def) => def.id === entry.id)
-    if (existing && existing.source?.canvasId !== entry.canvasId)
-      throw new LibraryAdoptError(
-        `this canvas already has its own component “${existing.name}” (${existing.id}), shared with the library because one canvas was copied from the other; edit it here instead`,
-      )
-    return !existing
-  })
-  if (local.length + missing.length > MAX_COMPONENTS)
-    throw new LibraryAdoptError(`a canvas holds at most ${MAX_COMPONENTS} components`)
-  const taken = new Set(local.map((def) => def.name.toLowerCase()))
-  const added: ComponentDef[] = []
-  for (const entry of missing) {
-    const linked = linkedDef(entry, freeLibraryName(entry.name, taken), by)
-    /* one its library has deleted comes only as what another is built from: it is deleted
-       here too, so it renders inside that component and is not there to be used by itself */
-    const origin = store.getComponents(entry.canvasId).find((candidate) => candidate.id === entry.id)
-    const def: ComponentDef = isDeleted(origin)
-      ? { ...linked, status: 'deleted', deletedAt: origin?.deletedAt ?? Date.now(), deletedBy: origin?.deletedBy ?? by }
-      : linked
-    if (!isDeleted(def)) taken.add(def.name.toLowerCase())
-    store.saveComponent(canvasId, def)
-    added.push(def)
-  }
-  return added
+/** The library's own definition of a published component, when it is in memory: one that is
+ *  not (a library that left the workspace and was never read) says nothing about deletion. */
+export function libraryOrigin(entry: LibraryComponent): LibraryOrigin {
+  return store.componentsIfLoaded(entry.canvasId)?.find((candidate) => candidate.id === entry.id)
 }

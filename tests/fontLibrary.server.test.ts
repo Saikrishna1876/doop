@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { Client, startServer, type Server } from './harness.ts'
+import { Client, sharedServer, type Server } from './harness.ts'
 import { ttf, woff2 } from './fontFiles.ts'
 import type { CustomFont } from '../shared/fonts.ts'
 
@@ -17,7 +17,7 @@ let stranger: Client
 let workspaceId: string
 
 beforeAll(async () => {
-  server = await startServer()
+  server = await sharedServer()
   owner = await new Client(server).signUp('fonts-owner@test.dev', 'Owner')
   mate = await new Client(server).signUp('fonts-mate@test.dev', 'Mate')
   stranger = await new Client(server).signUp('fonts-stranger@test.dev', 'Stranger')

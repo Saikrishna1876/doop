@@ -51,7 +51,7 @@ export async function screenshot(context: Context): Promise<Outcome> {
   const ref = need(
     context.args[0],
     'a frame',
-    'usage: doop screenshot <frame or file> [-o file.png] [--scale 2] [--delay-ms 1500]',
+    'usage: doop screenshot <frame or file> [-o file.jpg] [--scale 2] [--delay-ms 1500]',
   )
   const element = context.flags.element?.trim()
   const selector = context.flags.selector?.[0]?.trim()
@@ -87,8 +87,10 @@ export async function screenshot(context: Context): Promise<Outcome> {
   /* An ID and a CSS selector can have the same spelling but name different elements. */
   const key = element ? `element=${element}` : `selector=${selector}`
   const suffix = crop ? `@${slugOf(crop).slice(0, 40).replace(/-$/, '')}-${hashOf(key).slice(0, 6)}` : ''
+  /* a frame's picture is a JPEG, a component's preview a PNG: the file says which */
+  const ext = image.mime === 'image/jpeg' ? 'jpg' : 'png'
   const dir = context.project ? shotsDir(context.project) : context.cwd
-  const path = outputPath(context, frame, 'png', dir, true, suffix)
+  const path = outputPath(context, frame, ext, dir, true, suffix)
   save(path, image.data)
   return { text: `${shown(context, path)}\n${result.text}`, data: { file: path, caption: result.text } }
 }

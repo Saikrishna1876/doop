@@ -10,7 +10,7 @@ import {
 } from '../../shared/prototype'
 import type { Canvas, CanvasPageInfo, Frame } from '../../shared/types'
 import { canvasPages, framePageId } from '../../shared/pages'
-import { isCanvasElement as isCanvasElementHtml } from './drawing'
+import { isCanvasElementHtml } from '../../shared/canvasPreview'
 import { readingOrder } from '../../shared/frameOrder'
 
 /** How the two screens of a navigation move: keyframes for the screen coming

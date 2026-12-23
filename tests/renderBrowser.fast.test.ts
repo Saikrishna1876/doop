@@ -288,6 +288,201 @@ describe('a remote browser', () => {
   })
 })
 
+describe('a pool of browsers', () => {
+  /* one remote session captures its pages one after another, and a stall on
+     it fails every page it holds: a pool gives a page its own browser */
+  const names = (count: number) => Array.from({ length: count }, (_, at) => fakeBrowser(`b${at + 1}`, { remote: true }))
+  const onePageEach = { maxConcurrent: 3, maxBrowsers: 3, maxPagesPerBrowserAtOnce: 1 }
+
+  it('spreads pages over browsers, each up to its limit', async () => {
+    const { renderer, launch } = rig(names(3), { maxConcurrent: 6, maxBrowsers: 3, maxPagesPerBrowserAtOnce: 2 })
+
+    const handles = await Promise.all(Array.from({ length: 5 }, () => renderer.openPage()))
+
+    expect(handles.map((h) => label(h.page))).toEqual(['b1', 'b1', 'b2', 'b2', 'b3'])
+    expect(launch).toHaveBeenCalledTimes(3)
+    expect(renderer.status()).toMatchObject({ browsers: 3, pagesOpen: 5, pagesServed: 5, active: 5 })
+    await Promise.all(handles.map((h) => h.close()))
+  })
+
+  it('takes a warm browser with room before it launches another', async () => {
+    const { renderer, launch } = rig(names(3), onePageEach)
+
+    await (await renderer.openPage()).close()
+    const first = await renderer.openPage()
+    expect(label(first.page)).toBe('b1')
+    expect(launch).toHaveBeenCalledTimes(1)
+
+    const second = await renderer.openPage() /* b1 is full */
+    expect(label(second.page)).toBe('b2')
+    await first.close()
+    const third = await renderer.openPage()
+    expect(label(third.page)).toBe('b1')
+    expect(launch).toHaveBeenCalledTimes(2)
+    await Promise.all([second.close(), third.close()])
+  })
+
+  it('loses only the pages of the browser that is killed', async () => {
+    const [steady, turning, fresh] = names(3) as [FakeBrowser, FakeBrowser, FakeBrowser]
+    const { renderer, launch } = rig([steady, turning, fresh], onePageEach)
+    const held = await renderer.openPage()
+
+    let attempts = 0
+    const result = await renderer.withPage('rendering', 40, async (page) => {
+      attempts++
+      if (label(page) !== 'b2') return label(page)
+      turning.stallContexts = true
+      return never()
+    })
+
+    expect(result).toBe('b3')
+    expect(attempts).toBe(2)
+    expect(turning.close).toHaveBeenCalled()
+    expect(steady.close).not.toHaveBeenCalled()
+    expect(steady.contextsOpen).toBe(1)
+    expect(launch).toHaveBeenCalledTimes(3)
+    expect(renderer.status()).toMatchObject({ kills: 1, browsers: 2, pagesOpen: 1 })
+    await held.close()
+    expect(steady.contextsOpen).toBe(0)
+  })
+
+  it('kills a browser that cannot open a page and leaves the others serving', async () => {
+    const [steady, stuck, fresh] = names(3) as [FakeBrowser, FakeBrowser, FakeBrowser]
+    stuck.stallContexts = true
+    const { renderer } = rig([steady, stuck, fresh], onePageEach)
+    const held = await renderer.openPage()
+
+    const next = await renderer.openPage()
+
+    expect(label(next.page)).toBe('b3')
+    expect(stuck.close).toHaveBeenCalled()
+    expect(steady.close).not.toHaveBeenCalled()
+    expect(renderer.status()).toMatchObject({ kills: 1, browsers: 2 })
+    await Promise.all([held.close(), next.close()])
+  })
+
+  it('recycles the browser that used up its page budget, and no other', async () => {
+    const [busy, spent, fresh] = names(3) as [FakeBrowser, FakeBrowser, FakeBrowser]
+    const { renderer } = rig([busy, spent, fresh], { ...onePageEach, maxPagesPerBrowser: 2 })
+    const held = await renderer.openPage()
+    await (await renderer.openPage()).close()
+    await (await renderer.openPage()).close()
+
+    const next = await renderer.openPage()
+
+    expect(label(next.page)).toBe('b3')
+    expect(spent.close).toHaveBeenCalled()
+    expect(busy.close).not.toHaveBeenCalled()
+    expect(renderer.status()).toMatchObject({ recycles: 1, browsers: 2, draining: 0 })
+    await Promise.all([held.close(), next.close()])
+  })
+
+  it('closes the browser that went idle and keeps the one with a page open', async () => {
+    const [busy, idle] = names(2) as [FakeBrowser, FakeBrowser]
+    const { renderer } = rig([busy, idle], { ...onePageEach, idleCloseMs: 30 })
+    const held = await renderer.openPage()
+    await (await renderer.openPage()).close()
+    expect(renderer.status().browsers).toBe(2)
+
+    await tick(50)
+
+    expect(idle.close).toHaveBeenCalled()
+    expect(busy.close).not.toHaveBeenCalled()
+    expect(renderer.status().browsers).toBe(1)
+    await held.close()
+  })
+
+  it('never grows past its size: the gate holds what the pool cannot', async () => {
+    const { renderer, launch } = rig(names(3), { maxConcurrent: 5, maxBrowsers: 2, maxPagesPerBrowserAtOnce: 1 })
+    const first = await renderer.openPage()
+    const second = await renderer.openPage()
+
+    let third: Awaited<ReturnType<typeof renderer.openPage>> | null = null
+    const waiting = renderer.openPage().then((handle) => (third = handle))
+    await tick()
+    expect(third).toBeNull()
+    expect(renderer.status()).toMatchObject({ browsers: 2, active: 2, queued: 1 })
+
+    await first.close()
+    expect(label((await waiting).page)).toBe('b1')
+    expect(launch).toHaveBeenCalledTimes(2)
+    const held = await waiting
+    await Promise.all([second.close(), held.close()])
+  })
+
+  it('is one browser holding every page unless told otherwise (a local Chromium)', async () => {
+    const { renderer, launch } = rig([fakeBrowser('only')])
+
+    const handles = await Promise.all(Array.from({ length: 4 }, () => renderer.openPage()))
+
+    expect(handles.map((h) => label(h.page))).toEqual(['only', 'only', 'only', 'only'])
+    expect(launch).toHaveBeenCalledTimes(1)
+    expect(renderer.status()).toMatchObject({ browsers: 1, pagesOpen: 4 })
+    await Promise.all(handles.map((h) => h.close()))
+  })
+
+  it('paces its launches to the provider’s rate', async () => {
+    const { renderer, launch } = rig(names(3), { ...onePageEach, maxLaunchesPerWindow: 2, launchWindowMs: 60 })
+
+    const opening = Promise.all([renderer.openPage(), renderer.openPage(), renderer.openPage()])
+    await tick(20)
+    expect(launch).toHaveBeenCalledTimes(2)
+
+    const handles = await opening
+    expect(launch).toHaveBeenCalledTimes(3)
+    expect(handles.map((h) => label(h.page))).toEqual(['b1', 'b2', 'b3'])
+    await Promise.all(handles.map((h) => h.close()))
+  })
+
+  it('counts its launches from when they really started, so a late timer does not bunch them up', async () => {
+    const pacing = { maxConcurrent: 5, maxBrowsers: 5, maxPagesPerBrowserAtOnce: 1 }
+    const browsers = names(5)
+    let clock = 0
+    const startedAt: number[] = []
+    const launch = vi.fn(async () => {
+      startedAt.push(clock)
+      return browsers.shift() as unknown as Browser
+    })
+    const renderer = createRenderer({
+      launch,
+      tuning: { ...FAST, ...pacing, maxLaunchesPerWindow: 2, launchWindowMs: 60 },
+      now: () => clock,
+      log: { warn: vi.fn(), error: vi.fn() },
+    })
+
+    const opening = Promise.all(Array.from({ length: 5 }, () => renderer.openPage()))
+    await tick()
+    expect(startedAt).toEqual([0, 0])
+
+    clock = 90 /* the timers due at 60 fire late */
+    await tick(80)
+    expect(startedAt).toEqual([0, 0, 90, 90])
+    await tick(60)
+    /* the fifth was due at 120 by the first count; two launches at 90 put it at 150 */
+    expect(startedAt).toEqual([0, 0, 90, 90])
+
+    clock = 150
+    const handles = await opening
+    expect(startedAt).toEqual([0, 0, 90, 90, 150])
+    await Promise.all(handles.map((h) => h.close()))
+  })
+
+  it('hands out a live browser, and closes every one on shutdown', async () => {
+    const [one, two] = names(2) as [FakeBrowser, FakeBrowser]
+    const { renderer, launch } = rig([one, two], onePageEach)
+    const handles = await Promise.all([renderer.openPage(), renderer.openPage()])
+
+    expect(await renderer.browser()).toBe(one)
+    expect(launch).toHaveBeenCalledTimes(2)
+
+    await renderer.shutdown()
+    expect(one.close).toHaveBeenCalled()
+    expect(two.close).toHaveBeenCalled()
+    expect(renderer.status()).toMatchObject({ browsers: 0, generation: null, state: null })
+    await Promise.all(handles.map((h) => h.close()))
+  })
+})
+
 describe('remoteConnectFailure', () => {
   /* what the ws library rejects with when the provider answers the upgrade
      with an HTTP error: an ErrorEvent, not an Error */

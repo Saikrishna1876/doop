@@ -1,18 +1,26 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import type { Page } from 'puppeteer-core'
 import { PRUNE_DEADLINE_MS, pruneCssInDocument } from '../server/cssPrune.ts'
 import { findBrowserPath } from '../server/screenshot.ts'
-import { pagePerTest } from './browser.ts'
+import { openBrowser, type TestBrowser } from './browser.ts'
 
 /* The pruner runs inside Chromium and leans on its CSS parser, so it is
    tested in the real thing rather than against a DOM emulation. Skipped where
-   no browser is installed. */
+   no browser is installed. One page for the file rather than one per test:
+   every test only evaluates the pruner against a document set afresh before
+   it, the pruner takes the sheet it adds out again, and the next document
+   drops whatever fonts the last one started loading. */
 describe.skipIf(!findBrowserPath())('unused CSS pruning', () => {
-  const pages = pagePerTest()
+  let browser: TestBrowser
   let page: Page
 
+  beforeAll(async () => {
+    browser = await openBrowser()
+    page = await browser.newPage()
+  }, 60_000)
+  afterAll(() => browser?.close())
+
   beforeEach(async () => {
-    page = await pages.open()
     await page.setContent(
       '<!doctype html><html><head></head><body><div class="used"><ul><li>one</li></ul><a href="#">link</a></div><p style="font-family: Inline">inline</p></body></html>',
     )
@@ -38,6 +46,29 @@ describe.skipIf(!findBrowserPath())('unused CSS pruning', () => {
     expect(pruned).toContain('a:focus-visible')
     expect(pruned).toContain('.used:not(.x)')
     expect(pruned).not.toContain('.unused')
+  })
+
+  it('keeps escaped colons in class names while ignoring real pseudos', async () => {
+    await page.setContent('<div class="md:flex hover:bg-blue-600 dark:bg-slate-900 sm:p-4"></div>')
+    const pruned = await prune(String.raw`
+      @media (min-width: 768px) { .md\:flex { display: flex } }
+      .hover\:bg-blue-600:hover { background: blue }
+      .dark\:bg-slate-900 { background: black }
+      .sm\:p-4 { padding: 1rem }
+      .hover\:unused:hover { color: red }
+    `)
+
+    expect(pruned).toContain('.md\\:flex')
+    expect(pruned).toContain('.hover\\:bg-blue-600:hover')
+    expect(pruned).toContain('.dark\\:bg-slate-900')
+    expect(pruned).toContain('.sm\\:p-4')
+    expect(pruned).not.toContain('unused')
+  })
+
+  it('still ignores a pseudo after a literal backslash', async () => {
+    await page.setContent('<div class="end\\"></div>')
+
+    expect(await prune(String.raw`.end\\:hover { color: red }`)).toContain(String.raw`.end\\:hover`)
   })
 
   it('keeps a selector it cannot test rather than guessing', async () => {

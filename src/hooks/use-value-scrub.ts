@@ -11,13 +11,16 @@ function parse(value: string) {
 
 /** Capture the pointer on the unit so scrubbing continues outside the field,
  * including over the canvas iframe. A drag keeps its own values: asynchronous
- * inspection replies must not reset the starting point halfway through. */
+ * inspection replies must not reset the starting point halfway through. A
+ * press released without moving is a click: the handle looks like part of the
+ * field, so `onClick` hands the press to the field's text. */
 export function useValueScrub({
   value,
   onChange,
   min = -Infinity,
   max = Infinity,
   enabled = true,
+  onClick,
   onStart,
   onEnd,
 }: {
@@ -26,6 +29,8 @@ export function useValueScrub({
   min?: number
   max?: number
   enabled?: boolean
+  /** a press released without moving */
+  onClick?: () => void
   onStart?: () => void
   onEnd?: (cancel: boolean) => void
 }) {
@@ -90,13 +95,14 @@ export function useValueScrub({
       if (target.hasPointerCapture(pointerId)) target.releasePointerCapture(pointerId)
       cleanup.current = null
     }
-    function finish(cancel = false) {
+    function finish(cancel = false, released = false) {
       dispose()
       if (moved) onEnd?.(cancel)
+      else if (released) onClick?.()
       setScrubbing(false)
     }
     function end(e: PointerEvent) {
-      if (e.pointerId === pointerId) finish()
+      if (e.pointerId === pointerId) finish(false, e.type === 'pointerup')
     }
     function keydown(e: KeyboardEvent) {
       if (e.key !== 'Escape') return

@@ -1,12 +1,11 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import sharp from 'sharp'
 import type { PGlite, QueryOptions, Results } from '@electric-sql/pglite'
-import type { drizzle as pgliteDrizzle } from 'drizzle-orm/pglite'
 import { eq } from 'drizzle-orm'
 import { db } from '../server/db/index.ts'
 import * as t from '../server/db/schema.ts'
 import { emitCanvasEvent, onCanvasEvent, type CanvasEvent } from '../server/events.ts'
-import { createAsset, imagesForFrames, storeAsset } from '../server/assets.ts'
+import { createAsset, imagesForFrames, sniffMime, storeAsset } from '../server/assets.ts'
 import {
   DESCRIBE_LONG_EDGE_PX,
   DESCRIBE_TIMEOUT_MS,
@@ -41,12 +40,19 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('../server/db/index.ts', async () => {
-  const { PGlite } = await import('@electric-sql/pglite')
+  const { migratedPglite } = await import('./support/pgliteSnapshot.ts')
   const { drizzle } = await import('drizzle-orm/pglite')
   const schema = await import('../server/db/schema.ts')
-  return { db: drizzle(new PGlite(), { schema }) }
+  return { db: drizzle(await migratedPglite(), { schema }) }
 })
-vi.mock('../server/db/persist.ts', () => ({ saveCanvas: () => {}, saveFrame: () => {}, saveActivity: () => {} }))
+vi.mock('../server/db/persist.ts', () => ({
+  saveCanvas: () => {},
+  saveFrame: () => {},
+  saveActivity: () => {},
+  deleteCanvas: () => {},
+  /* every canvas lives in store.canvases here: one not there is gone */
+  readCanvas: async () => undefined,
+}))
 vi.mock('../server/storage.ts', () => ({
   storageMode: 'disk',
   putObject: async (key: string, buf: Buffer) => void mocks.objects.set(key, buf),
@@ -79,8 +85,6 @@ const answer = (text: string) => ({ content: [{ type: 'text' as const, text }], 
 
 let png: Buffer
 beforeAll(async () => {
-  const { migrate } = await import('drizzle-orm/pglite/migrator')
-  await migrate(db as unknown as ReturnType<typeof pgliteDrizzle>, { migrationsFolder: 'server/db/migrations' })
   png = await sharp({ create: { width: 3000, height: 1200, channels: 3, background: '#4080ff' } })
     .png()
     .toBuffer()
@@ -111,6 +115,13 @@ describe('storing an image', () => {
     off()
     expect(await row(asset.id)).toMatchObject({ description: null, describeAttempts: 0, describedAt: null })
     expect(seen).toEqual([{ type: 'asset.stored', asset: { ...asset, canvasId } }])
+  })
+
+  it('recognizes AVIF in the compatible brands, ignoring the version and bytes after the file type box', () => {
+    const header = Buffer.from('\x00\x00\x00\x18ftypmif1avifmiafMA1Bavif')
+    expect(sniffMime(header)).toBeUndefined()
+    header.writeUInt32BE(28)
+    expect(sniffMime(header)).toBe('image/avif')
   })
 
   it('is no event for a font, an svg, or an asset without a canvas', async () => {
@@ -183,6 +194,25 @@ describe('the worker', () => {
     /* once: a second pass is a no-op */
     expect(await describeAsset(asset.id)).toBe('skipped')
     expect(mocks.run).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the AVIF original, describes a JPEG preview and lists the picture for agents', async () => {
+    const avif = await sharp(png).resize(32).avif().toBuffer()
+    const off = onCanvasEvent(queueOnCanvasEvent)
+    const asset = await createAsset(avif, { canvasId: canvas(), uploadedBy: 'alice' }).finally(off)
+    await describeIdle()
+    expect(mocks.objects.get(`${asset.id}.avif`)).toEqual(avif)
+    expect(mocks.run).toHaveBeenCalledTimes(1)
+    const req = mocks.run.mock.calls[0]![0] as AgentTurnRequest
+    const [image] = req.messages[0]!.content
+    if (typeof image === 'string' || image?.type !== 'image' || image.source.type !== 'base64')
+      throw new Error('expected an image preview')
+    expect(image.source.media_type).toBe('image/jpeg')
+    expect((await sharp(Buffer.from(image.source.data, 'base64')).metadata()).format).toBe('jpeg')
+    await db.insert(t.assetRefs).values({ assetId: asset.id, frameId: 'avif-frame' })
+    expect((await imagesForFrames(['avif-frame'])).get('avif-frame')).toEqual([
+      { src: `/a/${asset.id}.avif`, description: 'A checkout screen with a blue Pay button.' },
+    ])
   })
 
   it('counts a failed attempt and gives up after the last one', async () => {
@@ -589,10 +619,11 @@ describe('queue failure regressions', () => {
 
   it('checks for canvas deletion again after loading the image', async () => {
     const storage = await import('../server/storage.ts')
+    const { transaction } = await import('../server/journal.ts')
     const canvasId = canvas()
     const asset = await createAsset(png, { canvasId, uploadedBy: 'alice' })
     const read = vi.spyOn(storage, 'getObject').mockImplementationOnce(async () => {
-      store.canvases.delete(canvasId)
+      transaction(() => store.deleteCanvas(canvasId))
       return png
     })
     try {

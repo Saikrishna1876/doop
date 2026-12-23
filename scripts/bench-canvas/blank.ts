@@ -41,8 +41,10 @@ function refFile(f: Frame): string {
   )
 }
 
-/** Render every frame of `canvas` that has no reference yet, in a browser of its own: a frame can bring Chrome
- *  down (one on the doop-site canvas does), and then only that frame goes without a reference, and is not judged. */
+/** Render every frame of `canvas` that has no reference yet, in a browser of its own: should a frame bring Chrome
+ *  down, only that frame goes without a reference, and is not judged. That browser keeps sandboxed iframes in their
+ *  parent's process, which paints the same: a sandboxed iframe written into a tab still on about:blank
+ *  (`setContent`) fails a check in Chrome's browser process when they run apart, fatal from Chrome 158. */
 export async function ensureReferences(canvas: SeededCanvas): Promise<void> {
   mkdirSync(REF_DIR, { recursive: true })
   const missing = canvas.frames.filter((f) => !existsSync(refFile(f)))
@@ -50,7 +52,7 @@ export async function ensureReferences(canvas: SeededCanvas): Promise<void> {
   console.log(`[bench] rendering ${missing.length} reference frames, kept for later runs`)
   let browser: Browser | null = null
   for (const f of missing) {
-    browser ??= await launch()
+    browser ??= await launch({ isolateSandboxedIframes: false })
     try {
       const page = await browser.newPage()
       await page.setViewport({ width: f.width, height: f.height, deviceScaleFactor: REF_SCALE })

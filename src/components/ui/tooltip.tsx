@@ -20,14 +20,17 @@ function Tooltip({
   align = 'center',
   children,
   className,
+  open,
+  onOpenChange,
+  disableHoverableContent,
   ...props
 }: Omit<React.ComponentProps<typeof TooltipPrimitive.Content>, 'content'> & {
   label: React.ReactNode
   children: React.ReactNode
-}) {
+} & Pick<React.ComponentProps<typeof TooltipPrimitive.Root>, 'open' | 'onOpenChange' | 'disableHoverableContent'>) {
   if (!label) return <>{children}</>
   return (
-    <TooltipPrimitive.Root>
+    <TooltipPrimitive.Root open={open} onOpenChange={onOpenChange} disableHoverableContent={disableHoverableContent}>
       <TooltipPrimitive.Trigger asChild>{children}</TooltipPrimitive.Trigger>
       <TooltipPrimitive.Portal>
         <TooltipPrimitive.Content

@@ -101,7 +101,23 @@ export async function readCanvasesReaching(): Promise<ListedCanvas[]> {
       name: c.name,
       createdAt: c.createdAt,
       updatedAt: c.updatedAt,
+      previewFrameId: c.previewFrameId ?? null,
     })),
+  )
+}
+
+/* the store holds every canvas here, so a list counts nothing from frame rows */
+export async function readListedFrames(): Promise<Map<string, { frameCount: number; previewFrameId?: string }>> {
+  return new Map()
+}
+
+export async function readCanvasNames(canvasIds: readonly string[]): Promise<Map<string, string>> {
+  const { store } = await import('../server/store.ts')
+  return new Map(
+    canvasIds.flatMap((id) => {
+      const canvas = store.canvases.get(id)
+      return canvas ? [[id, canvas.name] as const] : []
+    }),
   )
 }
 
@@ -113,6 +129,16 @@ export async function canvasIdsOpenToEdit(): Promise<string[]> {
 export async function workspaceCanvasIds(workspaceId: string): Promise<string[]> {
   const { store } = await import('../server/store.ts')
   return [...store.canvases.values()].filter((c) => c.workspaceId === workspaceId).map((c) => c.id)
+}
+
+export async function readActorRevocations(scope: readonly string[] | 'all' | 'pending' | { workspaceId: string }) {
+  const { store } = await import('../server/store.ts')
+  if (scope === 'pending') return []
+  const asked =
+    scope === 'all' ? undefined : new Set('workspaceId' in scope ? await workspaceCanvasIds(scope.workspaceId) : scope)
+  return [...store.canvases.values()]
+    .filter((c) => c.frameStore === 'actor' && (!asked || asked.has(c.id)))
+    .map((c) => ({ id: c.id, token: null }))
 }
 
 export async function accessWrite<T>(write: PromiseLike<T>): Promise<T> {

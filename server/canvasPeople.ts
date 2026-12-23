@@ -62,7 +62,7 @@ export async function resolveCommentMentions(
 ): Promise<ResolvedMentions> {
   if (!text.includes('@')) return { ids: [], roleText: text }
   try {
-    const people = await peopleByIds([...new Set([...(await mentionableIds(canvas)), ...authorIds])])
+    const people = await readCommentPeople(canvas, authorIds)
     return resolvePersonMentions(text, people, pickedIds(picked))
   } catch (err) {
     /* the comment still posts; nobody is emailed about a mention */
@@ -71,11 +71,16 @@ export async function resolveCommentMentions(
   }
 }
 
+/** Edits must fail if we cannot check which names are mentions. */
+export async function readCommentPeople(canvas: Canvas, authorIds: readonly string[]): Promise<CanvasPerson[]> {
+  return peopleByIds([...new Set([...(await mentionableIds(canvas)), ...authorIds])])
+}
+
 /** Everyone a comment on this canvas may @mention, the thread's authors
  *  included; none when they cannot be read (nobody is then emailed). */
 export async function commentPeople(canvas: Canvas, authorIds: readonly string[] = []): Promise<CanvasPerson[]> {
   try {
-    return await peopleByIds([...new Set([...(await mentionableIds(canvas)), ...authorIds])])
+    return await readCommentPeople(canvas, authorIds)
   } catch (err) {
     console.error(`[comments] could not read the people on ${canvas.id}`, err)
     return []

@@ -30,7 +30,7 @@ export function PagePanel({
   const pages = canvas ? canvasPages(canvas) : []
   const page = pages.find((p) => p.id === activePageId) ?? pages[0]
   const background = pageBackground(page)
-  // A new saved color replaces the native input, so discard its preview too.
+  // Don't carry a drag preview across pages or a saved background change.
   useLayoutEffect(() => () => setPreview(null), [canvas?.id, page?.id, background, setPreview])
   if (!canvas || !page) return null
 
@@ -64,14 +64,21 @@ export function PagePanel({
         <h3 className="mb-1.5 flex h-5 items-center text-label font-normal text-ink-soft">
           {t('inspector.pageBackground')}
         </h3>
-        {/* the field's keys stay out of the canvas shortcuts */}
-        <div className="flex" onKeyDown={(e) => e.stopPropagation()}>
+        {/* Protect typed drafts, but let Undo reach the canvas when focus returns to the swatch. */}
+        <div
+          className="flex"
+          onKeyDown={(e) => {
+            if (e.target instanceof HTMLInputElement) e.stopPropagation()
+          }}
+        >
           <ColorField
             key={page.id}
             label={t('inspector.pageBackground')}
             value={background}
-            commitPickerOnChange
-            onPickerPreview={(color) => setPreview(color ? { canvasId: canvas.id, pageId: page.id, color } : null)}
+            picker={{
+              commitOnEnd: true,
+              onPreview: (color) => setPreview(color ? { canvasId: canvas.id, pageId: page.id, color } : null),
+            }}
             onCommit={(color) => void paint(color)}
           />
         </div>

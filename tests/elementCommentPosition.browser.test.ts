@@ -57,7 +57,7 @@ describe.skipIf(!findBrowserPath())('element comment pin placement', () => {
       },
       { frame, comment },
     )
-    await page.waitForSelector('[title="Tester: Here"]')
+    await page.waitForSelector('[aria-label="Tester: Here"]')
   }, 60_000)
 
   afterAll(() => {
@@ -65,7 +65,7 @@ describe.skipIf(!findBrowserPath())('element comment pin placement', () => {
   })
 
   const position = () =>
-    page.$eval('[title="Tester: Here"]', (el) => {
+    page.$eval('[data-comment-pin]:has(> [aria-label="Tester: Here"])', (el) => {
       const style = (el as HTMLElement).style
       return { x: parseFloat(style.left), y: parseFloat(style.top) }
     })
