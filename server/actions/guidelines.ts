@@ -1,7 +1,7 @@
 import { atomic } from '../journal.ts'
 import { store } from '../store.ts'
 import type { Actor, GuidelineDoc } from '../../shared/types.ts'
-import { stored, broadcast, logActivity, touch } from './effects.ts'
+import { broadcast, stored, logActivity, touch } from './effects.ts'
 
 /* ------------------------------------------------------------------ */
 /* Design guidelines: named markdown docs on a canvas (brand rules,    */
@@ -10,11 +10,8 @@ import { stored, broadcast, logActivity, touch } from './effects.ts'
 /* ------------------------------------------------------------------ */
 
 export const MAX_GUIDELINE_CHARS = 24_000
-
 const MAX_GUIDELINE_DOCS = 20
-
 export const GUIDELINE_NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/
-
 export const MAX_GUIDELINE_TITLE_CHARS = 80
 
 /** Display name of a design guide: the pretty title, else the prettified slug. */

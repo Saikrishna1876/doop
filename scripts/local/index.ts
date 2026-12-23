@@ -1,7 +1,7 @@
 /* `bun run local`: a running copy of the app to try a change in, signed in and seeded, several side by side.
 
      bun run local up [name] [--seed small|none|<file.ts>] [--user <email>]… [--prod] [--fresh]
-                             [--no-sign-in] [--no-open]
+                             [--onboarding] [--no-sign-in] [--no-open]
      bun run local sign-in [name] [--user <email>] [--no-open]
      bun run local status
      bun run local down [name] [--all] [--delete]
@@ -24,6 +24,7 @@ import { homedir } from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
+import { optionalLocalSettings } from '../../server/optionalEnv.ts'
 
 const PASSWORD = 'password12345'
 const DEFAULT_USER = 'dev@doop.test'
@@ -37,8 +38,16 @@ const SILENCED = [
   /* product analytics */
   'POSTHOG_KEY',
   'VITE_POSTHOG_KEY',
+  'GLASSRAY_API_KEY',
+  'GLASSRAY_ENDPOINT',
+  /* Keep test accounts and canvases off configured actor services. */
+  'DURABLE_ACTORS_CONTROL_PLANE_URL',
+  'DURABLE_ACTORS_PROJECT_ID',
+  'DURABLE_ACTORS_API_KEY',
+  'CANVAS_ACTORS_SIGNUP_CAP',
   /* mail to real people (its presence would also require verifying every new account's email) */
   'SMTP_HOST',
+  ...optionalLocalSettings,
   /* a limit on who may sign up, which would refuse the local accounts (@doop.test) */
   'SIGNUP_EMAIL_DOMAINS',
   /* a storage bucket: uploads stay on disk, in the app's own folder */
@@ -198,24 +207,43 @@ async function locked<T>(name: string, fn: () => Promise<T>): Promise<T> {
   }
 }
 
-/** Starts `command` detached, its output in `log`, so it outlives this script. */
+/** Starts `command` in the background, its output in `log`, so it outlives this script, and returns its pid.
+ *
+ *  Windows starts it differently. A detached process there has no console, and `node --watch` starts the server
+ *  without hiding the one Windows then makes for it: an empty terminal window per app, and another per restart,
+ *  and closing one ends the app. So PowerShell's Start-Process gives the command a new, hidden console of its own,
+ *  which its children share, apart from the terminal this script runs in. A cmd in that console runs it and writes
+ *  its output to `log`; the cmd's pid is the one returned, and `taskkill /T` ends what it runs along with it. */
 function start(command: string[], cwd: string, env: NodeJS.ProcessEnv, log: string): number {
-  const out = openSync(log, 'w')
-  const child = spawn(command[0]!, command.slice(1), {
-    cwd,
-    env,
-    detached: true,
-    stdio: ['ignore', out, out],
-    windowsHide: true,
-  })
-  child.unref()
-  if (child.pid === undefined) throw new Error(`could not start ${command.join(' ')}`)
-  return child.pid
+  if (process.platform !== 'win32') {
+    const out = openSync(log, 'w')
+    const child = spawn(command[0]!, command.slice(1), { cwd, env, detached: true, stdio: ['ignore', out, out] })
+    child.unref()
+    if (child.pid === undefined) throw new Error(`could not start ${command.join(' ')}`)
+    return child.pid
+  }
+  /* cmd would read a quote as the argument's end and expand %…% */
+  if ([...command, log].some((arg) => /["%]/.test(arg)))
+    throw new Error(`cannot start a path with " or % in it: ${command.join(' ')}`)
+  const line = `/d /s /c "${command.map((arg) => `"${arg}"`).join(' ')} > "${log}" 2>&1"`
+  /* the arguments reach PowerShell in its environment, so nothing in them is read as PowerShell */
+  const pid = execFileSync(
+    'powershell',
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      '(Start-Process cmd.exe -ArgumentList $env:DOOP_LOCAL_ARGS -WorkingDirectory $env:DOOP_LOCAL_CWD -WindowStyle Hidden -PassThru).Id',
+    ],
+    { encoding: 'utf8', windowsHide: true, env: { ...env, DOOP_LOCAL_ARGS: line, DOOP_LOCAL_CWD: cwd } },
+  ).trim()
+  if (!/^\d+$/.test(pid)) throw new Error(`could not start ${command.join(' ')}`)
+  return Number(pid)
 }
 
 /** Asks a process to stop: SIGTERM to it alone (node --watch passes it on to the server it runs, which then stores
  *  its last writes; the server's handler runs once, so it must not get a second one from the group), or SIGKILL to
- *  its whole group. Windows has no signal a detached process can catch: the tree ends at once, as a server edit
+ *  its whole group. Windows has no signal a background process can catch: the tree ends at once, as a server edit
  *  under `bun run dev`'s --watch ends it. One that has exited is left alone. */
 function signal(pid: number, kind: 'SIGTERM' | 'SIGKILL'): void {
   try {
@@ -322,6 +350,7 @@ const UP_OPTIONS = {
   user: { type: 'string', multiple: true },
   prod: { type: 'boolean', default: false },
   fresh: { type: 'boolean', default: false },
+  onboarding: { type: 'boolean', default: false },
   'no-sign-in': { type: 'boolean', default: false },
   'no-open': { type: 'boolean', default: false },
 } as const
@@ -343,7 +372,7 @@ async function launch(checkout: string, name: string, values: UpValues): Promise
       throw new Error(`${name} already runs from ${previous.checkout}: pick another name, or \`down ${name}\` first`)
     if (running(previous) && !values.fresh && values.prod === (previous.mode === 'prod')) {
       console.log(`${name} is already running`)
-      await addUsers(previous, values.user ?? [])
+      await addUsers(previous, values.user ?? [], values.onboarding)
       return report(previous, values.user?.[0] ?? previous.users[0]!, values)
     }
     /* restarted fresh, in the other mode, or half running (Vite gone, the server still up): what is left goes first */
@@ -396,8 +425,14 @@ async function launch(checkout: string, name: string, values: UpValues): Promise
   /* the downloads `bun run dev` and `bun run build` make first (git-ignored, in public/): without them the
      extension and CLI links serve the app's page */
   console.log(`building the downloads…`)
-  for (const script of ['build:claude-extension', 'build:storybook-cli', 'build:cli'])
-    execFileSync('bun', ['run', script], { cwd: checkout, stdio: 'pipe' })
+  try {
+    /* side by side, as `bun run dev` builds them; their output only when one fails */
+    execFileSync('bun', ['run', 'build:downloads'], { cwd: checkout, stdio: 'pipe' })
+  } catch (error) {
+    /* concurrently prints each build's errors on its stdout, which the thrown message leaves out */
+    const output = (error as { stdout?: Buffer }).stdout?.toString().trim()
+    throw output ? new Error(`the downloads failed to build:\n${output}`, { cause: error }) : error
+  }
   if (values.prod) {
     console.log(`building ${checkout} for production…`)
     execFileSync(process.execPath, [vite, 'build', '--outDir', path.join(dir, 'dist'), '--emptyOutDir'], {
@@ -407,32 +442,35 @@ async function launch(checkout: string, name: string, values: UpValues): Promise
       /* its warnings only when it fails: execFileSync throws with them */
       stdio: 'pipe',
     })
-    const prodEnv = {
-      ...env,
-      NODE_ENV: 'production',
-      BETTER_AUTH_SECRET: 'doop-local-secret-not-for-production',
-      STALL_EXIT_MS: '0',
-    }
-    app.pids.push(start([process.execPath, dotenv, server], dir, prodEnv, path.join(dir, 'server.log')))
-  } else {
-    app.pids.push(start([process.execPath, '--watch', dotenv, server], dir, env, path.join(dir, 'server.log')))
-    app.pids.push(
-      start(
-        [process.execPath, vite, '--port', String(ports.web), '--strictPort'],
-        checkout,
-        env,
-        path.join(dir, 'web.log'),
-      ),
-    )
   }
-  writeApp(app)
   console.log(`starting ${name} (${app.mode}) from ${checkout}…`)
+  /* each pid is kept as it comes, so a start that fails stops the processes started before it */
   try {
+    if (values.prod) {
+      const prodEnv = {
+        ...env,
+        NODE_ENV: 'production',
+        BETTER_AUTH_SECRET: 'doop-local-secret-not-for-production',
+        STALL_EXIT_MS: '0',
+      }
+      app.pids.push(start([process.execPath, dotenv, server], dir, prodEnv, path.join(dir, 'server.log')))
+    } else {
+      app.pids.push(start([process.execPath, '--watch', dotenv, server], dir, env, path.join(dir, 'server.log')))
+      app.pids.push(
+        start(
+          [process.execPath, vite, '--port', String(ports.web), '--strictPort'],
+          checkout,
+          env,
+          path.join(dir, 'web.log'),
+        ),
+      )
+    }
+    writeApp(app)
     await waitFor(`http://127.0.0.1:${ports.api}/healthz`, app, 'the server')
     if (!values.prod) await waitFor(`http://localhost:${ports.web}/`, app, 'Vite')
 
     const emails = values.user?.length ? values.user : app.users.length ? app.users : [DEFAULT_USER]
-    await addUsers(app, emails)
+    await addUsers(app, emails, values.onboarding)
     if (fresh) app.open = (await seed(values.seed, await signedIn(app, emails[0]!))) ?? '/'
     app.seeded = true
     writeApp(app)
@@ -444,11 +482,13 @@ async function launch(checkout: string, name: string, values: UpValues): Promise
   }
 }
 
-/** Makes the accounts the app does not have yet, each signed up. */
-async function addUsers(app: App, emails: string[]): Promise<void> {
+/** Makes the accounts the app does not have yet, each signed up and past the onboarding questionnaire, which
+ *  would otherwise cover the canvas (`--onboarding` keeps it). */
+async function addUsers(app: App, emails: string[], onboarding: boolean): Promise<void> {
   for (const email of emails) {
     if (app.users.includes(email)) continue
-    await signedIn(app, email)
+    const user = await signedIn(app, email)
+    if (!onboarding) await user.api('PUT', '/api/me/onboarding', { role: null, intent: null })
     app.users.push(email)
   }
   writeApp(app)
@@ -475,7 +515,7 @@ async function signIn(args: string[]): Promise<void> {
   const app = named(positionals[0])
   if (!running(app)) throw new Error(`${app.name} is not running: \`bun run local up ${app.name}\``)
   const email = values.user ?? app.users[0] ?? DEFAULT_USER
-  await addUsers(app, [email])
+  await addUsers(app, [email], false)
   await report(app, email, values)
 }
 

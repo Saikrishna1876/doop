@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["typescript", "unicorn", "oxc"],
+  "plugins": ["typescript", "unicorn", "oxc", "import"],
   "categories": {
     "correctness": "error"
   },
@@ -16,12 +16,16 @@
     "node_modules/",
     "desktop/src-tauri/target/",
     "desktop/src-tauri-chromium/target/",
-    "public/figma-plugin/",
     "public/cli/",
+    "public/optional/",
+    "public/*-plugin/",
     "cli/dist/",
     "vscode-extension/out/",
     "vscode-extension/dist/",
-    "storybook-static/"
+    "storybook-static/",
+    "generated/",
+    "actors/actor-db/migrations/",
+    "data/"
   ],
   // The whole correctness category is on for every plugin above, so an oxlint upgrade's new correctness rules apply
   // without a config change.
@@ -76,11 +80,6 @@
   },
   "overrides": [
     {
-      "files": ["tests/**/*.fast.test.{ts,tsx}"],
-      "jsPlugins": ["./scripts/lint-fast-tests.mjs"],
-      "rules": { "fast-tests/no-isolated-apis": "error" }
-    },
-    {
       "files": ["**/*.ts", "**/*.tsx", "**/*.mts", "**/*.cts"],
       "rules": {
         "constructor-super": "off",
@@ -127,7 +126,7 @@
     },
     {
       // Plain JavaScript no type check sees: a name nothing declares is an error. `no-undef` is still a nursery
-      // rule in oxlint, so no category switches it on; tests/portedLintRules.test.ts checks it keeps reporting.
+      // rule in oxlint, so no category switches it on; tests/portedLintRules.fast.test.ts checks it keeps reporting.
       "files": ["**/*.{js,mjs,cjs}"],
       "rules": {
         "no-undef": "error"
@@ -213,11 +212,13 @@
       "files": [
         "shared/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
         "src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+        "actors/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
         "server/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"
       ],
       "jsPlugins": ["./scripts/lint-import-boundaries.mjs"],
       "rules": {
-        "boundaries/layers": "error"
+        "boundaries/layers": "error",
+        "import/no-cycle": "error"
       }
     },
     {
@@ -245,6 +246,15 @@
       "jsPlugins": ["./scripts/lint-isolated-functions.mjs"],
       "rules": {
         "doop/isolated-functions": "error"
+      }
+    },
+    {
+      // A *.fast.test.ts file runs in the unit-fast project without isolation (vite.config.ts), so it mocks no
+      // module, stubs no global or env, fakes no timers and asks for no DOM environment.
+      "files": ["tests/**/*.fast.test.{ts,tsx}", "addons/tests/**/*.fast.test.{ts,tsx}"],
+      "jsPlugins": ["./scripts/lint-fast-tests.mjs"],
+      "rules": {
+        "fast-tests/no-isolated-apis": "error"
       }
     },
     {

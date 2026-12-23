@@ -3,7 +3,11 @@ import { useCamera } from '../../lib/camera'
 
 /** Where a pointer event landed relative to an element, in design px (screen
  *  px over the camera zoom: the frame lives inside the zoomed stage). */
-export function designPoint(e: React.MouseEvent, el: Element, rotation = 0): { x: number; y: number } {
+export function designPoint(
+  e: Pick<MouseEvent, 'clientX' | 'clientY'>,
+  el: Element,
+  rotation = 0,
+): { x: number; y: number } {
   const box = el.getBoundingClientRect()
   const zoom = useCamera.getState().viewport.zoom
   if (!rotation) return { x: (e.clientX - box.left) / zoom, y: (e.clientY - box.top) / zoom }

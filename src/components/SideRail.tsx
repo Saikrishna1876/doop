@@ -22,17 +22,8 @@ import { openSupportChat } from '../lib/posthog'
 import { AccountMenu } from './DashShell'
 import { useT } from '../lib/i18n'
 
-const island = 'pointer-events-auto absolute z-[38]'
-/* docked, both islands share one full-height column instead */
-const dockedIsland = 'rounded-none bg-transparent shadow-none'
-
-/** The right-hand icon islands, sitting just left of the open panels. The top
- *  island offers what is hidden: the Inspector for a selected frame, and one
- *  button per tab of the Agents panel (agents, comments, activity, memory),
- *  each opening the panel on that tab, with a live dot while an agent works or
- *  a message waits. Open panels close from their own header. The bottom
- *  island holds Settings, Help (docs, support chat) and your account menu. Docked, the two
- *  share one column at full height, the second at its foot. */
+/** The Inspector shortcut sits above the Agents tabs. Each island disappears
+ *  when its panel opens. Account controls stay at the foot of the column. */
 export function SideRail({
   style,
   agentsOpen,
@@ -65,40 +56,45 @@ export function SideRail({
     onToggleAgents()
   }
   const showInspector = inspectorAvailable && !inspectorOpen
+  const showTabs = !agentsOpen && !guest
+  const island = cn('pointer-events-auto shrink-0', docked && 'rounded-none bg-transparent shadow-none')
 
-  const islandStyle = docked ? undefined : style
-  const islands = (
-    <>
-      {(showInspector || (!agentsOpen && !guest)) && (
+  return (
+    <div
+      className={cn(
+        'absolute inset-y-0 z-[38] flex flex-col items-center overflow-y-auto [scrollbar-width:none]',
+        docked
+          ? 'pointer-events-auto w-10 scroll-py-1.5 border-l border-line-soft bg-surface pb-3'
+          : 'pointer-events-none -mr-10 scroll-pt-4 scroll-pb-5 gap-2.5 px-10 pt-2.5 pb-3.5',
+      )}
+      style={style}
+    >
+      {showInspector && (
         <Toolbar
           aria-label={t('canvas.canvasPanels')}
           orientation="vertical"
-          className={docked ? dockedIsland : cn(island, 'top-2.5')}
-          style={islandStyle}
+          className={cn(island, docked && showTabs && 'border-b border-line-soft')}
         >
-          {showInspector && (
-            <ToolbarControl
-              label={
-                inspectTarget === 'element'
-                  ? t('canvas.inspectElement')
-                  : inspectTarget === 'frame'
-                    ? t('canvas.inspectFrame')
-                    : t('canvas.pageSettings')
-              }
-              onClick={onToggleInspector}
-            >
-              <SlidersIcon />
-            </ToolbarControl>
-          )}
-          {!agentsOpen && !guest && <PanelTabButtons onOpen={openTab} />}
+          <ToolbarControl
+            label={
+              inspectTarget === 'element'
+                ? t('canvas.inspectElement')
+                : inspectTarget === 'frame'
+                  ? t('canvas.inspectFrame')
+                  : t('canvas.pageSettings')
+            }
+            onClick={onToggleInspector}
+          >
+            <SlidersIcon />
+          </ToolbarControl>
         </Toolbar>
       )}
-      <Toolbar
-        aria-label={t('shell.account')}
-        orientation="vertical"
-        className={cn(docked ? cn(dockedIsland, 'mt-auto') : cn(island, 'bottom-3.5'), 'gap-1.5')}
-        style={islandStyle}
-      >
+      {showTabs && (
+        <Toolbar aria-label={t('canvas.canvasActivity')} orientation="vertical" className={island}>
+          <PanelTabButtons onOpen={openTab} />
+        </Toolbar>
+      )}
+      <Toolbar aria-label={t('shell.account')} orientation="vertical" className={cn(island, 'mt-auto gap-1.5')}>
         {!guest && (
           <ToolbarControl label={t('shell.settings')} onClick={() => navigate('/settings')}>
             <GearIcon />
@@ -136,15 +132,6 @@ export function SideRail({
             jumping straight into renaming */}
         {!guest && <AccountMenu face side="left" align="end" />}
       </Toolbar>
-    </>
-  )
-  if (!docked) return islands
-  return (
-    <div
-      className="pointer-events-auto absolute inset-y-0 z-[38] flex w-10 flex-col items-center border-l border-line-soft bg-surface pb-3"
-      style={style}
-    >
-      {islands}
     </div>
   )
 }
@@ -207,7 +194,7 @@ function PanelTabButtons({
 export function MobilePanelTabs({ onOpen }: { onOpen: (tab: PanelTab) => void }) {
   const t = useT()
   return (
-    <Toolbar aria-label={t('canvas.canvasPanels')} className={cn(island, 'top-2 right-2')}>
+    <Toolbar aria-label={t('canvas.canvasPanels')} className="pointer-events-auto absolute top-2 right-2 z-[38]">
       <PanelTabButtons onOpen={onOpen} tooltipSide="bottom" />
     </Toolbar>
   )

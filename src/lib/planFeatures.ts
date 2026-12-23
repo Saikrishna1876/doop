@@ -1,14 +1,14 @@
+import { en } from './i18n/en'
 import { FREE_FONT_FAMILIES, FREE_UPLOAD_BYTES, PRO_UPLOAD_BYTES, type PlanId } from '../../shared/billing'
 import type { PlainMessageKey } from './i18n'
 
 /**
  * What each plan offers, as the upgrade modal shows it: a short list per
  * card and the full comparison behind "Compare all features". Copy lives
- * in the `plans` catalog (and `hosted`, for the hosted-only imports and
- * exports); this file says which line goes where and what each plan gets.
+ * in the plans and tools catalogs.
  */
 
-/** "5 MB": the upload limits are whole megabytes. */
+/** Upload limits are whole megabytes. */
 export function formatMegabytes(bytes: number): string {
   return `${bytes / 1024 / 1024} MB`
 }
@@ -21,8 +21,8 @@ export const HIGHLIGHTS: Record<PlanId, readonly Highlight[]> = {
     { key: 'plans.freeCanvases' },
     { key: 'plans.freeMcp' },
     { key: 'plans.freeAgents' },
-    { key: 'plans.freeImport' },
-    { key: 'plans.freeExport' },
+    { key: 'tools.planImport' },
+    { key: 'tools.planExport' },
     { key: 'plans.freeDesign' },
     { key: 'plans.freeAutomations' },
   ],
@@ -91,7 +91,9 @@ export const COMPARISON: readonly ComparisonGroup[] = [
     label: 'plans.groupImportExport',
     rows: [
       { label: 'plans.rowImportWeb', cells: everyone },
+      ...(en.tools.planRowImportTools ? [{ label: 'tools.planRowImportTools' as const, cells: everyone }] : []),
       { label: 'plans.rowExportFiles', cells: everyone },
+      ...(en.tools.planRowExportTools ? [{ label: 'tools.planRowExportTools' as const, cells: everyone }] : []),
     ],
   },
   {

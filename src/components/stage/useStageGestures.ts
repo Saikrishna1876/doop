@@ -12,26 +12,15 @@ import { ZOOM_DRAG_MIN, ZOOM_TOOL_STEP, zoomAtPoint, zoomToBox } from '../../lib
 import { usePinch } from './usePinch'
 import { usePointerGesture } from './usePointerGesture'
 
-/* a drag that starts on the stage (pan, marquee) keeps the browser from
-   selecting text in the chrome it passes over: pointer capture redirects the
-   events, not the selection. Counted, since two fingers can pan at once.
-   Returns the release for when the drag ends. */
-let selectionLocks = 0
+/* A drag can select text in a panel even with pointer capture. Cancel only
+   selection: cancelling pointerdown also keeps focus in editors and stops
+   long-press menus. Changing the page's user-select repaints the controls
+   twice per drag. Each pointer owns a listener so two fingers can overlap. */
 function lockTextSelection(): () => void {
-  const root = document.documentElement
-  if (selectionLocks++ === 0) {
-    root.style.userSelect = 'none'
-    root.style.webkitUserSelect = 'none'
-    window.getSelection()?.removeAllRanges()
-  }
-  let released = false
-  return () => {
-    if (released) return
-    released = true
-    if (--selectionLocks > 0) return
-    root.style.removeProperty('user-select')
-    root.style.removeProperty('-webkit-user-select')
-  }
+  const prevent = (event: Event) => event.preventDefault()
+  window.getSelection()?.removeAllRanges()
+  document.addEventListener('selectstart', prevent)
+  return () => document.removeEventListener('selectstart', prevent)
 }
 
 export function useStageGestures(

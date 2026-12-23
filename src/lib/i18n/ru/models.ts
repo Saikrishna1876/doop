@@ -255,4 +255,6 @@ export const models: Catalog['models'] = {
   customTestPassed: 'Модель {model} вызвала инструмент. Всё готово.',
   customSave: 'Сохранить',
   customAdd: 'Добавить провайдера',
+  cliAgentUnknownVersion:
+    'Doop нашёл {agent}, но не смог определить версию. Проверьте наличие обновлений приложения Doop для компьютера и обновите данные.',
 }

@@ -5,6 +5,7 @@ import { db } from './db/index.ts'
 import { liveActivities, liveActivityStarters } from './db/schema.ts'
 import { store } from './store.ts'
 import { canvasesHeld, hasDurableCanvasAccess } from './access.ts'
+import { readCanvasNames } from './accessReads.ts'
 import { canvasesWithOpenTasks, tasksOf } from './actions.ts'
 import { agentActivityState } from '../shared/agentActivity.ts'
 import { apnsConfigured, sendLiveActivityPush } from './apns.ts'
@@ -67,7 +68,7 @@ liveActivitiesRouter.put('/:id', async (req, res) => {
   const parsed = registration.safeParse(req.body)
   if (!parsed.success || !/^[\w-]{1,100}$/.test(req.params.id))
     return res.status(400).json({ error: 'invalid activity registration' })
-  const canvas = store.getCanvas(parsed.data.canvasId)
+  const canvas = store.canvasIfLoaded(parsed.data.canvasId) ?? (await store.open(parsed.data.canvasId))
   if (!canvas || !(await hasDurableCanvasAccess(req.user!.id, canvas)))
     return res.status(403).json({ error: 'canvas membership required' })
   if (!apnsConfigured())
@@ -153,10 +154,11 @@ export async function deliverLiveActivities(send = sendLiveActivityPush) {
     await startLiveActivities(send, deadline)
     await db.delete(liveActivities).where(lt(liveActivities.expiresAt, Date.now()))
     const rows = await db.select().from(liveActivities)
+    const names = await canvasNames([...new Set(rows.map((row) => row.canvasId))])
     await forEachBounded(rows, DELIVERY_CONCURRENCY, deadline, async (row) => {
-      const canvas = store.getCanvas(row.canvasId)
-      const permitted = canvas && (await hasDurableCanvasAccess(row.userId, canvas))
-      const state = permitted ? agentActivityState(canvas.name, await tasksOf(canvas.id)) : null
+      const name = names.get(row.canvasId)
+      const permitted = name !== undefined && (await hasDurableCanvasAccess(row.userId, { id: row.canvasId }))
+      const state = permitted ? agentActivityState(name, await tasksOf(row.canvasId)) : null
       const ended = !state || (state.phase !== 'working' && state.phase !== 'queued')
       // Revocations send no private canvas/task content; then discard the token.
       const content = state ?? {
@@ -201,6 +203,20 @@ export async function deliverLiveActivities(send = sendLiveActivityPush) {
   }
 }
 
+/** The canvases' names: the server's copy of one in memory (a rename shows at once), else its row's;
+ *  none for a canvas whose row is gone. The timer opens no canvas, so a canvas with a task left
+ *  unfinished for days still leaves memory when it goes idle. */
+async function canvasNames(ids: readonly string[]): Promise<Map<string, string>> {
+  const held = new Map(
+    ids.flatMap((id) => {
+      const canvas = store.canvasIfLoaded(id)
+      return canvas ? [[id, canvas.name] as const] : []
+    }),
+  )
+  const stored = await readCanvasNames(ids.filter((id) => !held.has(id)))
+  return new Map([...stored, ...held])
+}
+
 /** Error text for the delivery log: message only, never a token or payload. */
 function describe(err: unknown) {
   return err instanceof Error ? err.message : String(err)
@@ -219,9 +235,10 @@ async function startLiveActivities(send: typeof sendLiveActivityPush, deadline: 
       (row) => `${row.userId}/${row.canvasId}`,
     ),
   )
-  /* only a canvas with an unfinished task can be working or queued; each is read once */
+  /* only a canvas with an unfinished task can be working or queued; each is read once, and one
+     whose row is gone is skipped */
   const open = await canvasesWithOpenTasks()
-  const canvases = [...open].flatMap((id) => store.getCanvas(id) ?? [])
+  const canvases = [...(await canvasNames([...open]))].map(([id, name]) => ({ id, name }))
   const states = new Map<string, Promise<ReturnType<typeof agentActivityState>>>()
   const stateOf = (canvas: { id: string; name: string }) => {
     const read = states.get(canvas.id) ?? tasksOf(canvas.id).then((tasks) => agentActivityState(canvas.name, tasks))

@@ -33,11 +33,21 @@ type Actor = import('../shared/types.ts').Actor
  * on a frame's HTML (it was stored rendered) and a save none either; these are the two new
  * costs, with the one document parse a save adds shown beside them. The numbers are
  * printed; the bounds are loose, there to catch a change that makes them many times worse.
+ *
+ * Every run checks the same round trips on a small page of the same shape (4 frames of 25
+ * instances), in well under a second; the heavy page is the bench, run on purpose with
+ * `RUN_BENCH=1 bun run test -- tests/frameRestBench.test.ts`.
  */
 
 const human: Actor = { name: 'Kevin', kind: 'user', color: '#2743ee' }
-const FRAMES = 40
-const INSTANCES = 150
+const BENCH = process.env.RUN_BENCH === '1'
+const FRAMES = BENCH ? 40 : 4
+/* at 25, every shape still occurs in each frame: cards, a button in a card's slot (every 9th),
+   and overridden plain buttons (every 10th of them) */
+const INSTANCES = BENCH ? 150 : 25
+/** The page's share of the heavy one: the time bounds shrink with it, so the small page keeps the
+ *  heavy page's headroom (about 10× over store, 25× over read on a dev machine) */
+const SHARE = (FRAMES * INSTANCES) / (40 * 150)
 
 const BUTTON =
   '<button class="btn" type="button"><span class="btn-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 16 16"><path d="M3 8h10M9 4l4 4-4 4" stroke="currentColor" fill="none"></path></svg></span><span class="btn-label" data-doop-prop="label">Continue</span></button>'
@@ -64,7 +74,7 @@ const ms = (run: () => void): number => {
 const kb = (chars: number) => `${Math.round(chars / 1024)} KB`
 
 describe('compact storage on a heavy page', () => {
-  it('reads and stores 40 frames of 150 instances', async () => {
+  it(`reads and stores ${FRAMES} frames of ${INSTANCES} instances`, async () => {
     const canvas = store.createCanvas('bench', 'kevin')
     createComponentFromHtml(canvas.id, { name: 'Button', html: BUTTON, css: '.btn { padding: 8px }' }, human)
     createComponentFromHtml(canvas.id, { name: 'Card', html: CARD, css: '.card { border: 1px solid }' }, human)
@@ -149,8 +159,8 @@ describe('compact storage on a heavy page', () => {
       ].join('\n'),
     )
     /* loose: a regression of several times, not a slow machine */
-    expect(cold.took).toBeLessThan(15_000)
-    expect(storeCold).toBeLessThan(30_000)
+    expect(cold.took).toBeLessThan(15_000 * SHARE)
+    expect(storeCold).toBeLessThan(30_000 * SHARE)
     expect(cold.parsed).toBeLessThan(chars(compact) * 2)
   }, 120_000)
 })

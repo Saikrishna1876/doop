@@ -39,6 +39,15 @@ describe('replaceInHtml', () => {
     expect(replaceInHtml(doc('<p>a</p>'), 'z', 'b')).toBeNull()
   })
 
+  it('counts only changed matches and keeps their original numbering', () => {
+    const html = '<p>Price price</p>'
+    expect(replaceInHtml(html, 'price', 'Price', { only: 0 })).toBeNull()
+    const all = replaceInHtml(html, 'price', 'Price')!
+    expect(all.count).toBe(1)
+    expect(bodyOf(all.html)).toBe('<p>Price Price</p>')
+    expect(replaceInHtml(html, 'price', 'Price', { only: 1 })).toEqual(all)
+  })
+
   it('leaves markup that looks like the query alone', () => {
     const html = doc('<p class="cat">cat</p>')
     expect(bodyOf(replaceInHtml(html, 'cat', 'dog')!.html)).toBe('<p class="cat">dog</p>')
@@ -52,6 +61,30 @@ describe('replaceInHtml', () => {
     expect(bodyOf(replaceInHtml(html, 'cat', 'dog', { only: 1 })!.html)).toBe(
       '<p data-doop-locked="true">cat</p><p>dog</p>',
     )
+  })
+
+  it('searches linked text without writing through roots, children or nested instances', () => {
+    const linked =
+      '<article data-doop-instance="card">cat<span data-doop-prop="label">cat</span>' +
+      '<b data-doop-instance="badge">cat</b></article>'
+    const ordinary = '<p data-doop-detached-from="card.1">cat</p><p>cat</p>'
+    const html = doc(linked + ordinary)
+    expect(findInHtml(html, 'cat').map((hit) => hit.locked)).toEqual([true, true, true, false, false])
+    for (const only of [0, 1, 2]) expect(replaceInHtml(html, 'cat', 'dog', { only })).toBeNull()
+    expect(bodyOf(replaceInHtml(html, 'cat', 'dog', { only: 4 })!.html)).toBe(
+      linked + '<p data-doop-detached-from="card.1">cat</p><p>dog</p>',
+    )
+    const all = replaceInHtml(html, 'cat', 'dog')!
+    expect(all.count).toBe(2)
+    expect(bodyOf(all.html)).toBe(linked + ordinary.replaceAll('cat', 'dog'))
+  })
+
+  it('does not submit a rewrite for a page of protected matches', () => {
+    const html = doc(
+      '<p data-doop-instance="a">cat</p><p data-doop-lost-use="b">cat</p><doop-use component="c">cat</doop-use>',
+    )
+    expect(findInHtml(html, 'cat')).toHaveLength(3)
+    expect(replaceInHtml(html, 'cat', 'dog')).toBeNull()
   })
 
   it('keeps offsets where lower-casing changes a string’s length', () => {

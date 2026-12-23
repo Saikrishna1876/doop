@@ -5,7 +5,7 @@ import { IntegrationCard } from '../ui'
 import { StorybookImportSection } from './StorybookImport'
 
 function StorybookTile({ size = 36, className }: { size?: number; className?: string }) {
-  return <AppIcon brand="storybook" size={size} className={className} />
+  return <AppIcon brand="storybook" size={size} flat className={className} />
 }
 
 /* Nothing to connect: a published Storybook is read where it is, a private one through the
@@ -13,7 +13,7 @@ function StorybookTile({ size = 36, className }: { size?: number; className?: st
 function StorybookSettingsCard(_props: SettingsCardProps) {
   return (
     <IntegrationCard
-      tile={<StorybookTile />}
+      tile={<AppIcon brand="storybook" size={36} />}
       name="Storybook"
       detail="Your components, with variants, tokens and fonts"
       connected={null}
@@ -21,8 +21,8 @@ function StorybookSettingsCard(_props: SettingsCardProps) {
       actions={null}
     >
       <Note size="sm" className="block text-ink-soft">
-        Import from any published Storybook, and sync again when it changes. For one on localhost or behind a VPN, the
-        import shows a CLI command that runs where your Storybook does.
+        Import any published Storybook and sync it when it changes. Local or behind a VPN? The import gives you a CLI
+        command.
       </Note>
     </IntegrationCard>
   )

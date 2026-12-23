@@ -81,6 +81,7 @@ export function PrototypeComments({
   const roots = frameComments.filter((c) => !c.parentId && !c.resolvedAt)
   const [pinPos, setPinPos] = useState<Record<string, { x: number; y: number } | null>>({})
   const [openThread, setOpenThread] = useState<string | null>(null)
+  if (openThread && !roots.some((root) => root.id === openThread)) setOpenThread(null)
   const [compose, setCompose] = useState<Compose | null>(null)
   const surfaceRef = useRef<HTMLDivElement>(null)
   /* read by the runtime's replies, which subscribe once */
@@ -225,7 +226,12 @@ export function PrototypeComments({
                   setOpenThread(open ? null : c.id)
                 }}
               >
-                <div data-proto-comment="" onKeyDown={(e) => e.stopPropagation()}>
+                <div
+                  data-proto-comment=""
+                  onKeyDown={(e) => {
+                    if (e.key !== 'Escape') e.stopPropagation()
+                  }}
+                >
                   <CommentThread
                     thread={thread}
                     onReply={(text, mentions) =>

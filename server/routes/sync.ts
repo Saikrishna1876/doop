@@ -1,9 +1,39 @@
-import { loadCanvas } from '../middleware/canvasLoading.ts'
 import express from 'express'
+import { reportError } from '../errorReports.ts'
 import * as ingest from '../ingest.ts'
-import { requireDurableCanvas, requireCanvas } from '../middleware/canvasAccess.ts'
+import { isImportWriteFailure } from '../canvasWrites.ts'
+import { WriteRefusedError } from '../writeRefusal.ts'
+import { requireCanvas, requireDurableCanvas } from '../middleware/canvasAccess.ts'
+import { undoRequestWrites } from '../middleware/errors.ts'
+import { loadCanvas } from '../middleware/canvasLoading.ts'
 
-export function mountSyncRoutes(app: express.Express) {
+export function mountIngestRoutes(app: express.Express): void {
+  /* ------------------------------------------------------------------ */
+  /* Design sync ingest: the doop-sync snippet on a foreign origin posts */
+  /* DOM snapshots here. The canvas-scoped write-only secret in the path */
+  /* is the whole credential (no cookies), so this stays outside the     */
+  /* /api session gate and answers its own CORS preflight. The route-    */
+  /* level parser also accepts text/plain — that's what sendBeacon      */
+  /* sends when a page unloads mid-capture.                              */
+  /* ------------------------------------------------------------------ */
+
+  app.options('/ingest/:key', (_req, res) => {
+    ingest.setIngestCors(res)
+    res.status(204).end()
+  })
+
+  app.post('/ingest/:key', express.json({ limit: '10mb', type: () => true }), (req, res) => {
+    ingest.handleIngest(req, res).catch((err) => {
+      /* a refused write undoes the request; a failure after the frame was written leaves it */
+      if (isImportWriteFailure(err)) undoRequestWrites(res)
+      if (err instanceof WriteRefusedError && !res.headersSent) return res.status(422).json({ error: err.message })
+      reportError(err, { where: 'ingest', req })
+      if (!res.headersSent) res.status(500).json({ error: 'sync failed' })
+    })
+  })
+}
+
+export function mountSyncRoutes(app: express.Express): void {
   app.get('/api/canvases/:id/sync-keys', loadCanvas, async (req, res) => {
     const c = await requireDurableCanvas(req, res, req.params.id)
     if (!c) return
@@ -19,7 +49,7 @@ export function mountSyncRoutes(app: express.Express) {
   })
 
   /* the flow map is design insight, not a credential — anyone who can see the
-   frames can see how they connect */
+     frames can see how they connect */
   app.get('/api/canvases/:id/sync-flow', loadCanvas, async (req, res) => {
     const c = await requireCanvas(req, res, req.params.id, 'view')
     if (!c) return

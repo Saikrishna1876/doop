@@ -22,6 +22,8 @@ interface Hit {
   match: TextMatch
 }
 
+const canReplace = (hit: Hit) => !hit.frame.locked && !hit.match.locked
+
 /**
  * ⌘F: find text across the page's frames, step through the matches (↩ /
  * ⇧↩), each one picked and flown to; ⌥⌘F opens it with a replace line,
@@ -90,14 +92,14 @@ export function FindBar({
 
   function replaceOne() {
     const hit = hits[active]
-    if (!hit || hit.frame.locked || hit.match.locked) return
+    if (!hit || !canReplace(hit)) return
     const replaced = replaceInHtml(hit.frame.html, query, replacement, { matchCase, only: hit.n })
     if (replaced) saveFrameHtml(hit.frame, replaced.html)
   }
 
   function replaceAll() {
     const byFrame = new Map<string, Frame>()
-    for (const hit of hits) if (!hit.frame.locked) byFrame.set(hit.frame.id, hit.frame)
+    for (const hit of hits) if (canReplace(hit)) byFrame.set(hit.frame.id, hit.frame)
     let count = 0
     const changes = [...byFrame.values()].flatMap((frame) => {
       const replaced = replaceInHtml(frame.html, query, replacement, { matchCase })
@@ -196,10 +198,10 @@ export function FindBar({
             placeholder={t('actions.replacePlaceholder')}
             aria-label={t('actions.replacePlaceholder')}
           />
-          <Button size="sm" disabled={active === -1 || !!hits[active]?.match.locked} onClick={replaceOne}>
+          <Button size="sm" disabled={active === -1 || !canReplace(hits[active]!)} onClick={replaceOne}>
             {t('actions.replaceOne')}
           </Button>
-          <Button size="sm" disabled={!hits.length} onClick={replaceAll}>
+          <Button size="sm" disabled={!hits.some(canReplace)} onClick={replaceAll}>
             {t('actions.replaceAll')}
           </Button>
         </div>

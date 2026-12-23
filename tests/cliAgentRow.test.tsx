@@ -92,12 +92,34 @@ it('refuses to connect an agent that is not installed, or too old to be locked d
   expect(state.connect).not.toHaveBeenCalled()
 })
 
-it('is a connection with its version once this computer agreed to it', async () => {
+it('never asks for an OpenCode upgrade when the desktop could not identify the version', async () => {
+  state.desktop = true
+  state.native = {
+    opencode: { installed: true, enabled: false, outdated: true, cliVersion: null, minVersion: '1.19.6' },
+  }
+  await mount()
+  await act(async () => button('Connect')!.click())
+  expect(state.connect).not.toHaveBeenCalled()
+  expect(container.textContent).toContain('Doop found OpenCode but could not read its version')
+  expect(container.textContent).not.toContain('older than')
+  expect(container.textContent).not.toContain('Update OpenCode')
+
+  state.native = {
+    opencode: { installed: true, enabled: false, outdated: true, cliVersion: '3.0.0', minVersion: null },
+  }
+  await mount()
+  await act(async () => button('Connect')!.click())
+  expect(state.connect).not.toHaveBeenCalled()
+  expect(container.textContent).toContain('Update the Doop desktop app')
+  expect(container.textContent).not.toContain('Update OpenCode')
+})
+
+it.each(['1.19.6', '2.5.1'])('shows the connected version %s once this computer agreed to it', async (cliVersion) => {
   state.desktop = true
   state.preferences = { opencode: { enabled: true, model: 'default', models: ['openai/gpt-5.6'], online: true } }
-  state.native = { opencode: { installed: true, enabled: true, cliVersion: '1.19.6' } }
+  state.native = { opencode: { installed: true, enabled: true, cliVersion } }
   await mount()
-  expect(container.textContent).toContain('This computer · OpenCode 1.19.6')
+  expect(container.textContent).toContain(`This computer · OpenCode ${cliVersion}`)
   expect(container.textContent).toContain('OpenCode default')
   expect(button('Connect')).toBeUndefined()
 })

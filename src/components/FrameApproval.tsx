@@ -141,6 +141,9 @@ export function FrameApprovalControl({
                   ))}
                 </SelectGroup>
               ))}
+              {!isSignOff(current.category) && awaitingChanges && (
+                <p className="max-w-48 px-2.5 py-1.5 text-caption text-ink-faint">{t('stage.approvalWait')}</p>
+              )}
             </SelectContent>
           </Select>
         </div>
@@ -162,9 +165,6 @@ export function FrameApprovalControl({
         <p role="status" className="text-caption text-ink-faint">
           {t('stage.saving')}
         </p>
-      )}
-      {!isSignOff(current.category) && awaitingChanges && (
-        <p className="text-caption text-ink-faint">{t('stage.approvalWait')}</p>
       )}
     </div>
   )

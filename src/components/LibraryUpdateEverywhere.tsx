@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { api, errorMessage, type LibraryUpdateReport } from '../lib/api'
+import { trackComponentInteraction } from '../lib/componentEvents'
 import { useT } from '../lib/i18n'
 import { useStore } from '../lib/store'
 import { ConfirmDialog } from './ui/alert-dialog'
@@ -46,6 +47,7 @@ export function UpdateEverywhereButton({
   }
 
   const run = async () => {
+    trackComponentInteraction('update_everywhere')
     setBusy(true)
     try {
       const report = await api.updateLibraryEverywhere(canvasId)

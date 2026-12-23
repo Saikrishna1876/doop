@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { Canvas } from '../shared/types'
 import type { StorybookRunResult } from '../shared/storybookSource'
-import { Client, startServer, type Server } from './harness.ts'
+import { Client, sharedServer, type Server } from './harness.ts'
 
 /*
  * A real Storybook on the internet, imported by the server's renderer through the import section's
@@ -21,7 +21,7 @@ describe.skipIf(!url || !titles.length)('a live Storybook', () => {
   let owner: Client
 
   beforeAll(async () => {
-    server = await startServer()
+    server = await sharedServer()
     owner = await new Client(server).signUp('storybook-live@test.dev', 'Live Owner')
   }, 60_000)
 

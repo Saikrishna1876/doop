@@ -1,15 +1,16 @@
-import { loadCanvas, loadCanvasContent } from '../middleware/canvasLoading.ts'
 import { canvasPages, framePageId, samePages } from '../../shared/pages.ts'
 import { normalizePageBackground } from '../../shared/pageBackground.ts'
-import express from 'express'
+import type express from 'express'
 import { GuideLimitError, PageLimitError } from '../store.ts'
 import { parseGuide } from '../../shared/guides.ts'
+import { designColors, parsePrintColors } from '../../shared/printColors.ts'
 import * as actions from '../actions.ts'
 import { captureFeature } from '../featureEvents.ts'
 import { reportError } from '../errorReports.ts'
-import { requireCanvas, userActor } from '../middleware/canvasAccess.ts'
+import { userActor, requireCanvas } from '../middleware/canvasAccess.ts'
+import { loadCanvas, loadCanvasContent } from '../middleware/canvasLoading.ts'
 
-export function mountPagesRoutes(app: express.Express) {
+export function mountPageRoutes(app: express.Express): void {
   app.put('/api/canvases/:id/pages', loadCanvas, async (req, res) => {
     const canvas = await requireCanvas(req, res, req.params.id, 'edit')
     if (!canvas) return
@@ -84,9 +85,36 @@ export function mountPagesRoutes(app: express.Express) {
     res.json(pages)
   })
 
+  /* The CMYK profiles a print export may pick (server/cmykProfile.ts), the default first. */
+  app.get('/api/print/profiles', async (_req, res) => {
+    const { printProfiles } = await import('../cmykProfile.ts')
+    res.json({ profiles: printProfiles().map(({ id, name, condition }) => ({ id, name, condition })) })
+  })
+
+  /* The print color map, replaced whole (shared/printColors.ts): design colors that print with exact inks. */
+  app.put('/api/canvases/:id/print-colors', loadCanvasContent, async (req, res) => {
+    const canvas = await requireCanvas(req, res, req.params.id, 'edit')
+    if (!canvas) return
+    const colors = parsePrintColors((req.body as { colors?: unknown } | undefined)?.colors)
+    if (typeof colors === 'string') return res.status(400).json({ error: colors })
+    res.json({ printColors: actions.setPrintColors(canvas.id, colors, userActor(req)) ?? [] })
+  })
+
+  /* The solid colors the given frames use (?frames=<id>,<id>), each with the inks it prints with:
+     the export mapping, or automatic conversion through the profile. */
+  app.get('/api/canvases/:id/print-colors', loadCanvas, async (req, res) => {
+    const canvas = await requireCanvas(req, res, req.params.id, 'view')
+    if (!canvas) return
+    const ids = typeof req.query.frames === 'string' ? req.query.frames.split(',').filter(Boolean) : []
+    const frames = canvas.frames.filter((frame) => ids.includes(frame.id))
+    const { composedHtml } = await import('../frameCompose.ts')
+    const text = frames.map((frame) => composedHtml(canvas.id, frame.html ?? '')).join('\n')
+    res.json({ colors: designColors(text), printColors: canvas.printColors ?? [] })
+  })
+
   /* Ruler guides, one per request so two people dragging different guides
-   never overwrite each other. The id is the client's, which lets undo put
-   a removed guide back as itself. */
+     never overwrite each other. The id is the client's, which lets undo put
+     a removed guide back as itself. */
   app.put('/api/canvases/:id/guides/:guideId', loadCanvasContent, async (req, res) => {
     const canvas = await requireCanvas(req, res, req.params.id, 'edit')
     if (!canvas) return

@@ -97,6 +97,13 @@ export class LocalAgentRuns {
     { agent, model, effort }: LocalRunSpec,
     request: LocalHarnessRequest,
   ): Promise<LocalAgentResult> {
+    // Match the desktop runners' UTF-8 byte limit before sending the job to the device.
+    if (Buffer.byteLength(request.prompt) + Buffer.byteLength(request.system) > 1_000_000)
+      return Promise.resolve({
+        success: false,
+        fromDoop: true,
+        text: 'Doop could not start this request. The request and its canvas context exceed the desktop limit of 1 MB.',
+      })
     const id = randomUUID()
     return new Promise((resolve) => {
       const run: Run = {
@@ -228,7 +235,11 @@ export function shellResult(result: LocalAgentResult): LocalAgentResult {
 }
 
 export const localAgentRuns = new LocalAgentRuns()
-const cleanup = setInterval(() => {
-  void localAgentRuns.expire()
-}, 5_000)
-cleanup.unref()
+
+let cleanup: NodeJS.Timeout | undefined
+
+export function startLocalAgentExpiry(): void {
+  cleanup ??= setInterval(() => {
+    void localAgentRuns.expire()
+  }, 5_000).unref()
+}

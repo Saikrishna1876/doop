@@ -172,4 +172,5 @@ export const actions: Catalog['actions'] = {
   linkUrl: 'URL',
   linkApply: 'Aplicar',
   linkRemove: 'Remover link',
+  printGuides: 'Guias de impressão',
 }

@@ -2,8 +2,7 @@
    canvas feels in the browser, the working tree against a git ref, in a real Chrome window. Runs alternate between
    the two builds (base, branch, branch, base, …) so a busy machine slows both alike; each row prints the median of
    the rounds and their range, and a branch row whose range does not meet the base's is marked better or worse. Full mode plays
-   every canvas, --quick one canvas, three rounds each. Not part of `bun run test` or CI. How to read it:
-   .context/reference/operations.md, "Canvas bench". */
+   every canvas, --quick one canvas, three rounds each. Not part of `bun run test` or CI. See .context/TECHSTACK.md, Canvas bench. */
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { cpus } from 'node:os'
 import path from 'node:path'
@@ -12,7 +11,15 @@ import { analyse, ensureReferences, type Blank } from './blank.ts'
 import { launch } from './browser.ts'
 import { ROOT, WORK_DIR, lastMigration, refBuild, serve, workingTreeBuild, type Served } from './builds.ts'
 import { GESTURES, run, type Gesture, type RunData } from './run.ts'
-import { EMAIL, PASSWORD, canvasNames, ensureSeed, startAssetServer } from './seed.ts'
+import {
+  COMPONENT_VIEWS,
+  EMAIL,
+  PASSWORD,
+  canvasNames,
+  ensureSeed,
+  startAssetServer,
+  type SeededCanvas,
+} from './seed.ts'
 
 const { values: args } = parseArgs({
   options: {
@@ -29,6 +36,12 @@ for (const g of gestures) if (!allGestures.includes(g)) throw new Error(`no gest
 const canvases = args.canvas ? args.canvas.split(',') : args.quick ? canvasNames().slice(0, 1) : canvasNames()
 for (const c of canvases) if (!canvasNames().includes(c)) throw new Error(`no canvas ${c}: ${canvasNames().join(', ')}`)
 const rounds = Number(args.rounds ?? 3)
+
+/** The gestures a canvas's runs play: the edit where the canvas names a frame to edit, and on the
+ *  component canvas's views nothing else (they are there for their opens); the other canvases play the rest. */
+function playedOn(name: string, canvas: SeededCanvas): Gesture[] {
+  return gestures.filter((g) => (g === 'edit' ? canvas.editFrame !== undefined : !COMPONENT_VIEWS.includes(name)))
+}
 
 /** What one run measured, by row name. */
 type Measured = Record<string, number | null>
@@ -49,6 +62,7 @@ function rowsFor(played: (g: Gesture) => boolean): Row[] {
     { name: 'open: every frame in', unit: 'ms', lower: true, floor: 100 },
     { name: 'open: screen complete', unit: 'ms', lower: true, floor: 100 },
     { name: 'open: longest task', unit: 'ms', lower: true, floor: 16 },
+    { name: 'open: Chrome memory', unit: 'MB', lower: true, floor: 50 },
   ]
   for (const g of gestures) {
     if (!played(g)) continue
@@ -59,6 +73,7 @@ function rowsFor(played: (g: Gesture) => boolean): Row[] {
     )
     if (GESTURES[g].camera) rows.push({ name: `${label}: camera still after`, unit: 'ms', lower: true, floor: 33 })
     if (g === 'pages') rows.push({ name: `${label}: next page in`, unit: 'ms', lower: true, floor: 100 })
+    if (g === 'edit') rows.push({ name: `${label}: save answered`, unit: 'ms', lower: true, floor: 100 })
     /* a dragged frame leaves its place empty, which is no blank frame */
     if (g !== 'drag') rows.push({ name: `${label}: blank frames`, unit: 'frame-s', lower: true, floor: 0.2 })
   }
@@ -79,6 +94,7 @@ function measure(data: RunData, blank: Blank): Measured {
     0,
     ...longtasks.filter((l) => l.t >= open.start && l.t <= open.end).map((l) => l.ms),
   )
+  out['open: Chrome memory'] = data.openMemoryMB
   for (const g of gestures) {
     const w = data.windows[g]
     if (!w) continue
@@ -93,6 +109,7 @@ function measure(data: RunData, blank: Blank): Measured {
       out[`${label}: camera still after`] = moved ? Math.max(0, Math.round(moved.t - w.inputEnd)) : 0
     }
     if (g === 'pages') out[`${label}: next page in`] = data.pageDocsMs
+    if (g === 'edit') out[`${label}: save answered`] = data.saveMs
     out[`${label}: blank frames`] = blank.seconds[g] ?? null
   }
   out['idle: CPU'] = data.idleCpuPct
@@ -194,7 +211,7 @@ try {
         const load = await machineLoad(1000)
         if (load > 0.3) busyRuns++
         runCount++
-        const data = await run(browser, s.base, cookies.get(s)!, canvas, gestures)
+        const data = await run(browser, s.base, cookies.get(s)!, canvas, playedOn(name, canvas))
         const measured = measure(data, await analyse(data, canvas, data.viewportWidth))
         ;((results[name] ??= {})[s.build.label] ??= []).push(measured)
         raw.push({

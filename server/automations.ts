@@ -3,11 +3,12 @@ import { and, desc, eq, inArray, isNotNull, lte, ne } from 'drizzle-orm'
 import { nanoid } from 'nanoid'
 import { db } from './db/index.ts'
 import { automationApprovals, automationRuns, automations, tasks } from './db/schema.ts'
-import { store } from './store.ts'
+import { NO_PAGES, store } from './store.ts'
 import * as actions from './actions.ts'
 import * as allowance from './allowance.ts'
 import * as meta from './meta.ts'
-import { AutomationPullError, extensions } from './extensions.ts'
+import { AutomationPullError } from './automationPullError.ts'
+import { extensions, type AutomationWatchReading } from './extensions.ts'
 import { canvasesHeld } from './access.ts'
 import { getUserName, isBanned } from './auth.ts'
 import { normalizePipeline, roleName } from '../shared/agents.ts'
@@ -16,6 +17,7 @@ import type { AgentTask } from '../shared/types.ts'
 import { env } from './env.ts'
 import {
   MAX_NAME,
+  MAX_STEPS,
   automationQueuedBy,
   incompleteReason,
   nextRunAt,
@@ -29,7 +31,9 @@ import {
   type AutomationRun,
   type Step,
   triggerMatchesStatus,
+  type WatchTrigger,
 } from '../shared/automations.ts'
+import { POSTHOG_WATCH_INTERVAL_MS } from '../shared/posthogAutomation.ts'
 import { frameStatusOf, isReopened } from '../shared/frameStatuses.ts'
 
 /** Workflows share one durable runner for schedules and design approvals.
@@ -121,22 +125,73 @@ async function getAutomation(ownerId: string, id: string): Promise<Automation | 
   return toAutomation(row, last.get(row.id))
 }
 
-/** When the scheduler should fire this row next — null while it can't run. */
+/** When the scheduler should fire this row next — null while it can't run.
+ *  For a watch trigger it is the next reading, not a run. */
 function scheduleNext(
   row: Pick<AutomationRow, 'enabled' | 'schedule' | 'steps' | 'trigger'>,
   after = Date.now(),
 ): number | null {
   if (!row.enabled || row.trigger.type === 'approval' || incompleteReason(row.steps, row.trigger)) return null
+  if (row.trigger.type === 'posthog') return after + POSTHOG_WATCH_INTERVAL_MS
   return nextRunAt(row.schedule, after)
 }
 
+function isWatch(trigger: AutomationRow['trigger']): trigger is WatchTrigger {
+  return trigger.type !== 'schedule' && trigger.type !== 'approval'
+}
+
+/** One outstanding warning per watch. Its id cannot collide with a run's nanoid.
+ * A failed reading didn't start a workflow, so it never consumes the watch window. */
+function watchWarningId(id: string): string {
+  return `watch:${id}`
+}
+
+/** Read a watch trigger once through the extension that owns it. */
+async function readWatch(row: Pick<AutomationRow, 'ownerId' | 'trigger'>): Promise<AutomationWatchReading> {
+  if (!isWatch(row.trigger)) throw new StepError('not a watch trigger')
+  const extension = extensions.find((e) => e.id === row.trigger.type)
+  if (!extension?.evaluateAutomationWatch) throw new StepError(`no integration handles a "${row.trigger.type}" trigger`)
+  try {
+    return await extension.evaluateAutomationWatch(row.trigger, { ownerId: row.ownerId })
+  } catch (err) {
+    if (err instanceof AutomationPullError) throw new StepError(err.message, err.failure ?? null)
+    throw err
+  }
+}
+
 /** Which of the canvases an automation names the owner durably reaches, read once (and before
- *  any transaction, which an access read must not wait inside). A canvas not named is not reached. */
+ *  any transaction, which an access read must not wait inside). A canvas not named is not reached.
+ *  The canvases it reaches are opened and held here too, for what reads them next, until the
+ *  caller's `release`: never one it does not reach, and none when there are more than the
+ *  automations named can hold (their steps and triggers), which `normalizeSteps` refuses before
+ *  anything reads them. */
 type Reach = (canvasId: string) => boolean
 
-async function reachOf(ownerId: string, ...named: { steps?: unknown; trigger?: unknown }[]): Promise<Reach> {
+async function reachOf(
+  ownerId: string,
+  ...named: { steps?: unknown; trigger?: unknown }[]
+): Promise<{ reaches: Reach; release: () => void }> {
   const held = await canvasesHeld(ownerId, namedCanvases(named))
-  return (canvasId) => held.has(canvasId)
+  const release = held.size <= named.length * (MAX_STEPS + 1) ? await openHeld(held) : () => {}
+  return { reaches: (canvasId) => held.has(canvasId), release }
+}
+
+/** Open the canvases and keep them in memory (metadata only) until the returned release: one
+ *  opened first stays while the next opens, and through every await that reads them after. */
+async function openHeld(canvasIds: Iterable<string>): Promise<() => void> {
+  const releases: (() => void)[] = []
+  const release = () => releases.forEach((one) => one())
+  const opened = await Promise.allSettled(
+    [...new Set(canvasIds)].map(async (canvasId) => {
+      if (store.canvasIfLoaded(canvasId) ?? (await store.open(canvasId))) releases.push(store.hold(canvasId, NO_PAGES))
+    }),
+  )
+  const failed = opened.find((result): result is PromiseRejectedResult => result.status === 'rejected')
+  if (failed) {
+    release()
+    throw failed.reason
+  }
+  return release
 }
 
 /** The canvases its steps and trigger name, read loosely: a request's input is not checked yet. */
@@ -189,7 +244,8 @@ function parseInput(
   else {
     const parsed = normalizeSteps(body.steps)
     if (typeof parsed === 'string') return parsed
-    steps = narrowStepRoles(parsed, (canvasId) => rosterFor(store.getCanvas(canvasId)))
+    /* a canvas the owner reaches is open (reachOf); one they do not fails checkCanvases below */
+    steps = narrowStepRoles(parsed, (canvasId) => rosterFor(store.canvasIfLoaded(canvasId)))
   }
   const bad = checkCanvases(reaches, steps)
   if (bad) return bad
@@ -199,7 +255,13 @@ function parseInput(
 }
 
 export async function createAutomation(ownerId: string, body: AutomationInput): Promise<Automation | string> {
-  const parsed = parseInput(body, await reachOf(ownerId, body))
+  const { reaches, release } = await reachOf(ownerId, body)
+  let parsed: ReturnType<typeof parseInput>
+  try {
+    parsed = parseInput(body, reaches)
+  } finally {
+    release()
+  }
   if (typeof parsed === 'string') return parsed
   const now = Date.now()
   const row: AutomationRow = {
@@ -229,34 +291,43 @@ export async function updateAutomation(
     .select({ steps: automations.steps, trigger: automations.trigger })
     .from(automations)
     .where(and(eq(automations.id, id), eq(automations.ownerId, ownerId)))
-  const reaches = await reachOf(ownerId, body, stored ?? {})
-  const out = await db.transaction(async (tx) => {
-    const [current] = await tx
-      .select()
-      .from(automations)
-      .where(and(eq(automations.id, id), eq(automations.ownerId, ownerId)))
-      .for('update')
-    if (!current) return undefined
-    const parsed = parseInput(body, reaches, current)
-    if (typeof parsed === 'string') return parsed
-    const now = Date.now()
-    /* write only what this request carries: a rename must not put another
+  const { reaches, release } = await reachOf(ownerId, body, stored ?? {})
+  const out = await db
+    .transaction(async (tx) => {
+      const [current] = await tx
+        .select()
+        .from(automations)
+        .where(and(eq(automations.id, id), eq(automations.ownerId, ownerId)))
+        .for('update')
+      if (!current) return undefined
+      const parsed = parseInput(body, reaches, current)
+      if (typeof parsed === 'string') return parsed
+      const now = Date.now()
+      /* write only what this request carries: a rename must not put another
        request's field back the way it was */
-    const patch: Partial<AutomationRow> = { updatedAt: now, nextRunAt: scheduleNext(parsed, now) }
-    if (body.name !== undefined) patch.name = parsed.name
-    if (body.enabled !== undefined) patch.enabled = parsed.enabled
-    if (body.schedule !== undefined) patch.schedule = parsed.schedule
-    if (body.steps !== undefined) patch.steps = parsed.steps
-    if (body.trigger !== undefined) patch.trigger = parsed.trigger
-    if (
-      JSON.stringify(current.trigger) !== JSON.stringify(parsed.trigger) ||
-      (!current.enabled && parsed.enabled) ||
-      (incompleteReason(current.steps, current.trigger) && !incompleteReason(parsed.steps, parsed.trigger))
-    )
-      patch.approvalSince = now
-    const [row] = await tx.update(automations).set(patch).where(eq(automations.id, id)).returning()
-    return row
-  })
+      // Even two edits in the same millisecond must invalidate a pending watch reading.
+      const patch: Partial<AutomationRow> = {
+        updatedAt: Math.max(now, current.updatedAt + 1),
+        nextRunAt: scheduleNext(parsed, now),
+      }
+      if (body.name !== undefined) patch.name = parsed.name
+      if (body.enabled !== undefined) patch.enabled = parsed.enabled
+      if (body.schedule !== undefined) patch.schedule = parsed.schedule
+      if (body.steps !== undefined) patch.steps = parsed.steps
+      if (body.trigger !== undefined) patch.trigger = parsed.trigger
+      const triggerChanged = JSON.stringify(current.trigger) !== JSON.stringify(parsed.trigger)
+      if (isWatch(current.trigger) && (triggerChanged || !parsed.enabled))
+        await tx.delete(automationRuns).where(eq(automationRuns.id, watchWarningId(id)))
+      if (
+        triggerChanged ||
+        (!current.enabled && parsed.enabled) ||
+        (incompleteReason(current.steps, current.trigger) && !incompleteReason(parsed.steps, parsed.trigger))
+      )
+        patch.approvalSince = now
+      const [row] = await tx.update(automations).set(patch).where(eq(automations.id, id)).returning()
+      return row
+    })
+    .finally(release)
   if (!out || typeof out === 'string') return out
   const last = await lastRuns([id])
   return toAutomation(out, last.get(id))
@@ -320,11 +391,33 @@ class StepError extends Error {
 
 /** A pull reads and writes its canvas's frames: loaded and held for the
  *  length of the pull (store.withCanvas). */
-function runPull(row: AutomationRow, step: Extract<Step, { type: 'pull' }>, actorName: string): Promise<string> {
+function runPull(
+  row: AutomationRow,
+  step: Extract<Step, { type: 'pull' }>,
+  actorName: string,
+): Promise<{ summary: string; brief?: string; url?: string }> {
   return store.withCanvas(step.canvasId, () => pullInto(row, step, actorName))
 }
 
-async function pullInto(row: AutomationRow, step: Extract<Step, { type: 'pull' }>, actorName: string): Promise<string> {
+async function pullInto(
+  row: AutomationRow,
+  step: Extract<Step, { type: 'pull' }>,
+  actorName: string,
+): Promise<{ summary: string; brief?: string; url?: string }> {
+  if (step.provider !== 'meta') {
+    const extension = extensions.find((e) => e.id === step.provider)
+    if (!extension?.runAutomationPull) throw new StepError(`no integration handles a "${step.provider}" pull`)
+    try {
+      const result = await extension.runAutomationPull(step, {
+        ownerId: row.ownerId,
+        actor: actions.resolveActor({ name: actorName, kind: 'user' }),
+      })
+      return typeof result === 'string' ? { summary: result } : result
+    } catch (err) {
+      if (err instanceof AutomationPullError) throw new StepError(err.message, err.failure ?? null)
+      throw err
+    }
+  }
   const connection = await meta.getConnection(row.ownerId)
   if (!connection) throw new StepError('Meta is not connected', 'reconnect')
   try {
@@ -339,7 +432,7 @@ async function pullInto(row: AutomationRow, step: Extract<Step, { type: 'pull' }
     const n = result.created.length
     const noun = n === 1 ? 'creative' : 'creatives'
     const summary = result.skipped > 0 ? `${n} new ${noun} (${result.skipped} already here)` : `${n} ${noun} pulled`
-    return result.failed ? `${summary} · ${result.failed} failed` : summary
+    return { summary: result.failed ? `${summary} · ${result.failed} failed` : summary }
   } catch (err) {
     if (err instanceof meta.MetaAuthError)
       throw new StepError(`Meta rejected the connection: ${err.message}`, 'reconnect')
@@ -398,11 +491,12 @@ async function queueAgent(
         ].join('\n')
       : ''
     const earlierResults =
-      state.summaries.length || state.links.length
+      state.summaries.length || state.links.length || state.briefs?.length
         ? [
             'Earlier steps in this workflow:',
             ...state.summaries,
             ...state.links,
+            ...(state.briefs ?? []).map((brief) => `\n${brief}`),
             'Frame links above identify drafts produced or edited by earlier steps. Use these as inputs when the brief asks to extend, resize or localize earlier results. They are drafts and do not need approval to continue this workflow; only the original sources must remain approved.',
             '',
           ].join('\n')
@@ -463,6 +557,8 @@ export async function advanceRun(id: string): Promise<void> {
   if (running.has(id)) return
   running.add(id)
   let run: RunRow | undefined
+  /* the canvases the step reads stay in memory until it is done */
+  let release: (() => void) | undefined
   try {
     ;[run] = await db
       .update(automationRuns)
@@ -497,8 +593,13 @@ export async function advanceRun(id: string): Promise<void> {
       if (await isBanned(row.ownerId)) throw new StepError('The automation owner’s account is suspended')
       const incomplete = incompleteReason(state.steps)
       if (incomplete) throw new StepError(incomplete)
-      const bad = checkCanvases(await reachOf(row.ownerId, { steps: state.steps }), state.steps)
+      const reach = await reachOf(row.ownerId, { steps: state.steps })
+      release = reach.release
+      const bad = checkCanvases(reach.reaches, state.steps)
       if (bad) throw new StepError(bad)
+      // Approval workflows use one canvas. Never open another canvas solely on the strength of a saved source.
+      if (state.sources.some((source) => !reach.reaches(source.canvasId)))
+        throw new StepError('the approval canvas is not yours')
       if (!state.sources.every(sourceIsCurrent))
         throw new StepError('An approved source changed or returned to draft. Review and approve it again.')
       if (state.dispatching)
@@ -534,9 +635,10 @@ export async function advanceRun(id: string): Promise<void> {
           return
         }
         if (step.type === 'pull') {
-          state.summaries.push(
-            await runPull(row, step, `${(await getUserName(row.ownerId)) ?? 'Automation'} · ${row.name}`),
-          )
+          const pulled = await runPull(row, step, `${(await getUserName(row.ownerId)) ?? 'Automation'} · ${row.name}`)
+          state.summaries.push(pulled.summary)
+          if (pulled.brief) (state.briefs ??= []).push(pulled.brief)
+          if (pulled.url && state.links.length < 30) state.links.push(pulled.url)
         } else {
           const extension = extensions.find((e) => e.id === step.type)
           if (!extension?.runAutomationAction) throw new StepError(`No integration handles ${step.type}`)
@@ -574,6 +676,7 @@ export async function advanceRun(id: string): Promise<void> {
       await pruneRuns(run.automationId)
     }
   } finally {
+    release?.()
     if (run)
       await db
         .update(automationRuns)
@@ -587,7 +690,13 @@ export async function advanceRun(id: string): Promise<void> {
  * manual runs share the same execution path and wait for agent results. */
 export async function runAutomation(
   id: string,
-  opts: { scheduled?: boolean; approved?: boolean } = {},
+  opts: {
+    scheduled?: boolean
+    approved?: boolean
+    watched?: AutomationWatchReading & { updatedAt: number }
+    /** a watch's own run: refused when any run started within this window */
+    windowMs?: number
+  } = {},
 ): Promise<AutomationRun | undefined> {
   /* the owner's reach on the canvas it watches is read first: an automation's owner never
      changes, and a canvas it watches only after a change made meanwhile is not reached */
@@ -596,66 +705,89 @@ export async function runAutomation(
     .from(automations)
     .where(eq(automations.id, id))
   if (!owner) return undefined
-  const reaches = await reachOf(owner.ownerId, owner)
-  const run = await db.transaction(async (tx) => {
-    const [row] = await tx.select().from(automations).where(eq(automations.id, id)).for('update')
-    if (!row || !row.enabled) return undefined
-    const active = await tx
-      .select({ id: automationRuns.id })
-      .from(automationRuns)
-      .where(and(eq(automationRuns.automationId, id), eq(automationRuns.status, 'running')))
-      .limit(1)
-    if (active.length) return undefined
-    if (opts.scheduled && row.trigger.type !== 'schedule') return undefined
-    const sources: ApprovedSource[] = []
-    if (row.trigger.type === 'approval') {
-      if (incompleteReason(row.steps, row.trigger)) return undefined
-      const canvas = store.getCanvas(row.trigger.canvasId)
-      if (!canvas || !reaches(canvas.id)) return undefined
-      const receipts = await tx
-        .select({ frameId: automationApprovals.frameId, approvedAt: automationApprovals.approvedAt })
-        .from(automationApprovals)
-        .where(eq(automationApprovals.automationId, id))
-      const handled = new Set(receipts.map((receipt) => `${receipt.frameId}:${receipt.approvedAt}`))
-      const statuses = actions.frameStatusesFor(canvas.id)
-      for (const frame of canvas.frames) {
-        if (
-          !frame.approval ||
-          !triggerMatchesStatus(row.trigger, frame.approval, statuses) ||
-          (opts.approved && frame.approval.approvedAt < row.approvalSince)
-        )
-          continue
-        if (handled.has(`${frame.id}:${frame.approval.approvedAt}`)) continue
-        const source: ApprovedSource = {
-          id: frame.id,
-          canvasId: frame.canvasId,
-          name: frame.name,
-          approval: { ...frame.approval },
-        }
-        const inserted = await tx
-          .insert(automationApprovals)
-          .values({ automationId: id, frameId: source.id, approvedAt: source.approval.approvedAt })
-          .onConflictDoNothing()
-          .returning()
-        if (inserted.length) sources.push(source)
-        if (sources.length >= 10) break
+  const { reaches, release } = await reachOf(owner.ownerId, owner)
+  const run = await db
+    .transaction(async (tx) => {
+      const [row] = await tx.select().from(automations).where(eq(automations.id, id)).for('update')
+      if (!row || !row.enabled) return undefined
+      if (opts.watched && (!isWatch(row.trigger) || opts.watched.updatedAt !== row.updatedAt)) return undefined
+      if (opts.windowMs) {
+        /* under the row lock, so a run by hand that finished while the reading
+         was in flight still counts as this window's one */
+        const [latest] = await tx
+          .select({ startedAt: automationRuns.startedAt })
+          .from(automationRuns)
+          .where(and(eq(automationRuns.automationId, id), ne(automationRuns.id, watchWarningId(id))))
+          .orderBy(desc(automationRuns.startedAt))
+          .limit(1)
+        if (latest && Date.now() - latest.startedAt < opts.windowMs) return undefined
       }
-      if (!sources.length) return undefined
-    } else if (opts.approved) return undefined
-    const state: AutomationRunState = { steps: row.steps, sources, stepIndex: 0, summaries: [], links: [] }
-    const [created] = await tx
-      .insert(automationRuns)
-      .values({
-        id: nanoid(8),
-        automationId: id,
-        startedAt: Date.now(),
-        status: 'running',
-        canvasId: row.steps[0]?.canvasId ?? null,
-        state,
-      })
-      .returning()
-    return created
-  })
+      const active = await tx
+        .select({ id: automationRuns.id })
+        .from(automationRuns)
+        .where(and(eq(automationRuns.automationId, id), eq(automationRuns.status, 'running')))
+        .limit(1)
+      if (active.length) return undefined
+      if (opts.scheduled && row.trigger.type !== 'schedule') return undefined
+      const sources: ApprovedSource[] = []
+      if (row.trigger.type === 'approval') {
+        if (incompleteReason(row.steps, row.trigger)) return undefined
+        /* only a canvas the owner reaches was opened (reachOf) */
+        const canvas = reaches(row.trigger.canvasId) ? store.getCanvas(row.trigger.canvasId) : undefined
+        if (!canvas) return undefined
+        const receipts = await tx
+          .select({ frameId: automationApprovals.frameId, approvedAt: automationApprovals.approvedAt })
+          .from(automationApprovals)
+          .where(eq(automationApprovals.automationId, id))
+        const handled = new Set(receipts.map((receipt) => `${receipt.frameId}:${receipt.approvedAt}`))
+        const statuses = actions.frameStatusesFor(canvas.id)
+        for (const frame of canvas.frames) {
+          if (
+            !frame.approval ||
+            !triggerMatchesStatus(row.trigger, frame.approval, statuses) ||
+            (opts.approved && frame.approval.approvedAt < row.approvalSince)
+          )
+            continue
+          if (handled.has(`${frame.id}:${frame.approval.approvedAt}`)) continue
+          const source: ApprovedSource = {
+            id: frame.id,
+            canvasId: frame.canvasId,
+            name: frame.name,
+            approval: { ...frame.approval },
+          }
+          const inserted = await tx
+            .insert(automationApprovals)
+            .values({ automationId: id, frameId: source.id, approvedAt: source.approval.approvedAt })
+            .onConflictDoNothing()
+            .returning()
+          if (inserted.length) sources.push(source)
+          if (sources.length >= 10) break
+        }
+        if (!sources.length) return undefined
+      } else if (opts.approved) return undefined
+      const state: AutomationRunState = {
+        steps: row.steps,
+        sources,
+        stepIndex: 0,
+        summaries: opts.watched ? [opts.watched.summary] : [],
+        links: [],
+        ...(opts.watched?.brief ? { briefs: [opts.watched.brief] } : {}),
+      }
+      if (opts.watched) await tx.delete(automationRuns).where(eq(automationRuns.id, watchWarningId(id)))
+      const [created] = await tx
+        .insert(automationRuns)
+        .values({
+          id: nanoid(8),
+          automationId: id,
+          startedAt: Date.now(),
+          status: 'running',
+          canvasId: row.steps[0]?.canvasId ?? null,
+          state,
+        })
+        .returning()
+      return created
+    })
+    .finally(release)
   if (!run) return undefined
   await advanceRun(run.id)
   const [updated] = await db.select().from(automationRuns).where(eq(automationRuns.id, run.id))
@@ -748,7 +880,7 @@ async function pruneRuns(automationId: string): Promise<void> {
  *  read — so with several server replicas on one database exactly one of
  *  them runs each occurrence, and a crash mid-run costs that occurrence
  *  rather than leaving a stuck row. */
-async function tick(now = Date.now()): Promise<number> {
+export async function tick(now = Date.now()): Promise<number> {
   const due = await db
     .select()
     .from(automations)
@@ -763,9 +895,73 @@ async function tick(now = Date.now()): Promise<number> {
       .returning({ id: automations.id })
     if (claimed.length === 0) continue
     fired++
+    if (isWatch(row.trigger)) {
+      checkWatch(row, now).catch((err) => console.error('[automations] watch failed', row.id, err))
+      continue
+    }
     runAutomation(row.id, { scheduled: true }).catch((err) => console.error('[automations] run failed', row.id, err))
   }
   return fired
+}
+
+/** One reading of a watch trigger. A reading above the line starts a run,
+ *  at most once per window: a page that stays bad for a week gets one
+ *  redesign, not one every quarter hour. The latest run, whoever started
+ *  it, is the record of that: checked here before PostHog is asked, and
+ *  again under the automation's lock when the run is created. A rejected
+ *  connection stays visible until a reading succeeds. */
+async function checkWatch(row: AutomationRow, now: number): Promise<void> {
+  if (!isWatch(row.trigger) || (await isBanned(row.ownerId))) return
+  const windowMs = row.trigger.days * 86_400_000
+  const last = (await lastRuns([row.id])).get(row.id)
+  const warningId = watchWarningId(row.id)
+  if (last && last.id !== warningId && now - last.startedAt < windowMs) return
+  let reading: AutomationWatchReading | undefined
+  try {
+    reading = await readWatch(row)
+  } catch (error) {
+    if (!(error instanceof StepError && error.failure === 'reconnect')) throw error
+  }
+  if (reading?.fired) {
+    await runAutomation(row.id, { watched: { ...reading, updatedAt: row.updatedAt }, windowMs })
+    return
+  }
+  if (reading && last?.id !== warningId) return
+  if (await isBanned(row.ownerId)) return
+  await db.transaction(async (tx) => {
+    // Ignore a late response after an edit, deletion, newer poll or manual run.
+    const [current] = await tx.select().from(automations).where(eq(automations.id, row.id)).for('update')
+    if (
+      !current?.enabled ||
+      current.ownerId !== row.ownerId ||
+      current.updatedAt !== row.updatedAt ||
+      current.nextRunAt !== scheduleNext(row, now)
+    )
+      return
+    if (reading) {
+      await tx.delete(automationRuns).where(eq(automationRuns.id, warningId))
+      return
+    }
+    const [latest] = await tx
+      .select({ id: automationRuns.id })
+      .from(automationRuns)
+      .where(eq(automationRuns.automationId, row.id))
+      .orderBy(desc(automationRuns.startedAt))
+      .limit(1)
+    if (latest?.id !== last?.id) return
+    const times = { startedAt: now, endedAt: Math.max(now, Date.now()) }
+    await tx
+      .insert(automationRuns)
+      .values({
+        id: warningId,
+        automationId: row.id,
+        ...times,
+        status: 'failed',
+        failure: 'reconnect',
+        error: 'Reconnect PostHog to resume page readings.',
+      })
+      .onConflictDoUpdate({ target: automationRuns.id, set: times })
+  })
 }
 
 let timer: NodeJS.Timeout | undefined
@@ -829,10 +1025,22 @@ automationsRouter.post('/:id/run', async (req, res) => {
   const row = await getRow(req.user!.id, req.params.id)
   if (!row) return res.status(404).json({ error: 'not found' })
   if (!row.enabled) return res.status(400).json({ error: 'Turn the automation on before running it' })
-  const run = await runAutomation(row.id)
+  let watched: AutomationWatchReading | undefined
+  if (isWatch(row.trigger)) {
+    if (incompleteReason(row.steps, row.trigger)) return res.status(400).json({ error: 'Finish the setup first' })
+    try {
+      watched = await readWatch(row)
+    } catch (error) {
+      if (error instanceof StepError) return res.status(400).json({ error: error.message, failure: error.failure })
+      throw error
+    }
+  }
+  const run = await runAutomation(row.id, { watched: watched && { ...watched, updatedAt: row.updatedAt } })
   if (!run)
-    return res
-      .status(409)
-      .json({ error: 'Already running, or no unprocessed approved designs. New approvals run automatically.' })
+    return res.status(409).json({
+      error: watched
+        ? 'This automation changed or is already running. Refresh and try again.'
+        : 'Already running, or no unprocessed approved designs. New approvals run automatically.',
+    })
   res.json(run)
 })

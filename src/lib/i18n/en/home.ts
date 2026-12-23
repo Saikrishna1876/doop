@@ -191,4 +191,5 @@ export const home = {
   moving: 'Moving…',
   moveCanvas: 'Move canvas',
   moveFailed: 'Couldn’t move the canvas',
+  deleteFailed: 'Couldn’t delete the canvas',
 } as const

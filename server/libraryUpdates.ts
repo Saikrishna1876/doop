@@ -67,6 +67,9 @@ export async function updateLibraryConsumers(
      spent budget: it reports how far it got */
   let committed = false
   for (const [index, consumer] of waiting.entries()) {
+    /* opened again before it is asked about: the walk can outlast the read that listed it, and
+       the canvas leave memory meanwhile. Gone meanwhile: nothing to update */
+    if (!(await store.open(consumer.canvas_id))) continue
     if (!(await options.canEdit(consumer.canvas_id))) {
       report.skipped.push(noEditAccess(consumer))
       continue

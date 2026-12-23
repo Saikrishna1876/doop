@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { Client, startServer, type Server } from './harness.ts'
+import { Client, sharedServer, type Server } from './harness.ts'
 import { SIGN_IN_PATH } from '../shared/signInPath.ts'
 
 /* A signed-out MCP authorize request must land on a path the SPA owns:
@@ -9,7 +9,7 @@ import { SIGN_IN_PATH } from '../shared/signInPath.ts'
 let server: Server
 
 beforeAll(async () => {
-  server = await startServer()
+  server = await sharedServer()
 }, 70_000)
 
 afterAll(() => server?.stop())

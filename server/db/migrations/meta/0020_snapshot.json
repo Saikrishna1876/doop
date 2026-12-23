@@ -1,6 +1,6 @@
 {
   "id": "2ba083d4-9fab-4265-969d-d550e294f68d",
-  "prevId": "630655c7-9ff2-49b7-b82a-57ee0abba8d6",
+  "prevId": "0b22b08a-a996-406e-89dc-d7c389e7328d",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -1426,6 +1426,12 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true
+        },
+        "refresh_token": {
+          "name": "refresh_token",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         },
         "expires_at": {
           "name": "expires_at",

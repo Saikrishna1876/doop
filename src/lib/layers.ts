@@ -1,3 +1,4 @@
+import type { WireComponentDef } from '../../shared/components'
 import { newElementId } from '../../shared/elementId'
 import { holdsPlaced } from './groupLayout'
 import { DOOP_ATTR } from '../../shared/doopAttrs'
@@ -26,6 +27,8 @@ export interface LayerNode {
   locked: boolean
   /** a component's main, or an instance of one */
   component?: 'main' | 'instance'
+  /** Nested inside a linked placement, including a nested instance root. */
+  internal?: true
   /** which component, for the row to show its name */
   componentId?: string
   /** the label is a name given in the Layers panel, not one read off the element */
@@ -154,8 +157,9 @@ function detailOf(el: Element): string {
   return cls ? '.' + cls : ''
 }
 
-function toNode(el: Element): LayerNode {
-  const node = defaultNode(el)
+function toNode(el: Element, internal: boolean): LayerNode {
+  const node = defaultNode(el, internal)
+  if (internal) node.internal = true
   const name = el.getAttribute(DOOP_ATTR.name)?.trim()
   if (!name) return node
   const namedParts = nameOverrides(el)
@@ -178,7 +182,7 @@ function nameOverrides(el: Element): string[] {
   }
 }
 
-function defaultNode(el: Element): LayerNode {
+function defaultNode(el: Element, internal: boolean): LayerNode {
   const tag = el.tagName.toLowerCase()
   const drawingName = el.hasAttribute(DOOP_ATTR.drawing) ? el.getAttribute('data-name') : null
   const base = {
@@ -196,7 +200,7 @@ function defaultNode(el: Element): LayerNode {
   if (el.namespaceURI === 'http://www.w3.org/2000/svg')
     return { ...base, label: drawingName ?? 'svg', kind: 'svg', children: [] }
   if (IMAGE_TAGS.has(el.tagName)) return { ...base, label: drawingName ?? tag, kind: 'image', children: [] }
-  const children = layerChildren(el)
+  const children = layerChildren(el, internal || el.hasAttribute(DOOP_ATTR.instance))
   const text = ownText(el)
   if (children.length === 0 && text) {
     return { ...base, label: text.length > 60 ? text.slice(0, 57) + '…' : text, detail: '', kind: 'text', children }
@@ -204,11 +208,11 @@ function defaultNode(el: Element): LayerNode {
   return { ...base, label: drawingName ?? tag, kind: 'box', children }
 }
 
-function layerChildren(el: Element): LayerNode[] {
+function layerChildren(el: Element, internal = false): LayerNode[] {
   const out: LayerNode[] = []
   for (const child of el.children) {
     /* an imported file's gradients and clips ride in a hidden defs host */
-    if (!HIDDEN_TAGS.has(child.tagName) && !child.hasAttribute(DOOP_ATTR.defs)) out.push(toNode(child))
+    if (!HIDDEN_TAGS.has(child.tagName) && !child.hasAttribute(DOOP_ATTR.defs)) out.push(toNode(child, internal))
   }
   return out
 }
@@ -1258,4 +1262,13 @@ export function replaceElementsWith(
   const reparsed = parse(next)
   if (copies.some((copy, i) => find(reparsed, paths[i]!)?.outerHTML !== copy.outerHTML)) return null
   return { html: next, selectors: paths, renamed }
+}
+
+/** The part key of a component's root. Its instances' overrides of the root sit
+ *  under it, even on a nested instance, whose own part attribute names its
+ *  place in the outer component instead. */
+export function rootPartKey(def: WireComponentDef): string | undefined {
+  const holder = document.createElement('template')
+  holder.innerHTML = def.template
+  return holder.content.firstElementChild?.getAttribute(DOOP_ATTR.part) ?? undefined
 }

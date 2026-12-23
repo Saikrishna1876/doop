@@ -4,7 +4,8 @@ import { routePattern } from '../../shared/routePattern'
    request helper throws an `ApiError` that callers catch and show as a notice, so without this a
    failed save or duplicate is seen by the person and by nobody else. A 4xx is the server saying
    no (validation, access, a limit, a conflict) and is not reported; nor is a 503 that says when
-   to come back (`Retry-After`: a busy renderer).
+   to come back (`Retry-After`: a busy renderer, a canvas being handed to its actor), which is
+   also the one answer the request helper sends again by itself.
 
    This module only decides and shapes; `src/lib/posthog.ts` is the sink (`onApiFailure`), so the
    request helper does not load the analytics client where there is none. */

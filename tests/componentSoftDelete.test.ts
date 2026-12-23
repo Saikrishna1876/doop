@@ -130,7 +130,10 @@ describe('deleting a component', () => {
     /* 3 pages use it directly, 3 through a Card, and the Card's main holds one */
     expect(result).toMatchObject({ deleted: 'Button', instances_kept: 7, frames: 7 })
     expect(catalog(canvas).map((entry) => entry.name)).toEqual(['Card'])
-    expect(deletedComponentsInUse(canvas)).toMatchObject([{ id: button.id, name: 'Button', instances: 7 }])
+    /* the list tells the ones placed from the ones a Card brings */
+    expect(deletedComponentsInUse(canvas)).toMatchObject([
+      { id: button.id, name: 'Button', instances: 4, inside: ['Card'], frames: 4 },
+    ])
   })
 
   it('is refused twice, and names what can be done instead', () => {
@@ -536,7 +539,9 @@ describe('agents', () => {
 
     const listed = await call('get_canvas', { canvas_id: canvas.id })
     expect(listed.data.components.map((entry: { name: string }) => entry.name)).toEqual(['Card'])
-    expect(listed.data.deletedComponents).toMatchObject([{ id: button.id, name: 'Button', instances: 7 }])
+    expect(listed.data.deletedComponents).toMatchObject([
+      { id: button.id, name: 'Button', instances: 4, inside: ['Card'], frames: 4 },
+    ])
 
     const frame = await call('get_frame', { frame_id: frames[0]!.id })
     expect(frame.text).not.toContain('<doop-use component=\\"Button\\"')

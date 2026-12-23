@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, it } from 'vitest'
 import type { Canvas } from '../shared/types'
 import type { StorybookSourceView } from '../shared/storybookSource'
-import { Client, startServer, type Server } from './harness.ts'
+import { Client, sharedServer, type Server } from './harness.ts'
 
 /*
  * The Storybook import on a real server and database: what the CLI does (an agent key, plain
@@ -14,7 +14,7 @@ let owner: Client
 let outsider: Client
 
 beforeAll(async () => {
-  server = await startServer()
+  server = await sharedServer()
   owner = await new Client(server).signUp('storybook@test.dev', 'Story Owner')
   outsider = await new Client(server).signUp('storybook-outsider@test.dev', 'Outsider')
 }, 60_000)

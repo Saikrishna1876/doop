@@ -85,23 +85,21 @@ it('places the thumb at the value, pinned to the track', () => {
 it('moves the value from where it was, never jumping to the pointer', () => {
   mount(40)
   const { input, label } = field()
-  const slide = () => label.querySelector<HTMLElement>('[data-slide]')!
-  expect(slide().className).toContain('opacity-0')
+  expect(label.querySelector('[data-slide]')).toBeNull()
   act(() => {
     label.dispatchEvent(pointer('pointerdown', 280))
     label.dispatchEvent(pointer('pointermove', 290))
   })
   // 10px of a 200px field is 5% of the range: 40 → 45, wherever the press was
   expect(input.value).toBe('45')
-  expect(slide().className).toContain('opacity-100')
-  expect((slide().firstElementChild as HTMLElement).style.width).toBe('45%')
+  expect(label.querySelector('[data-slide]')).toBeNull()
   act(() => {
     label.dispatchEvent(pointer('pointermove', 180))
     label.dispatchEvent(pointer('pointerup', 180))
   })
   expect(commits).toEqual([45, 0])
   expect(input.value).toBe('0')
-  expect(slide().className).toContain('opacity-0')
+  expect(label.querySelector('[data-slide]')).toBeNull()
 })
 
 it('slows an Alt drag to a tenth, in 0.1 steps, and snaps a Shift drag to tens', () => {

@@ -143,6 +143,9 @@ final class CanvasView: UIView, UIGestureRecognizerDelegate {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     func tearDown() {
+        stopCameraAnimation()
+        relayout?.cancel()
+        model.saveCamera()
         drag = nil
         snapGuides = []
         snapGuideLayer.path = nil
@@ -160,8 +163,8 @@ final class CanvasView: UIView, UIGestureRecognizerDelegate {
         world.bounds = CGRect(origin: .zero, size: bounds.size)
         world.position = .zero
         chrome.frame = bounds
-        if !fitted, !model.pageFrames.isEmpty {
-            fit(model.pageFrames)
+        if !fitted, model.canvas != nil, displayedPageID == model.activePageID, !bounds.isEmpty {
+            fitOrLand(model.pageFrames)
             rerenderVisible()
         }
         applyTransform()
@@ -192,7 +195,10 @@ final class CanvasView: UIView, UIGestureRecognizerDelegate {
     func sync() {
         let current = model.pageFrames
         if displayedPageID != model.activePageID {
+            stopCameraAnimation()
             displayedPageID = model.activePageID
+            // Page entry handles the page switch's fit command once, before painting.
+            fitCommand = model.viewportCommand
             // A page change can arrive while dragging or while a render is queued.
             // End the old interaction before fitting or hit-testing the new page.
             drag = nil
@@ -216,7 +222,13 @@ final class CanvasView: UIView, UIGestureRecognizerDelegate {
             applyTransform()
         }
         let ids = Set(current.map(\.id))
-        for (id, frame) in frames where !ids.contains(id) {
+        let previews = Set(current.lazy.filter(\.hasPreview).map(\.id))
+        // Replacing every placeholder with its preview can also empty the layer
+        // dictionary. That is not the first frame arriving on a blank page.
+        let firstFrames = frames.isEmpty && !current.isEmpty
+        // Retire the full document, tiles, bitmap and any queued paint when
+        // a frame leaves the HTML window. Keep an inexpensive geometry layer.
+        for (id, frame) in frames where !ids.contains(id) || previews.contains(id) != frame.hasPreview {
             frame.cancel()
             frame.layer.removeFromSuperlayer()
             labels[id]?.removeFromSuperlayer()
@@ -229,7 +241,9 @@ final class CanvasView: UIView, UIGestureRecognizerDelegate {
         }
         // Fit before creating layers so the first bitmaps are requested at the
         // fitted density, not at 1:1 for every frame on the board.
-        if (!fitted || frames.isEmpty), !current.isEmpty, bounds.width > 0 { fitOrLand(current) }
+        if model.canvas != nil, !bounds.isEmpty, !fitted || firstFrames {
+            fitOrLand(current)
+        }
         var added = false
         for frame in current {
             if let existing = frames[frame.id] {
@@ -459,6 +473,9 @@ final class CanvasView: UIView, UIGestureRecognizerDelegate {
     private var lod: CGFloat { zoom * UIScreen.main.scale }
 
     private func applyTransform() {
+        if fitted, let pageID = displayedPageID {
+            model.updateCamera(.init(pageID: pageID, zoom: zoom, offset: offset, size: bounds.size))
+        }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         world.transform = CATransform3DConcat(CATransform3DMakeScale(zoom, zoom, 1), CATransform3DMakeTranslation(offset.x, offset.y, 0))
@@ -608,6 +625,8 @@ final class CanvasView: UIView, UIGestureRecognizerDelegate {
     /// half-screen margin keep only a small one; frames that are tiny on
     /// screen and idle release their engine document until needed again.
     private func rerenderVisible() {
+        model.saveCamera()
+        model.showViewport(page: model.activePageID, rect: toWorldRect(bounds))
         let visible = toWorldRect(bounds.insetBy(dx: -bounds.width / 2, dy: -bounds.height / 2))
         let viewport = toWorldRect(bounds)
         #if DEBUG
@@ -869,11 +888,19 @@ final class CanvasView: UIView, UIGestureRecognizerDelegate {
         animateCamera(zoom: target.zoom, offset: target.offset, pivot: CGPoint(x: viewport.midX, y: viewport.midY))
     }
 
-    /// A page shown fresh: land on the frame an agent's pill asked for, else fit the page.
+    /// A requested frame wins over a page's saved camera. An explicit Fit always fits.
     /// Landing directly avoids a fit of the whole page followed by a glide to the frame.
     private func fitOrLand(_ current: [DesignFrame]) {
         guard let id = model.flyToFrameID, let frame = current.first(where: { $0.id == id }), bounds.width > 0 else {
-            fit(current)
+            if !fitted, let saved = model.savedCamera {
+                fitted = true
+                zoom = max(Self.minZoom, min(Self.maxZoom, saved.zoom))
+                offset = saved.offset(in: bounds.size)
+                restOnPixels()
+                applyTransform()
+            } else {
+                fit(current)
+            }
             return
         }
         fitted = true
@@ -1134,7 +1161,10 @@ private final class FrameLayer {
     var documentID: Int { documentIDValue }
     var hasDocument: Bool { document != nil }
 
+    let hasPreview: Bool
+
     init(frame: DesignFrame, baseURL: URL) {
+        hasPreview = frame.hasPreview
         id = frame.id
         rect = CGRect(x: frame.x, y: frame.y, width: frame.width, height: frame.height)
         name = frame.name
@@ -1166,7 +1196,7 @@ private final class FrameLayer {
     /// Parse the document on the engine queue if we do not have one. A parse
     /// already in flight is left alone; the latest density is applied when it lands.
     private func ensureDocument() {
-        guard document == nil, !creating else { return }
+        guard hasPreview, document == nil, !creating else { return }
         creating = true
         let size = rect.size, html = html, scale = Float(clamp(targetScale)), baseURL = baseURL
         generation += 1

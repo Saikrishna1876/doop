@@ -1,3 +1,5 @@
+import { partSelection } from '../../lib/partStyles'
+import { linkedLayers } from '../../lib/layerTargets'
 import type { FrameLayerProps } from './frameLayerProps'
 import type { ReactNode } from 'react'
 import { ImageCropEditor } from '../ImageCropEditor'
@@ -7,6 +9,7 @@ import { cn } from '@/lib/utils'
 import { ElementResizeHandles, type ElementGeometry } from '../ElementResizeHandles'
 import { selectionBox } from '../../lib/elementRotate'
 import { FrameResizeHandles } from '../FrameResizeHandles'
+import { PrintGuides } from './PrintGuides'
 import type { HoverHit } from './frameProbe'
 import type { useFrameEditing } from './useFrameEditing'
 import type { useFrameSelection } from './useFrameSelection'
@@ -72,7 +75,8 @@ export function FrameOverlays({
     !!probe.sizable &&
     !probe.locked &&
     !frame.locked &&
-    !readOnly
+    !readOnly &&
+    (!linkedLayers(frame, [probe.selector]) || !!partSelection(frame, [probe.selector]))
   /* the hover outline is for what the pointer could pick: an element already
      picked wears its selection hairline, and the hover's blue wash on top of
      it would tint a picked root wrapper's whole frame. A standalone element's
@@ -93,6 +97,7 @@ export function FrameOverlays({
       className="pointer-events-none absolute inset-0"
       style={{ zIndex: lifted ? SELECTION_CHROME_Z : undefined }}
     >
+      <PrintGuides width={frame.width} height={frame.height} />
       {/* the frame's selection ring (not over an agent's stream, which has
               its own): two screen pixels straddling its edge, so on the pixel
               grid it runs down the middle of the edge's line */}
@@ -134,17 +139,19 @@ export function FrameOverlays({
             }}
           />
         )}
+        {/* Isolate the hover from the floating controls, then keep the solid
+            tint separate from the outline and tag that change with zoom. */}
         {hover && hoverRect && !linkHovered && !hoverOnSelected && showElements && !resizing && (
-          <>
+          <div className="absolute inset-0 z-[4] will-change-transform">
             {/* the wash stays inside the frame: a root element taller or
                     wider than its frame (a page whose content runs past the
                     artboard) would otherwise tint the canvas around it, which
                     reads as the whole canvas being selected. The hairline and
                     tag below stay unclipped like the selection outline */}
-            <div className="pointer-events-none absolute inset-0 z-[4] overflow-hidden">
+            <div className="absolute inset-0 overflow-hidden">
               <div
                 data-hover-wash=""
-                className="absolute bg-[rgba(60,130,246,0.06)]"
+                className="absolute bg-[rgba(60,130,246,0.06)] will-change-transform"
                 style={{
                   left: hoverRect.x,
                   top: hoverRect.y,
@@ -155,7 +162,7 @@ export function FrameOverlays({
             </div>
             <div
               data-hover-outline=""
-              className="pointer-events-none absolute z-[4] shadow-[inset_0_0_0_calc(1px/var(--zoom,1))_#3c82f6]"
+              className="absolute shadow-[inset_0_0_0_calc(1px/var(--zoom,1))_#3c82f6]"
               style={{
                 left: hoverRect.x,
                 top: hoverRect.y,
@@ -176,7 +183,7 @@ export function FrameOverlays({
                 {hover.tag}
               </span>
             </div>
-          </>
+          </div>
         )}
         {probe &&
           probe.selector !== FRAME_COMMENT_SELECTOR &&

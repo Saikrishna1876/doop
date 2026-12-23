@@ -1,7 +1,8 @@
 import type { Page } from 'puppeteer-core'
 import type { WireComponentDef } from '../shared/components'
 import type { DesignToken } from '../shared/designTokens'
-import type { AgentTask, Canvas, CanvasPageInfo, Frame } from '../shared/types'
+import type { CanvasLibrary } from '../src/lib/api'
+import type { AgentTask, Canvas, CanvasPageInfo, Frame, Presence } from '../shared/types'
 import { fixtureUrl } from './browser'
 
 declare global {
@@ -16,6 +17,8 @@ declare global {
       setComponent: (component: WireComponentDef) => void
       /** the agents' tasks as the room's init would carry them */
       setTasks: (tasks: AgentTask[]) => void
+      join: (presence: Presence) => void
+      leave: (clientId: string) => void
       /** a frame changed as a peer's drag step or an agent's streamed chunk changes it */
       patchFrame: (id: string, patch: Partial<Frame>) => void
       /** the frame's HTML as the store holds it */
@@ -69,7 +72,19 @@ export async function prepareCanvasPage(page: Page): Promise<void> {
         ? { user: { id: 'u', name: 'Tester', email: 'tester@test.dev' }, session: { id: 's', userId: 'u' } }
         : path === '/api/canvases/c/fonts'
           ? []
-          : {}
+          : path === '/api/canvases/c/library'
+            ? ({
+                billing: false,
+                entitled: false,
+                canPublish: false,
+                library: false,
+                changes: [],
+                updates: [],
+              } satisfies CanvasLibrary)
+            : /* answered already: the onboarding questions' overlay would take the canvas's clicks */
+              path === '/api/me/onboarding'
+              ? { profile: { role: null, intent: null } }
+              : {}
     void request.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
   })
 }

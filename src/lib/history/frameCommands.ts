@@ -3,12 +3,23 @@ import type { StackWrite } from '../../../shared/frameStack'
 import { canvasPages } from '../../../shared/pages'
 import type { Frame } from '../../../shared/types'
 import { api } from '../api'
+import { remapFrameTargets } from '../../../shared/prototype'
+import { discardCopies, relinkCopies } from '../copiedFrames'
+import { t } from '../i18n'
 import { editorSession } from '../editorSession'
 import { requestFrame } from '../frameBridge'
 import { clearElementId, elementIdAt, elementName, setElementName } from '../layers'
 import { useStore } from '../store'
 import { loadFramePages } from '../ws'
-import { isConflict, type Command, type Direction, type Entry, type Patch, type Snapshot } from './entries'
+import {
+  isConflict,
+  type Command,
+  type Direction,
+  type Entry,
+  type Patch,
+  type Replacement,
+  type Snapshot,
+} from './entries'
 
 /** A name is metadata, not an HTML snapshot. Undo and rollback must update
  *  the live attribute even while the frame is being text-edited.
@@ -83,19 +94,61 @@ function remapId(oldId: string, newId: string) {
   for (const e of [...undo, ...redo]) visit(e)
 }
 
-async function recreate(e: { frameId: string; snapshot: Snapshot; version?: number }) {
-  const session = editorSession()
+export function relinkHistory(ids: ReadonlyMap<string, string>) {
+  const recreated = new Set(ids.values())
+  function visit(e: Entry) {
+    if (e.type === 'group' || e.type === 'transfer') e.entries.forEach(visit)
+    else if (e.type === 'update' && recreated.has(e.frameId)) {
+      for (const patch of [e.before, e.after]) {
+        if (patch.html) patch.html = remapFrameTargets(patch.html, ids)
+      }
+    } else if ((e.type === 'create' || e.type === 'delete') && recreated.has(e.frameId)) {
+      e.snapshot.html = remapFrameTargets(e.snapshot.html, ids)
+    }
+  }
+  const { undo, redo } = editorSession().history
+  for (const entry of [...undo, ...redo]) visit(entry)
+}
+
+function createFromSnapshot(e: { snapshot: Snapshot }) {
   const { canvasId, ...rest } = e.snapshot
   const canvas = useStore.getState().canvas
   if (!canvas || canvas.id !== canvasId) throw new Error('ClientCanvas changed')
   const pages = canvasPages(canvas)
   if (!rest.pageId || !pages.some((p) => p.id === rest.pageId)) rest.pageId = pages[0]!.id
-  const f = await api.createFrame(canvasId, rest)
-  if (session.disposed) return
-  useStore.getState().upsertFrame(f)
+  return api.createFrame(canvasId, rest)
+}
+
+function acceptFrame(e: Command<'create' | 'delete'>, f: Frame) {
+  const store = useStore.getState()
+  const live = store.canvas?.frames.find((frame) => frame.id === f.id)
+  if (!live || live.updatedAt <= f.updatedAt) store.upsertFrame(f)
   remapId(e.frameId, f.id)
   e.frameId = f.id
   e.version = f.updatedAt
+}
+
+export async function recreateReplacements(entries: Command<'create' | 'delete'>[], replacement: Replacement) {
+  const session = editorSession()
+  const copies: { sourceId: string; frame: Frame; entry: Command<'create' | 'delete'> }[] = []
+  try {
+    for (const entry of entries) {
+      const frame = await createFromSnapshot(entry)
+      copies.push({ entry, sourceId: entry.frameId, frame })
+      if (session.disposed) throw new Error('ClientCanvas changed')
+    }
+    const { ids, saved, failed } = await relinkCopies(copies)
+    for (const copy of copies) copy.frame = saved.get(copy.frame.id) ?? copy.frame
+    if (failed || session.disposed) throw new Error(t('inspector.saveFailed'))
+    for (const { entry, frame } of copies) {
+      acceptFrame(entry, frame)
+      entry.snapshot.html = frame.html
+    }
+    relinkHistory(ids)
+  } catch (error) {
+    replacement.cleanup = await discardCopies(copies.map(({ frame }) => ({ id: frame.id, updatedAt: frame.updatedAt })))
+    throw error
+  }
 }
 
 /* The version a guarded write expects the server to hold: the newest this
@@ -181,7 +234,8 @@ export async function applyUpdate(e: Command<'update'>, direction: Direction, gu
 export async function applyExistence(e: Command<'create' | 'delete'>, direction: Direction, guarded: boolean) {
   const session = editorSession()
   if ((e.type === 'create') === (direction === 'redo')) {
-    await recreate(e)
+    const frame = await createFromSnapshot(e)
+    if (!session.disposed) acceptFrame(e, frame)
   } else {
     const expected = expectedVersion(e, guarded)
     await (expected === undefined ? api.deleteFrame(e.frameId) : api.deleteFrame(e.frameId, expected))

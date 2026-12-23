@@ -1,6 +1,6 @@
-import { clientIntegrations } from '../integrations'
 import { useEffect, useRef, useState } from 'react'
 import type { CanvasMeta } from '../../shared/types'
+import { clientIntegrations } from '../integrations'
 import { clearsStatus, type FrameStatus } from '../../shared/frameStatuses'
 import { StatusDot } from '../components/FrameApproval'
 import { AGENT_ROLES, roleById, roleName } from '../../shared/agents'
@@ -10,6 +10,7 @@ import {
   MAX_NAME,
   MAX_PROMPT,
   MAX_STEPS,
+  exampleTrigger,
   incompleteReason,
   type AgentStep,
   type AutomationTrigger,
@@ -18,10 +19,18 @@ import {
   type Automation,
   type AutomationExample,
   type AutomationRun,
+  type MetaPullStep,
   type PullStep,
   type Schedule,
   type Step,
 } from '../../shared/automations'
+import {
+  DEFAULT_POSTHOG_WATCH,
+  POSTHOG_METRICS,
+  POSTHOG_METRIC_UNIT,
+  POSTHOG_WATCH_DAYS,
+  type PostHogWatchTrigger,
+} from '../../shared/posthogAutomation'
 import { api, ApiError, type IntegrationsStatus } from '../lib/api'
 import { RUN_SHORTCUT_HINT, SAVE_SHORTCUT_HINT, isRunShortcut, pressedKey } from '../lib/keys'
 import { navigate } from '../lib/navigate'
@@ -40,6 +49,8 @@ import {
   formatRunTime,
   clockText,
   incompleteText,
+  metricLabel,
+  watchOf,
   weekdayShort,
 } from '../components/AutomateShell'
 import { RoleMark } from '../components/RoleMark'
@@ -331,7 +342,7 @@ export function AutomationEditor({ automationId }: { automationId: string }) {
     setDraft({
       name: draft.name === 'Untitled automation' ? example.name : draft.name,
       schedule: { ...example.schedule, tz: draft.schedule.tz },
-      trigger: example.trigger === 'approval' ? { type: 'approval', canvasId: '' } : { type: 'schedule' },
+      trigger: exampleTrigger(example),
       steps: example.steps.map((s, i) => ({ ...s, id: `s${i + 1}`, canvasId: '' }) as Step),
     })
   }
@@ -343,6 +354,7 @@ export function AutomationEditor({ automationId }: { automationId: string }) {
     const canvasId =
       draft.trigger.type === 'approval' ? draft.trigger.canvasId : (draft.steps[draft.steps.length - 1]?.canvasId ?? '')
     const preset = AUTOMATION_EXAMPLES.find((e) => e.id === kind)?.steps[0]
+    const integration = kind.startsWith('pull:') ? kind.slice('pull:'.length) : undefined
     const step: Step = preset
       ? ({ ...preset, id, canvasId } as Step)
       : kind === 'slack'
@@ -355,9 +367,11 @@ export function AutomationEditor({ automationId }: { automationId: string }) {
           }
         : kind === 'linear'
           ? { id, type: 'linear', canvasId, teamId: '', title: 'Follow up on approved designs', description: '' }
-          : kind === 'pull'
-            ? { id, type: 'pull', provider: 'meta', accountId: '', filter: 'active', canvasId }
-            : { id, type: 'agent', title: '', prompt: '', roles: ['doop'], canvasId }
+          : integration
+            ? ({ id, type: 'pull', provider: integration, url: '', canvasId } as Step)
+            : kind === 'pull'
+              ? { id, type: 'pull', provider: 'meta', accountId: '', filter: 'active', canvasId }
+              : { id, type: 'agent', title: '', prompt: '', roles: ['doop'], canvasId }
     setDraft({ ...draft, steps: [...draft.steps, step] })
     setAdding(false)
   }
@@ -680,11 +694,25 @@ function WhenNode({
     <div data-pan-node className={cn(nodeCls, 'border-ink')}>
       <Port side="out" />
       <div className="flex items-center gap-[9px]">
-        {trigger.type === 'approval' ? <ApprovalTile /> : <ClockTile size={24} />}
+        {trigger.type === 'approval' ? (
+          <ApprovalTile />
+        ) : watchOf(trigger) ? (
+          <PullMark provider={watchOf(trigger)} size={24} />
+        ) : (
+          <ClockTile size={24} />
+        )}
         <span className={kCls}>{t('automations.when')}</span>
         <Select
           value={trigger.type}
-          onValueChange={(type) => onTriggerChange(type === 'approval' ? { type, canvasId: '' } : { type: 'schedule' })}
+          onValueChange={(type) =>
+            onTriggerChange(
+              type === 'approval'
+                ? { type, canvasId: '' }
+                : type === 'posthog'
+                  ? { ...DEFAULT_POSTHOG_WATCH, url: '' }
+                  : { type: 'schedule' },
+            )
+          }
         >
           <SelectTrigger size="sm" aria-label={t('automations.triggerLabel')}>
             <SelectValue />
@@ -692,6 +720,9 @@ function WhenNode({
           <SelectContent>
             <SelectItem value="schedule">{t('automations.triggerSchedule')}</SelectItem>
             <SelectItem value="approval">{t('automations.triggerApproval')}</SelectItem>
+            {clientIntegrations.some((i) => i.id === 'posthog') && (
+              <SelectItem value="posthog">{t('automations.triggerPosthog')}</SelectItem>
+            )}
           </SelectContent>
         </Select>
       </div>
@@ -718,6 +749,8 @@ function WhenNode({
           )}
           <p className="mt-2 text-caption text-ink-faint">{t('automations.approvalHint')}</p>
         </>
+      ) : trigger.type === 'posthog' ? (
+        <WatchFields trigger={trigger} onChange={onTriggerChange} />
       ) : (
         <div className="mt-2.5 flex items-center gap-2 text-copy">
           <span className="text-ink-soft">{t('automations.every')}</span>
@@ -766,6 +799,87 @@ function WhenNode({
   )
 }
 
+/** The PostHog watch: the page, the reading, its line and the window. */
+function WatchFields({
+  trigger,
+  onChange,
+}: {
+  trigger: PostHogWatchTrigger
+  onChange: (trigger: PostHogWatchTrigger) => void
+}) {
+  const t = useT()
+  const unit = POSTHOG_METRIC_UNIT[trigger.metric]
+  return (
+    <div className="mt-2.5 flex flex-col gap-2.5">
+      <Input
+        aria-label={t('automations.watchPage')}
+        variant="well"
+        className="text-body"
+        placeholder={t('automations.watchPagePlaceholder')}
+        value={trigger.url}
+        onChange={(e) => onChange({ ...trigger, url: e.target.value })}
+      />
+      <div className="flex flex-wrap items-center gap-2 text-copy">
+        <Select
+          value={trigger.metric}
+          onValueChange={(metric) => {
+            const next = metric as PostHogWatchTrigger['metric']
+            /* a count and a share need different lines; keep the user's own when the unit stays */
+            const threshold = POSTHOG_METRIC_UNIT[next] === unit ? trigger.threshold : next === 'rage' ? 10 : 50
+            onChange({ ...trigger, metric: next, threshold })
+          }}
+        >
+          <SelectTrigger size="sm" aria-label={t('automations.watchMetric')}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {POSTHOG_METRICS.map((metric) => (
+              <SelectItem key={metric} value={metric}>
+                {metricLabel(t, metric)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <span className="text-ink-soft">{t('automations.watchPasses')}</span>
+        <span className="relative">
+          <Input
+            aria-label={t('automations.watchThreshold')}
+            variant="well"
+            type="number"
+            min={0}
+            max={unit === 'pct' ? 100 : undefined}
+            step={0.1}
+            className={cn('h-8 text-body', unit === 'pct' ? 'w-[72px] pr-6' : 'w-[80px]')}
+            value={trigger.threshold}
+            onChange={(e) => {
+              const value = Math.max(0, Number(e.target.value) || 0)
+              onChange({ ...trigger, threshold: unit === 'pct' ? Math.min(100, value) : value })
+            }}
+          />
+          {unit === 'pct' && (
+            <span className="pointer-events-none absolute inset-y-0 right-2.5 flex items-center text-body text-ink-ghost">
+              %
+            </span>
+          )}
+        </span>
+        <span className="text-ink-soft">{t('automations.watchOver')}</span>
+        <Select value={String(trigger.days)} onValueChange={(days) => onChange({ ...trigger, days: Number(days) })}>
+          <SelectTrigger size="sm" aria-label={t('automations.watchWindow')}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {POSTHOG_WATCH_DAYS.map((days) => (
+              <SelectItem key={days} value={String(days)}>
+                {t('automations.watchDays', { count: days })}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+      <p className="text-caption text-ink-faint">{t('automations.posthogWatchHint')}</p>
+    </div>
+  )
+}
 /** "Any approved status" is no `statusIds`: Radix keeps "" for nothing chosen. */
 const ANY_APPROVED = '__approved'
 
@@ -1019,10 +1133,21 @@ function PullNode({
   step: PullStep
   canvases: CanvasMeta[]
   integrations: IntegrationsStatus | null
-  onChange: (patch: Partial<PullStep>) => void
+  onChange: (patch: Partial<MetaPullStep & { url: string }>) => void
   onRemove: () => void
 }) {
   const t = useT()
+  if (step.provider !== 'meta') {
+    return (
+      <ExtensionPullNode
+        step={step}
+        canvases={canvases}
+        integrations={integrations}
+        onChange={onChange}
+        onRemove={onRemove}
+      />
+    )
+  }
   const meta = integrations?.meta
   const accounts = meta?.accounts ?? []
   return (
@@ -1066,7 +1191,10 @@ function PullNode({
               ))}
             </SelectContent>
           </Select>
-          <Select value={step.filter} onValueChange={(filter) => onChange({ filter: filter as PullStep['filter'] })}>
+          <Select
+            value={step.filter}
+            onValueChange={(filter) => onChange({ filter: filter as MetaPullStep['filter'] })}
+          >
             <SelectTrigger size="sm" className="w-full" aria-label={t('automations.whichAds')}>
               <SelectValue />
             </SelectTrigger>
@@ -1076,6 +1204,82 @@ function PullNode({
             </SelectContent>
           </Select>
         </div>
+      )}
+      <CanvasPicker
+        word={t('automations.canvasInto')}
+        value={step.canvasId}
+        canvases={canvases}
+        onChange={(canvasId) => onChange({ canvasId })}
+      />
+    </div>
+  )
+}
+
+/** A pull owned by a registered integration (see src/integrations): one
+ *  source field, the integration's own tile and connection state. */
+function ExtensionPullNode({
+  step,
+  canvases,
+  integrations,
+  onChange,
+  onRemove,
+}: {
+  step: Extract<PullStep, { provider: string }>
+  canvases: CanvasMeta[]
+  integrations: IntegrationsStatus | null
+  onChange: (patch: Partial<{ url: string; canvasId: string }>) => void
+  onRemove: () => void
+}) {
+  const t = useT()
+  const integration = clientIntegrations.find((i) => i.id === step.provider)
+  const pull = integration?.automationPull
+  if (!integration || !pull) {
+    return (
+      <div data-pan-node className={nodeCls}>
+        <Port side="in" />
+        <Port side="out" />
+        <div className="text-body text-ink-faint">No integration handles a “{step.provider}” pull.</div>
+        <RemoveStep onRemove={onRemove} />
+      </div>
+    )
+  }
+  const connected = integrations ? integration.isConnected(integrations) : false
+  const source = 'url' in step ? step.url : ''
+  return (
+    <div data-pan-node className={nodeCls}>
+      <Port side="in" />
+      <Port side="out" />
+      <div className="flex items-center gap-[9px]">
+        {integration.Tile && <integration.Tile size={24} />}
+        <div className="min-w-0">
+          <div className={kCls}>Pull · {integration.name}</div>
+          <div className="text-copy font-semibold">
+            {integration.id === 'posthog' ? t('automations.posthogPullSubtitle') : pull.subtitle}
+          </div>
+        </div>
+        {integrations && (
+          <StatusLabel tone={connected ? 'done' : 'muted'} className="ml-auto">
+            {connected ? t('automations.connected') : t('automations.notConnected')}
+          </StatusLabel>
+        )}
+        <RemoveStep onRemove={onRemove} />
+      </div>
+      {integrations && !connected ? (
+        <div className="mt-2.5 flex items-center gap-3">
+          <span className="text-body text-ink-soft">{t('automations.notConnectedYet')}</span>
+          <Button variant="solid" size="sm" className="ml-auto h-8" onClick={() => navigate('/integrations')}>
+            {t('automations.connectProvider', { name: integration.name })}
+          </Button>
+        </div>
+      ) : (
+        <Input
+          aria-label={`${integration.name} link`}
+          variant="well"
+          className="mt-2.5 text-body"
+          placeholder={pull.placeholder}
+          value={source}
+          onChange={(e) => onChange({ [pull.field]: e.target.value } as { url: string })}
+        />
       )}
       <CanvasPicker
         word={t('automations.canvasInto')}
@@ -1229,6 +1433,23 @@ function StepPicker({ onPick, onCancel }: { onPick: (kind: string) => void; onCa
           <b className="text-body font-semibold">Meta Ads</b>
           <span className="text-caption text-ink-soft">{t('automations.metaPullBlurb')}</span>
         </Pressable>
+        {clientIntegrations.map(
+          (integration) =>
+            integration.automationPull && (
+              <Pressable
+                key={integration.id}
+                focus="none"
+                className={tile}
+                onClick={() => onPick(`pull:${integration.id}`)}
+              >
+                {integration.Tile && <integration.Tile size={22} />}
+                <b className="text-body font-semibold">{integration.name}</b>
+                <span className="text-caption text-ink-soft">
+                  {integration.id === 'posthog' ? t('automations.posthogPullBlurb') : integration.automationPull.blurb}
+                </span>
+              </Pressable>
+            ),
+        )}
         <Pressable focus="none" className={tile} onClick={() => onPick('agent')}>
           <span className="flex">
             {AGENT_ROLES.slice(0, 4).map((r, i) => (
@@ -1279,9 +1500,11 @@ function RunsPanel({
         .listRuns(automation.id)
         .then((list) => {
           setRuns((current) => {
-            if (!current || current.length <= 20) return list
+            if (!current || current.length <= 20 || list.length < 20) return list
+            // The refreshed page replaces its whole time range, including any resolved watch warning.
+            const oldest = list.at(-1)!.startedAt
             const fresh = new Set(list.map((run) => run.id))
-            return [...list, ...current.filter((run) => !fresh.has(run.id))]
+            return [...list, ...current.filter((run) => run.startedAt <= oldest && !fresh.has(run.id))]
           })
         })
         .catch(console.error)
@@ -1328,15 +1551,17 @@ function RunsPanel({
               <span className="flex items-center gap-2">
                 {automation.trigger.type === 'approval' ? (
                   <ApprovalTile size={14} />
+                ) : watchOf(automation.trigger) ? (
+                  <PullMark provider={watchOf(automation.trigger)} size={14} />
                 ) : (
                   <ClockTile size={14} className={cn(!automation.nextRunAt && 'opacity-40')} />
                 )}
                 <ListTitle className="text-ink-soft">
-                  {automation.nextRunAt && !dirty
-                    ? t('automations.nextRun')
-                    : automation.enabled
-                      ? t('automations.nextRun')
-                      : t('automations.pausedTitle')}
+                  {!automation.enabled
+                    ? t('automations.pausedTitle')
+                    : watchOf(automation.trigger)
+                      ? t('automations.nextCheck')
+                      : t('automations.nextRun')}
                 </ListTitle>
                 <ListMeta className="ml-auto">
                   {automation.nextRunAt && !dirty ? formatRunTime(automation.nextRunAt) : ''}
@@ -1362,9 +1587,11 @@ function RunsPanel({
                 {t('automations.noRunsYet')}{' '}
                 {automation.trigger.type === 'approval'
                   ? t('automations.noRunsApproval')
-                  : automation.nextRunAt
-                    ? t('automations.noRunsScheduled')
-                    : t('automations.noRunsFinish')}
+                  : !automation.nextRunAt
+                    ? t('automations.noRunsFinish')
+                    : watchOf(automation.trigger)
+                      ? t('automations.noRunsWatch')
+                      : t('automations.noRunsScheduled')}
                 {!savedIncompleteRaw && (
                   <Button
                     variant="ghost"
@@ -1403,7 +1630,7 @@ function RunsPanel({
                       className="self-start text-label font-semibold text-accent-ink hover:underline"
                       onClick={() => navigate('/integrations')}
                     >
-                      {t('automations.reconnectMeta')}
+                      {t('automations.reconnect')}
                     </Pressable>
                   ) : r.canvasId && r.status === 'ok' ? (
                     <Pressable

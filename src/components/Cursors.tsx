@@ -3,8 +3,8 @@ import { useStore } from '../lib/store'
 import { getIdentity } from '../lib/identity'
 import { AgentIcon } from './AgentIcon'
 
-/* Counter-scaling comes from the `--zoom` CSS variable (see .remote-cursor),
-   so viewport changes never re-render this component. */
+/* Smooth only the peer's movement. The arrow and name must counter-scale
+   immediately with --zoom, without a React render. */
 export const Cursors = memo(function Cursors() {
   const cursors = useStore((s) => s.cursors)
   const presences = useStore((s) => s.presences)
@@ -22,8 +22,8 @@ export const Cursors = memo(function Cursors() {
         return (
           <div
             key={clientId}
-            className="pointer-events-none absolute z-30 origin-top-left [transition:transform_0.06s_linear]"
-            style={{ transform: `translate(${pos.x}px, ${pos.y}px) scale(calc(1 / var(--zoom, 1)))` }}
+            className="pointer-events-none absolute z-30 origin-top-left [transition:translate_0.06s_linear]"
+            style={{ translate: `${pos.x}px ${pos.y}px`, scale: 'calc(1 / var(--zoom, 1))' }}
           >
             <svg width="18" height="20" viewBox="0 0 18 20">
               <path

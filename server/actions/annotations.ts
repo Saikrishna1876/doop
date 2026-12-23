@@ -3,13 +3,19 @@ import { checkpoint } from '../journal.ts'
 import { store } from '../store.ts'
 import * as persist from '../db/persist.ts'
 import { FRAME_COMMENT_SELECTOR } from '../../shared/comments.ts'
-import { isElementId } from '../../shared/elementId.ts'
-import { hasElementId, stampElementId } from '../elementIds.ts'
+import { isElementId, newElementId } from '../../shared/elementId.ts'
+import {
+  hasElementId,
+  MAX_ELEMENT_SELECTOR_CHARS,
+  MAX_STAMPS_PER_WRITE,
+  stampAll,
+  stampElementId,
+  type StampOutcome,
+} from '../../shared/elementIds.ts'
 import type { ElementComment, Frame } from '../../shared/types.ts'
-import { isFrameStreaming } from './playback.ts'
-import { MAX_ELEMENT_SELECTOR_CHARS } from './comments.ts'
-import { broadcast, resolveActor } from './effects.ts'
+import { broadcast, dropKey, resolveActor } from './effects.ts'
 import { locateComment, loadedComment } from './commentLog.ts'
+import { isFrameStreaming } from './playback.ts'
 
 /** Where a new comment sits: on an element inside a frame (by its
  *  `data-doop-id`), on a frame as a whole at a design point, or at a world
@@ -36,11 +42,13 @@ export interface FrameAnchorInput {
   elementOrigin?: unknown
 }
 
+export { MAX_ELEMENT_SELECTOR_CHARS }
+
 /* Stamps that are in a frame's HTML in memory but not yet known to be on
    disk, per frame: the write that carries them, while one is out. An id is
    handed out only once its frame write has landed, whichever request made
    it and whether or not that first write failed. */
-export const unsavedStamps = new Map<string, { ids: Set<string>; write?: Promise<void> }>()
+const unsavedStamps = new Map<string, { ids: Set<string>; write?: Promise<void> }>()
 
 /** Resolves true once `id` is in a stored copy of the frame: at once for an
  *  id that was never pending, else after the write that carries it (a write
@@ -65,7 +73,7 @@ async function stampSaved(frameId: string, id: string): Promise<boolean> {
       .then(
         () => {
           /* deleted while the write was out: the write must not bring it back */
-          if (!store.getFrame(frameId)) persist.deleteFrame(frameId)
+          if (!store.getFrame(frameId)) persist.deleteFrame(frameId, frame.canvasId)
           for (const stamp of carried) pending.ids.delete(stamp)
           if (!pending.ids.size && unsavedStamps.get(frameId) === pending) unsavedStamps.delete(frameId)
         },
@@ -95,10 +103,12 @@ export async function ensureElementId(
   /** the live element's excerpt, when known: the stamp is refused if the
    *  saved element at that path is not the one the client saw */
   like?: string,
+  /** the id to write if the element has none (the caller mints it); a fresh one without */
+  id?: string,
 ): Promise<{ id: string; frame: Frame } | undefined> {
   const frame = store.getFrame(frameId)
   if (!frame || isFrameStreaming(frameId)) return undefined
-  const stamped = stampElementId(frame.html, selector.slice(0, MAX_ELEMENT_SELECTOR_CHARS), { like })
+  const stamped = stampElementId(frame.html, selector.slice(0, MAX_ELEMENT_SELECTOR_CHARS), { like, id })
   if (!stamped) return undefined
   if (stamped.html === frame.html) {
     if (!(await stampSaved(frameId, stamped.id))) return undefined
@@ -161,6 +171,7 @@ export async function frameAnchor(frame: Frame, input: FrameAnchorInput, by: str
       selector,
       by,
       ...(snippet ? { like: snippet } : {}),
+      elementId: newElementId(),
     })
     if (stamped) return { frame: stamped.frame, elementId: stamped.id, snippet, ...placement }
   }
@@ -202,71 +213,75 @@ export async function backfillElementIds(
   for (const [commentId, selector] of legacy) {
     /* its canvas's comments are read for it, and dropped again once the canvas is idle */
     const comment = await locateComment(commentId)
-    if (!comment?.frameId || !store.getFrame(comment.frameId)) continue
+    /* whether its frame is still there is asked below, as its canvas opens (`store.loadFrame`) */
+    if (!comment?.frameId) continue
     const list = byFrame.get(comment.frameId) ?? []
     list.push({ comment, selector })
     byFrame.set(comment.frameId, list)
   }
   const counts = { stamped: 0, lost: 0, failed: 0 }
   const { runCanvasWrite } = await canvasWrites()
-  for (const [frameId, rows] of byFrame) {
-    const found: Array<{ comment: ElementComment; id: string }> = []
-    const lost: ElementComment[] = []
-    /* one frame's canvas at a time; the idle sweep gives it back afterwards */
-    const loaded = await store.loadFrame(frameId)
-    if (!loaded) continue
-    const leave = (err?: unknown) => {
-      counts.failed += rows.length
-      console.error(`[comments] element id backfill: frame ${frameId} not written, left for the next boot:`, err)
-    }
-    let written: ReturnType<typeof stampElementIds>
-    try {
-      /* through the canvas write entry, every stamp in one write, as an operation of its own:
+  for (const [frameId, all] of byFrame)
+    for (let at = 0; at < all.length; at += MAX_STAMPS_PER_WRITE) {
+      const rows = all.slice(at, at + MAX_STAMPS_PER_WRITE)
+      const found: Array<{ comment: ElementComment; id: string }> = []
+      const lost: ElementComment[] = []
+      /* one frame's canvas at a time; the idle sweep gives it back afterwards */
+      const loaded = await store.loadFrame(frameId)
+      if (!loaded) continue
+      const leave = (err?: unknown) => {
+        counts.failed += rows.length
+        console.error(`[comments] element id backfill: frame ${frameId} not written, left for the next boot:`, err)
+      }
+      let written: ReturnType<typeof stampElementIds>
+      try {
+        /* through the canvas write entry, every stamp in one write, as an operation of its own:
          committed when this resolves, and then stored before any comment names the ids */
-      written = await runOperation('element id backfill', loaded.canvasId, () =>
-        runCanvasWrite(loaded.canvasId, {
-          type: 'stamp-element-ids',
-          frameId,
-          selectors: rows.map((row) => row.selector),
-        }),
-      )
-      if (written?.frame) await persist.saveFrameNow(written.frame)
-    } catch (err) {
-      leave(err)
-      continue
-    }
-    /* gone, mid-stream or refused: tried again at the next boot */
-    if (!written) {
-      leave('the frame is gone, being streamed into, or refused the write')
-      continue
-    }
-    rows.forEach(({ comment }, i) => {
-      const stamp = written.stamps[i]
-      if (stamp && 'id' in stamp) found.push({ comment, id: stamp.id })
-      else if (stamp && 'lost' in stamp) lost.push(comment)
-      else {
-        counts.failed++
-        console.error(`[comments] element id backfill: comment ${comment.id} on frame ${frameId}:`, stamp?.error)
+        written = await runOperation('element id backfill', loaded.canvasId, () =>
+          runCanvasWrite(loaded.canvasId, {
+            type: 'stamp-element-ids',
+            frameId,
+            selectors: rows.map((row) => row.selector.slice(0, MAX_ELEMENT_SELECTOR_CHARS)),
+            ids: rows.map(() => newElementId()),
+          }),
+        )
+        if (written?.frame) await persist.saveFrameNow(written.frame)
+      } catch (err) {
+        leave(err)
+        continue
       }
-    })
-    try {
-      for (const { comment, id } of found) {
-        if (reanchored(comment)) continue
-        comment.elementId = id
-        await persist.saveCommentNow(comment)
-        broadcast(comment.canvasId, { type: 'comment', comment })
-        counts.stamped++
+      /* gone, mid-stream or refused: tried again at the next boot */
+      if (!written) {
+        leave('the frame is gone, being streamed into, or refused the write')
+        continue
       }
-      for (const comment of lost) {
-        if (reanchored(comment)) continue
-        await persist.saveCommentNow(comment)
-        counts.lost++
+      rows.forEach(({ comment }, i) => {
+        const stamp = written.stamps[i]
+        if (stamp && 'id' in stamp) found.push({ comment, id: stamp.id })
+        else if (stamp && 'lost' in stamp) lost.push(comment)
+        else {
+          counts.failed++
+          console.error(`[comments] element id backfill: comment ${comment.id} on frame ${frameId}:`, stamp?.error)
+        }
+      })
+      try {
+        for (const { comment, id } of found) {
+          if (reanchored(comment)) continue
+          comment.elementId = id
+          await persist.saveCommentNow(comment)
+          broadcast(comment.canvasId, { type: 'comment', comment })
+          counts.stamped++
+        }
+        for (const comment of lost) {
+          if (reanchored(comment)) continue
+          await persist.saveCommentNow(comment)
+          counts.lost++
+        }
+      } catch (err) {
+        counts.failed += found.length + lost.length
+        console.error(`[comments] element id backfill: frame ${frameId} not written, left for the next boot:`, err)
       }
-    } catch (err) {
-      counts.failed += found.length + lost.length
-      console.error(`[comments] element id backfill: frame ${frameId} not written, left for the next boot:`, err)
     }
-  }
   return counts
 }
 
@@ -286,20 +301,12 @@ function reanchored(comment: ElementComment): boolean {
 export function stampElementIds(
   frameId: string,
   selectors: readonly string[],
-): { frame?: Frame; stamps: Array<{ id: string } | { lost: true } | { error: unknown }> } | undefined {
+  /** the id to write for each selector (the caller mints them); fresh ones without */
+  ids?: readonly string[],
+): { frame?: Frame; stamps: StampOutcome[] } | undefined {
   const frame = store.getFrame(frameId)
   if (!frame || isFrameStreaming(frameId)) return undefined
-  let html = frame.html
-  const stamps = selectors.map((selector) => {
-    try {
-      const result = stampElementId(html, selector)
-      if (!result) return { lost: true as const }
-      html = result.html
-      return { id: result.id }
-    } catch (error) {
-      return { error }
-    }
-  })
+  const { html, stamps } = stampAll(frame.html, selectors, ids)
   if (html === frame.html) return { stamps }
   const next = store.updateFrame(frameId, { html }, frame.updatedBy, { annotation: true })
   if (!next) return undefined
@@ -315,3 +322,7 @@ export function stampElementIds(
 /** The canvas write entry (server/canvasWrites.ts), which imports this module: reached when a
  *  write is made rather than imported, so neither module ever loads the other half-loaded. */
 const canvasWrites = () => import('../canvasWrites.ts')
+
+export function forgetStamps(frameId: string) {
+  dropKey(unsavedStamps, frameId)
+}

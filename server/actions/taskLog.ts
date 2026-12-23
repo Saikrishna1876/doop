@@ -2,6 +2,7 @@ import { recordUndo } from '../journal.ts'
 import { store } from '../store.ts'
 import * as persist from '../db/persist.ts'
 import type { AgentTask, TaskFeedback } from '../../shared/types.ts'
+import { prepend, dropKey } from './effects.ts'
 
 /** Canvases with an unfinished task, in the table or in memory: what a Live Activity follows. */
 export async function canvasesWithOpenTasks(): Promise<Set<string>> {
@@ -17,26 +18,22 @@ export async function canvasesWithOpenTasks(): Promise<Set<string>> {
 /* not just the current status. A new status completes the previous.   */
 /* ------------------------------------------------------------------ */
 
-export const taskLog = new Map<string, AgentTask[]>()
-
-// canvasId -> tasks (newest first)
+const taskLog = new Map<string, AgentTask[]>() // canvasId -> tasks (newest first)
 
 /* A canvas's tasks and feedback are in memory while it is open: read when something first opens
    it (`loadTasks`, through store.loadContent) or first asks for them, changed there and written
    through, and dropped once it has been left alone (`evictTasks`). Changing an open canvas's never
-   waits on the database. Other modules reach them only through the exports at the end of this
-   file, each of which loads them first (`onTasks`); the `…Now` functions here assume they are
-   loaded and are never exported. */
+   waits on the database. The public actions load them first through
+   onTasks. Synchronous helpers inside the action modules assume they are loaded. */
 
 /** canvases whose tasks and feedback are in memory -> when something last asked for them */
-export const tasksUsed = new Map<string, number>()
-
+const tasksUsed = new Map<string, number>()
 const tasksReading = new Map<string, Promise<void>>()
 
 /** The canvas's tasks and feedback in memory: read from the database the first time, shared
  *  by concurrent calls, kept until the canvas is left alone. Undefined when they are in memory
  *  already (which counts as asking for them), for a caller that goes on at once when it can. */
-function tasksGate(canvasId: string): Promise<void> | undefined {
+export function tasksGate(canvasId: string): Promise<void> | undefined {
   if (tasksUsed.has(canvasId)) {
     tasksUsed.set(canvasId, Date.now())
     return undefined
@@ -80,10 +77,12 @@ function takeTasks(canvasId: string, read: { tasks: AgentTask[]; feedback: TaskF
 /** Drop the tasks and feedback of canvases `idle` passes (nobody has asked for them for a
  *  while and nothing has the canvas open), unless one of their writes has not landed. One given
  *  up is saved again from memory, which is its only copy, and the canvas waits for it. */
-function evictTasks(idle: (canvasId: string, usedAt: number) => boolean) {
+export function evictTasks(idle: (canvasId: string, usedAt: number) => boolean) {
   for (const [canvasId, usedAt] of tasksUsed) {
-    if (store.getCanvas(canvasId) && !idle(canvasId, usedAt)) continue
-    if (store.getCanvas(canvasId) && persist.taskWritesPending(canvasId)) {
+    /* a canvas deleted, or dropped from memory, lets its tasks go */
+    const open = !!store.canvasIfLoaded(canvasId)
+    if (open && !idle(canvasId, usedAt)) continue
+    if (open && persist.taskWritesPending(canvasId)) {
       const lost = persist.lostTaskWrites(canvasId)
       for (const task of tasksNow(canvasId)) if (lost.tasks.includes(task.id)) persist.saveTask(canvasId, task)
       for (const feedback of feedbackNow(canvasId))
@@ -159,13 +158,11 @@ export async function tasksOf(canvasId: string): Promise<AgentTask[]> {
 /* pull-based — the result-nudge layer is our channel into the agent). */
 /* ------------------------------------------------------------------ */
 
-export const feedbackLog = new Map<string, TaskFeedback[]>()
-
-// canvasId -> entries (newest first)
+const feedbackLog = new Map<string, TaskFeedback[]>() // canvasId -> entries (newest first)
 const FEEDBACK_LOG_CAP = 100
 
 /** A canvas's feedback, newest first, as memory holds it (`loadTasks` first). */
-function feedbackNow(canvasId: string): TaskFeedback[] {
+export function feedbackNow(canvasId: string): TaskFeedback[] {
   return feedbackLog.get(canvasId) ?? []
 }
 
@@ -212,9 +209,11 @@ export function trimTaskLog(list: AgentTask[]): AgentTask[] {
 /* so a caller cannot see an empty board because nothing loaded it.    */
 /* ------------------------------------------------------------------ */
 
-/** `run` once the canvas's tasks and feedback are in memory. */
+/** `run` once the canvas's tasks and feedback are in memory, the canvas opened first when it is
+ *  not (a job or a timer that names a canvas left idle: store.open). */
 export function onTasks<A extends unknown[], R>(run: (canvasId: string, ...args: A) => R) {
   return async (canvasId: string, ...args: A): Promise<R> => {
+    if (!store.canvasIfLoaded(canvasId)) await store.open(canvasId)
     await loadTasks(canvasId)
     return run(canvasId, ...args)
   }
@@ -222,13 +221,37 @@ export function onTasks<A extends unknown[], R>(run: (canvasId: string, ...args:
 
 /** A canvas's tasks, newest first. */
 export const tasks = onTasks(tasksNow)
-
 /** A canvas's feedback, newest first. */
 export const feedback = onTasks(feedbackNow)
-
 /** One of a canvas's tasks, by id. */
 export const task = onTasks((canvasId: string, taskId: string) => tasksNow(canvasId).find((t) => t.id === taskId))
 
-/** Wired by server/index.ts: a canvas's tasks are read with its content and let go with it
- *  (store.keepPerCanvas). */
-export const tasksKeeper = { load: tasksGate, evict: evictTasks }
+export function hydrateTaskLogs(
+  data: {
+    tasks?: Map<string, AgentTask[]>
+    feedback?: Map<string, TaskFeedback[]>
+  },
+  now: number,
+) {
+  for (const [canvasId, list] of data.tasks ?? []) {
+    taskLog.set(canvasId, list)
+    tasksUsed.set(canvasId, now)
+  }
+  for (const [canvasId, list] of data.feedback ?? []) {
+    feedbackLog.set(canvasId, list)
+    tasksUsed.set(canvasId, now)
+  }
+}
+
+export function dropTaskLogs(canvasId: string) {
+  dropKey(taskLog, canvasId)
+  dropKey(feedbackLog, canvasId)
+}
+
+export function prependTask(canvasId: string, task: AgentTask) {
+  prepend(taskLog, canvasId, task)
+}
+
+export function prependFeedback(canvasId: string, feedback: TaskFeedback) {
+  prepend(feedbackLog, canvasId, feedback)
+}

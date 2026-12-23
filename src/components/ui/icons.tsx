@@ -72,6 +72,8 @@ import {
   File,
   FileText,
   Frame,
+  Grid2x2,
+  GripVertical,
   Globe,
   Hand,
   Image,
@@ -145,6 +147,8 @@ import {
   Ruler,
   Space,
   ZoomIn,
+  Compass,
+  AppWindow,
   Rocket,
   Mail,
   Star,
@@ -311,6 +315,8 @@ export const PageIcon = icon(File)
 /** a PDF document, the Export modal's PDF destination */
 export const PdfIcon = icon(FileText)
 export const BoxIcon = icon(Square)
+export const Grid2x2Icon = icon(Grid2x2)
+export const GripVerticalIcon = icon(GripVertical)
 export const TextIcon = icon(Type)
 export const ImageIcon = icon(Image)
 export const VectorIcon = icon(PenTool)
@@ -415,7 +421,8 @@ export const ExitFullScreenIcon = icon(Minimize)
 export const MessageSquareIcon = icon(MessageSquare)
 /** draft a page: a page skeleton */
 export const LayoutTemplateIcon = icon(LayoutTemplate)
-/** image crop mode */
+export const CompassIcon = icon(Compass)
+export const AppWindowIcon = icon(AppWindow)
 
 /* the plan and upgrade surfaces */
 export const RocketIcon = icon(Rocket)

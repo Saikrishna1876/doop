@@ -3,8 +3,9 @@ import { Button } from '../components/ui/button'
 import { StatusLabel } from '../components/ui/status-label'
 import { useT } from '../lib/i18n'
 
-/** One provider's card: identity row, whatever the provider needs to say or
- *  ask in the middle, and a footer of note + actions. */
+/** One provider's card: identity row, at most two lines of status in the
+ *  middle, and a footer of note + actions. Every card is the same size, so a
+ *  provider's setup (a token, a project) goes in a modal, never in the card. */
 export function IntegrationCard({
   tile,
   name,
@@ -25,22 +26,28 @@ export function IntegrationCard({
 }) {
   const t = useT()
   return (
-    <div className="flex min-h-[150px] flex-col gap-3 rounded-panel border border-line bg-surface px-[18px] pb-4 pt-[18px] shadow-card">
+    <div className="flex h-[180px] flex-col gap-3 rounded-panel border border-line bg-surface px-[18px] pb-4 pt-[18px] shadow-card">
       <div className="flex items-center gap-[11px]">
         {tile}
-        <div className="min-w-0">
-          <div className="text-copy font-medium">{name}</div>
-          <div className="mt-0.5 truncate text-label text-ink-soft">{detail}</div>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <span className="text-copy font-medium">{name}</span>
+            {connected !== null && (
+              <StatusLabel tone={connected ? 'done' : 'muted'}>
+                {connected ? t('automations.connected') : t('automations.notConnected')}
+              </StatusLabel>
+            )}
+          </div>
+          <div className="mt-0.5 truncate text-label text-ink-soft" title={detail}>
+            {detail}
+          </div>
         </div>
-        {connected !== null && (
-          <StatusLabel tone={connected ? 'done' : 'muted'} className="ml-auto">
-            {connected ? t('automations.connected') : t('automations.notConnected')}
-          </StatusLabel>
-        )}
       </div>
-      {children}
+      {children && <div className="line-clamp-2 min-h-0 text-label">{children}</div>}
       <div className="mt-auto flex items-center gap-2">
-        <span className="flex-1 text-label text-ink-faint">{footnote}</span>
+        <span className="min-w-0 flex-1 truncate text-label text-ink-faint" title={footnote}>
+          {footnote}
+        </span>
         {actions}
       </div>
     </div>

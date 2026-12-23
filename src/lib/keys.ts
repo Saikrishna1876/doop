@@ -155,7 +155,7 @@ export function reorderShortcut(e: Chord): ReorderMove | null {
   return right ? 'forward' : 'backward'
 }
 
-/** Ctrl held, on every platform (⌃ on a Mac, as in Figma) — mid-drag, the
+/** Ctrl held, on every platform (⌃ on a Mac too) — mid-drag, the
  *  move snaps to nothing. Read while the drag runs, never at press: ⌃-click
  *  is the context menu on a Mac and the link chord elsewhere. ⌥ means
  *  duplicate on a move now, so the bypass that was its is Ctrl's. */

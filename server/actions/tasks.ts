@@ -1,8 +1,29 @@
 import { nanoid } from 'nanoid'
 import { isAgentsTask } from '../../shared/agentIdentity.ts'
-import type { Actor, AgentTask } from '../../shared/types.ts'
-import { agentTouch, edit, stored, broadcast, prepend, logActivity, resolveActor } from './effects.ts'
-import { taskLog, feedbackLog, onTasks } from './taskLog.ts'
+import { isJobWorker } from '../../shared/agents.ts'
+import { afterCommit } from '../journal.ts'
+import type { Actor, AgentTask, Frame } from '../../shared/types.ts'
+import { agentTouch, broadcast, stored, edit, logActivity, resolveActor } from './effects.ts'
+import { tasksNow, feedbackNow, onTasks, prependTask } from './taskLog.ts'
+
+/* A silent MCP agent may still be thinking. Only a timeout can leave a
+   resumable status, and only while its task is still in the canvas log. */
+const resumeUntil = new WeakMap<AgentTask, number>()
+const RESUME_MS = 10 * 60_000
+
+function latestStatus(canvasId: string, actor: Actor) {
+  return tasksNow(canvasId).find((t) => isAgentsTask(t, actor) && !t.queuedBy)
+}
+
+/** A server-side job that will never finish. Unlike a card there is nothing
+ *  to retry in place — the person starts it again — so it ends, as a failure,
+ *  with its last word saying what happened. */
+function failJob(task: AgentTask, now: number, cause: string) {
+  task.status = `${task.agentName} was interrupted by ${cause} — start it again`
+  task.failedAt = now
+  task.failureReason = task.status
+  task.endedAt = now
+}
 
 /** Say what an agent is doing next to its face, without logging a task: for
  *  work whose board cards already are the tasks (a repo import), so a failed
@@ -19,16 +40,19 @@ function setAgentStatusNow(canvasId: string, actor: Actor, status: string, optio
   const clean = status.trim()
   agentTouch(canvasId, actor, undefined, clean || null)
 
-  const list = taskLog.get(canvasId) ?? []
   /* board cards stay open until explicitly completed — a status change
      narrates work ON a card, it doesn't end it */
-  const open = list.find((t) => isAgentsTask(t, actor) && !t.endedAt && !t.queuedBy)
+  const latest = latestStatus(canvasId, actor)
+  if (latest?.endedAt) afterCommit(() => resumeUntil.delete(latest))
+  const open = latest?.endedAt ? undefined : latest
   const now = Date.now()
   const failure = options.failed && clean ? { failedAt: now, failureReason: clean, endedAt: now } : undefined
   if (open?.status === clean) {
-    /* same status re-posted: nothing new, unless it is now why the run stopped */
-    if (failure) {
-      Object.assign(edit(open), failure)
+    /* A matching inferred task is now the agent's own announcement. */
+    if (open.auto || failure) {
+      edit(open)
+      delete open.auto
+      if (failure) Object.assign(open, failure)
       stored.saveTask(canvasId, open)
       broadcast(canvasId, { type: 'task', task: open })
     }
@@ -52,7 +76,7 @@ function setAgentStatusNow(canvasId: string, actor: Actor, status: string, optio
       ...(runStartedAt ? { runStartedAt } : {}),
       ...failure,
     }
-    prepend(taskLog, canvasId, task)
+    prependTask(canvasId, task)
     stored.saveTask(canvasId, task)
     broadcast(canvasId, { type: 'task', task })
     logActivity(canvasId, actor, failure ? `stopped: ${clean}` : `is working on: ${clean}`)
@@ -79,7 +103,7 @@ function startProgressTaskNow(canvasId: string, actor: Actor, status: string, to
     startedAt: Date.now(),
     progress: { done: 0, total: Math.max(1, total) },
   }
-  prepend(taskLog, canvasId, task)
+  prependTask(canvasId, task)
   stored.saveTask(canvasId, task)
   broadcast(canvasId, { type: 'task', task })
   agentTouch(canvasId, actor, undefined, status)
@@ -95,7 +119,7 @@ function advanceProgressTaskNow(
   taskId: string,
   patch: { status?: string; done?: number; total?: number; frameId?: string },
 ) {
-  const task = (taskLog.get(canvasId) ?? []).find((t) => t.id === taskId)
+  const task = tasksNow(canvasId).find((t) => t.id === taskId)
   if (!task || task.endedAt || !task.progress) return
   edit(task)
   if (patch.status) task.status = patch.status
@@ -118,7 +142,7 @@ function progressAgent(task: AgentTask) {
 
 /** Close a progress task: done, or failed with the reason as its last word. */
 function finishProgressTaskNow(canvasId: string, taskId: string, outcome: { status: string; failed?: boolean }) {
-  const task = (taskLog.get(canvasId) ?? []).find((t) => t.id === taskId)
+  const task = tasksNow(canvasId).find((t) => t.id === taskId)
   if (!task || task.endedAt) return
   const now = Date.now()
   edit(task).status = outcome.status
@@ -137,22 +161,27 @@ function finishProgressTaskNow(canvasId: string, taskId: string, outcome: { stat
  *  sentences, so this only bounds a runaway answer. */
 const MAX_REPLY_CHARS = 4000
 
-/** Keep a run's closing words on the cards and feedback it worked on: the
- *  agent's answer in the Agents tab's chat. A later stage of a pipeline card
- *  replaces its earlier stage's answer. */
-function recordWorkReplyNow(canvasId: string, work: { cardIds: string[]; feedbackIds: string[] }, text: string) {
+/** Keep a run's closing words on the cards and feedback it worked on, with the
+ *  label of the model it ran on: the agent's answer in the Agents tab's chat.
+ *  A later stage of a pipeline card replaces its earlier stage's answer. */
+function recordWorkReplyNow(
+  canvasId: string,
+  work: { cardIds: string[]; feedbackIds: string[] },
+  text: string,
+  ranOn: string,
+) {
   const clean = text.trim()
   if (!clean) return
   const reply = clean.length > MAX_REPLY_CHARS ? `${clean.slice(0, MAX_REPLY_CHARS - 1)}…` : clean
-  for (const task of taskLog.get(canvasId) ?? []) {
+  for (const task of tasksNow(canvasId)) {
     if (!work.cardIds.includes(task.id)) continue
-    edit(task).reply = reply
+    Object.assign(edit(task), { reply, ranOn })
     stored.saveTask(canvasId, task)
     broadcast(canvasId, { type: 'task', task })
   }
-  for (const feedback of feedbackLog.get(canvasId) ?? []) {
+  for (const feedback of feedbackNow(canvasId)) {
     if (!work.feedbackIds.includes(feedback.id)) continue
-    edit(feedback).reply = reply
+    Object.assign(edit(feedback), { reply, ranOn })
     stored.saveFeedback(feedback)
     broadcast(canvasId, { type: 'feedback', feedback })
   }
@@ -160,52 +189,68 @@ function recordWorkReplyNow(canvasId: string, work: { cardIds: string[]; feedbac
 
 /** True if the agent has an explicitly announced (non-auto) task open. */
 function hasAnnouncedTaskNow(canvasId: string, actor: Actor): boolean {
-  return (taskLog.get(canvasId) ?? []).some((t) => isAgentsTask(t, actor) && !t.endedAt && !t.auto)
+  return tasksNow(canvasId).some((t) => isAgentsTask(t, actor) && !t.endedAt && !t.auto)
 }
 
 /** How many frames a task remembers — the Agents panel only ever jumps to the
  *  latest one; the rest are history for a sweeping multi-frame task. */
 const TASK_FRAMES_CAP = 20
 
-/** Note that the agent's open tasks touched a frame (most recent last), so a
- *  click on the task in the Agents panel can fly the camera there. A claimed
- *  card and a set_status task can be open side by side — both are the work. */
-export function trackTaskFrame(canvasId: string, actor: Actor, frameId: string) {
-  for (const open of taskLog.get(canvasId) ?? []) {
-    if (!isAgentsTask(open, actor) || open.endedAt) continue
-    if (open.frameIds?.at(-1) === frameId) continue
-    edit(open).frameIds = [...(open.frameIds ?? []).filter((id) => id !== frameId), frameId].slice(-TASK_FRAMES_CAP)
-    stored.saveTask(canvasId, open)
-    broadcast(canvasId, { type: 'task', task: open })
-  }
-}
+export type FrameWork = 'Designing' | 'Redesigning' | 'Tweaking' | 'continue'
 
-/* Agents that never call set_status still get a task inferred from what
-   they are visibly doing, so the Tasks panel is never silently empty. */
-export function autoTask(canvasId: string, actor: Actor, status: string, frameId: string) {
-  const list = taskLog.get(canvasId) ?? []
-  if (list.some((t) => isAgentsTask(t, actor) && !t.endedAt)) {
-    trackTaskFrame(canvasId, actor, frameId) // any open task wins — it just gains the frame
-    return
+/** Every frame write refreshes presence and can resume a timed-out announcement.
+ *  Only design work needs a task. Continuing a reveal never starts another one. */
+export function recordFrameWork(frame: Frame, actor: Actor, work?: FrameWork) {
+  if (actor.kind !== 'agent') return
+  const { canvasId, id: frameId } = frame
+  const latest = actor.agentKey ? latestStatus(canvasId, actor) : undefined
+  if (latest?.endedAt && Date.now() < (resumeUntil.get(latest) ?? 0)) {
+    edit(latest)
+    delete latest.endedAt
+    noteFrame(canvasId, latest, frameId)
+    afterCommit(() => {
+      resumeUntil.delete(latest)
+      if (!latest.endedAt) agentTouch(canvasId, actor, latest.frameIds?.at(-1), latest.status)
+    })
+  } else agentTouch(canvasId, actor, frameId)
+  if (!work) return
+
+  /* A claimed card and an announcement can be open side by side.
+     Clicking either in the Agents panel should go to this frame. */
+  let hasTask = false
+  for (const open of tasksNow(canvasId)) {
+    if (!isAgentsTask(open, actor) || open.endedAt) continue
+    hasTask = true
+    if (open.frameIds?.at(-1) === frameId) continue
+    edit(open)
+    noteFrame(canvasId, open, frameId)
   }
+  if (hasTask || work === 'continue') return
+
   const task: AgentTask = {
     id: nanoid(8),
     agentName: actor.name,
     ...(actor.agentKey ? { agentKey: actor.agentKey } : {}),
     owner: actor.owner,
     color: actor.color,
-    status,
+    status: `${work} “${frame.name}”`,
     startedAt: Date.now(),
     auto: true,
     frameIds: [frameId],
   }
-  prepend(taskLog, canvasId, task)
+  prependTask(canvasId, task)
+  stored.saveTask(canvasId, task)
+  broadcast(canvasId, { type: 'task', task })
+}
+
+function noteFrame(canvasId: string, task: AgentTask, frameId: string) {
+  task.frameIds = [...(task.frameIds ?? []).filter((id) => id !== frameId), frameId].slice(-TASK_FRAMES_CAP)
   stored.saveTask(canvasId, task)
   broadcast(canvasId, { type: 'task', task })
 }
 
 export function endAutoTask(canvasId: string, actor: Actor) {
-  const open = (taskLog.get(canvasId) ?? []).find((t) => isAgentsTask(t, actor) && !t.endedAt && t.auto)
+  const open = tasksNow(canvasId).find((t) => isAgentsTask(t, actor) && !t.endedAt && t.auto)
   if (open) {
     edit(open).endedAt = Date.now()
     stored.saveTask(canvasId, open)
@@ -215,9 +260,9 @@ export function endAutoTask(canvasId: string, actor: Actor) {
 
 /** Close an agent's open tasks, e.g. when its presence expires. Only that
  *  agent's: another one sharing its name keeps working. */
-function endAgentTasksNow(canvasId: string, agent: Pick<Actor, 'name' | 'agentKey'>) {
+function endAgentTasksNow(canvasId: string, agent: Pick<Actor, 'name' | 'agentKey'>, lastSeen?: number) {
   const agentName = agent.name
-  for (const t of taskLog.get(canvasId) ?? []) {
+  for (const t of tasksNow(canvasId)) {
     if (isAgentsTask(t, agent) && !t.endedAt) {
       if (t.queuedBy && t.failedAt) continue
       edit(t)
@@ -225,8 +270,13 @@ function endAgentTasksNow(canvasId: string, agent: Pick<Actor, 'name' | 'agentKe
         /* Interrupted cards pause for a human decision; never auto-retry. */
         t.failedAt = Date.now()
         t.failureReason = `${agentName} disconnected before finishing. Retry when you are ready.`
+      } else if (isJobWorker(t.agentName)) {
+        /* a job that went silent past the presence window has stalled */
+        failJob(t, Date.now(), 'a stalled job')
       } else {
         t.endedAt = Date.now()
+        if (lastSeen !== undefined && t.agentKey && !t.auto && !t.failedAt && !t.progress)
+          resumeUntil.set(t, lastSeen + RESUME_MS)
       }
       stored.saveTask(canvasId, t)
       broadcast(canvasId, { type: 'task', task: t })
@@ -235,15 +285,10 @@ function endAgentTasksNow(canvasId: string, agent: Pick<Actor, 'name' | 'agentKe
 }
 
 export const setAgentStatus = onTasks(setAgentStatusNow)
-
 export const startProgressTask = onTasks(startProgressTaskNow)
-
 export const advanceProgressTask = onTasks(advanceProgressTaskNow)
-
 export const finishProgressTask = onTasks(finishProgressTaskNow)
 
 export const recordWorkReply = onTasks(recordWorkReplyNow)
-
 export const hasAnnouncedTask = onTasks(hasAnnouncedTaskNow)
-
 export const endAgentTasks = onTasks(endAgentTasksNow)

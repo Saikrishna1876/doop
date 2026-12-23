@@ -32,18 +32,25 @@ data class ServerAddress(val url: HttpUrl) {
 data class Frame(val id: String, val canvasId: String, val name: String, val x: Float, val y: Float,
     val width: Float, val height: Float, val html: String, val pageId: String? = null,
     val hidden: Boolean = false, val locked: Boolean = false, val updatedAt: Long = 0,
-    val z: Double? = null, val rotation: Double? = null) {
+    val z: Double? = null, val rotation: Double? = null, val rendered: Long = 0,
+    val content: FrameContent = FrameContent.Ready) {
+    val editableDocument get() = content == FrameContent.Ready
+    val hasPreview get() = editableDocument || content == FrameContent.Snapshot
+    fun withoutView() = if (content == FrameContent.Pending) this else copy(html = "", content = FrameContent.Pending)
+    fun requireDocument() = check(editableDocument) { "Wait for the editable frame to load." }
     fun body() = obj("name" to name, "x" to x, "y" to y, "width" to width, "height" to height,
-        "html" to html, "hidden" to hidden, "locked" to locked).apply {
+        "hidden" to hidden, "locked" to locked).apply {
+        if (editableDocument) put("html",html)
         pageId?.let { put("pageId", it) }; z?.let { put("z", it) }; rotation?.let { put("rotation", it) }
     }
-    fun json() = body().put("id", id).put("canvasId", canvasId).put("updatedAt", updatedAt)
+    fun json() = body().put("id", id).put("canvasId", canvasId).put("updatedAt", updatedAt).put("rendered",rendered)
     companion object {
         fun parse(o: JSONObject) = Frame(o.getString("id"), o.optString("canvasId"), o.optString("name", "Untitled frame"),
             o.optDouble("x", 0.0).toFloat(), o.optDouble("y", 0.0).toFloat(),
             o.getDouble("width").toFloat(), o.getDouble("height").toFloat(), o.optString("html"),
             o.string("pageId"), o.optBoolean("hidden"), o.optBoolean("locked"), o.optLong("updatedAt"),
-            if(o.isNull("z")) null else o.getDouble("z"), if(o.isNull("rotation")) null else o.getDouble("rotation")).also {
+            if(o.isNull("z")) null else o.getDouble("z"), if(o.isNull("rotation")) null else o.getDouble("rotation"),
+            o.optLong("rendered"), if (o.isNull("html")) FrameContent.Pending else FrameContent.Ready).also {
             require(it.width.isFinite() && it.height.isFinite() && it.width in 1f..10000f && it.height in 1f..10000f && it.x.isFinite() && it.y.isFinite()) { "Invalid frame dimensions" }
         }
     }

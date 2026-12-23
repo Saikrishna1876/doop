@@ -112,6 +112,24 @@ async function pagesInMemory(): Promise<number> {
   return ((await (await fetch(`${server.base}/healthz/store`)).json()) as { pages: number }).pages
 }
 
+it('loads only the pages requested by a matching canvas route', async () => {
+  const base = `/api/canvases/${canvas.id}`
+  await expect.poll(pagesInMemory, { timeout: 10_000, interval: 250 }).toBe(0)
+  expect((await owner.get(`${base}/members/`)).status).toBe(200)
+  expect((await owner.get(`${base}/unknown-route`)).status).toBe(404)
+  expect((await owner.req(`${base}/activity`, { method: 'HEAD' })).status).toBe(200)
+  expect(await pagesInMemory()).toBe(0)
+
+  const stack = await owner.put(`${base}/stack`, { frames: [{ id: onOther.id, z: 2 }] })
+  expect(stack.status).toBe(200)
+  expect(await pagesInMemory()).toBe(1)
+
+  const whole = await owner.get(base)
+  expect(whole.status).toBe(200)
+  expect(await pagesInMemory()).toBe(2)
+  await expect.poll(pagesInMemory, { timeout: 10_000, interval: 250 }).toBe(0)
+}, 30_000)
+
 it('sends the HTML of the opening page only, then reads another page on page:load', async () => {
   const room = new Room({ pageId: other.id })
   try {
@@ -128,6 +146,18 @@ it('sends the HTML of the opening page only, then reads another page on page:loa
     expect(page.pageId).toBe(home.id)
     expect(framesOf(page.frames)).toEqual({ 'Home card': '<p>home</p>' })
     expect(await pagesInMemory()).toBe(2)
+  } finally {
+    room.close()
+  }
+})
+
+it('ignores actor reads on a canvas not kept in an actor: the room sends the HTML as before', async () => {
+  const room = new Room({ pageId: other.id, actorReads: true, composesFrames: true } as { pageId: string })
+  try {
+    const init = await room.next('init')
+    expect(init.actorReads).toBeUndefined()
+    expect(init.loadedPageIds).toEqual([other.id])
+    expect(framesOf(init.canvas.frames)).toMatchObject({ 'Other card': '<p>other</p>' })
   } finally {
     room.close()
   }

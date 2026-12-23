@@ -1,4 +1,4 @@
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
 import { TOOL_SHAPES } from '../../agentToolShapes.ts'
 import { isImportWriteFailure } from '../../canvasWrites.ts'
@@ -7,13 +7,13 @@ import { createImportedWebpageFrame } from '../../webpageImport.ts'
 import { normalizeImportUrl } from '../../importer.ts'
 import { websiteAccessErrorMessage } from '../../websiteAccess.ts'
 import { frameSummary } from '../../canvasOverview.ts'
-import { type ToolContext, agentName } from '../context.ts'
-import { searches, imports } from '../rateLimits.ts'
 import { err } from '../responses.ts'
-export function registerImportsTools(
-  server: McpServer,
-  { actorFrom, canvasFor, noCanvas, withFeedback, withStatusNudge, previewMeta, withPreview, ownerId }: ToolContext,
-) {
+import { searches, imports } from '../rateLimits.ts'
+import { agentName, type ToolContext } from '../context.ts'
+
+export function registerWebsiteTools(server: McpServer, ctx: ToolContext): void {
+  const { ownerId, actorFrom, canvasFor, noCanvas, withFeedback, withStatusNudge, previewMeta, withPreview } = ctx
+
   server.registerTool(
     'view_website',
     {

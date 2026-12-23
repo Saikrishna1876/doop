@@ -6,11 +6,20 @@ import type { Frame } from '../shared/types.ts'
 import { placeInHead } from '../shared/htmlSlots.ts'
 import { composedHtml, isWholeDocument } from './frameCompose.ts'
 import { guardPublicPageRequests } from './publicUrl.ts'
+import { isSignedLinkUrl } from './storage.ts'
 import { withHostedIcons } from './iconProxy.ts'
 import { withHostedPhotos } from './photoProxy.ts'
 import { DEFAULT_CAPTURE_DELAY_MS, designPx, renderedHeight } from './renderLimits.ts'
 import { LayerNotFoundError } from './layerExport.ts'
 import { settleFonts } from './renderFonts.ts'
+import {
+  canCarrySettleMarker,
+  createQuickScreenshots,
+  finishAnimationsInPage,
+  quickScreenshotEndpoint,
+  type QuickScreenshotStatus,
+  type QuickShot,
+} from './quickScreenshot.ts'
 import {
   createRenderer,
   remoteConnectFailure,
@@ -18,6 +27,7 @@ import {
   type PageOptions,
   type RenderPage,
   type RendererStatus,
+  type RendererTuning,
 } from './renderBrowser.ts'
 
 /**
@@ -70,9 +80,16 @@ function findBrowser(): string {
  *  for its DevTools endpoint (puppeteer's default, 30s, unless given);
  *  `protocolTimeout` bounds every DevTools command (puppeteer's 180s unless
  *  given). */
-export function launchBrowser(timeout?: number, protocolTimeout?: number): Promise<Browser> {
+export function launchBrowser(
+  timeout?: number,
+  protocolTimeout?: number,
+  { handleSignals = true } = {},
+): Promise<Browser> {
   return puppeteer.launch({
     executablePath: findBrowser(),
+    handleSIGINT: handleSignals,
+    handleSIGTERM: handleSignals,
+    handleSIGHUP: handleSignals,
     headless: true,
     timeout,
     protocolTimeout,
@@ -85,6 +102,10 @@ export function launchBrowser(timeout?: number, protocolTimeout?: number): Promi
       '--hide-scrollbars',
       /* containers: no user namespaces for the sandbox, tiny /dev/shm */
       ...(env.CHROME_NO_SANDBOX ? ['--no-sandbox', '--disable-dev-shm-usage'] : []),
+      /* macOS: headless Chrome rasterizes on the GPU there, and its gradient dithering is not repeatable (the same page
+         drawn twice can differ by one level in a band of pixels). Raster on the CPU, as a Linux server does, so a
+         render is the same every time. */
+      ...(process.platform === 'darwin' ? ['--disable-gpu-rasterization'] : []),
     ],
   })
 }
@@ -96,9 +117,16 @@ const PROTOCOL_TIMEOUT_MS = 60_000
 /** One render attempt, page open to encoded bytes. */
 const RENDER_TIMEOUT_MS = 45_000
 
+/* screenshot-endpoint requests in flight at once: sixteen heavy ones at once
+   took 6.6s between them, and the provider allows 30 requests a second */
+const QUICK_AT_ONCE = 16
+
 /* a remote session is billed while it is open: close it this long after its
-   last page, well inside the provider's own idle timeout (Cloudflare: 60s) */
-const REMOTE_IDLE_CLOSE_MS = 30_000
+   last page. At 30s the wait was most of the bill: seven looks in eight found
+   a browser open with no page, and a page every 20s kept one open all day. A
+   new session costs the next page 0.35 to 2s, so the wait only has to cover
+   the calls an agent makes back to back. */
+const REMOTE_IDLE_CLOSE_MS = 5_000
 const REMOTE_CONNECT_TIMEOUT_MS = 30_000
 /* closing a heavy page's context is a round trip that waits on the page's
    teardown: a remote one took over 5s after a full website import */
@@ -133,25 +161,67 @@ function idleTuning(): { idleCloseMs?: number; closeTimeoutMs?: number } {
   return env.RENDER_IDLE_CLOSE_MS > 0 ? { idleCloseMs: env.RENDER_IDLE_CLOSE_MS } : {}
 }
 
+/* Cloudflare starts three browsers a second for an account; the window is a
+   little longer than a second because the launches are counted where they
+   arrive, not where they leave */
+const REMOTE_LAUNCHES_PER_WINDOW = 3
+const REMOTE_LAUNCH_WINDOW_MS = 1_250
+
+const renderConcurrency = Math.max(1, env.RENDER_CONCURRENCY)
+
+/* A local Chromium is one browser holding every page: each further launch is
+   another 350 MB. A remote session captures its pages one after another and
+   takes them all down when it stalls, so each page gets a session of its own;
+   connecting one takes a second or two and a warm one is taken first. */
+function poolTuning(): Pick<
+  RendererTuning,
+  'maxBrowsers' | 'maxPagesPerBrowserAtOnce' | 'maxLaunchesPerWindow' | 'launchWindowMs'
+> {
+  const maxBrowsers = env.RENDER_MAX_BROWSERS || (remoteBrowserUrl ? renderConcurrency : 1)
+  return {
+    maxBrowsers,
+    maxPagesPerBrowserAtOnce: env.RENDER_PAGES_PER_BROWSER || Math.ceil(renderConcurrency / maxBrowsers),
+    maxLaunchesPerWindow: remoteBrowserUrl ? REMOTE_LAUNCHES_PER_WINDOW : undefined,
+    launchWindowMs: REMOTE_LAUNCH_WINDOW_MS,
+  }
+}
+
 const renderer = createRenderer({
   launch: () =>
     remoteBrowserUrl
       ? connectRemoteBrowser(remoteBrowserUrl, env.REMOTE_BROWSER_TOKEN)
       : launchBrowser(undefined, PROTOCOL_TIMEOUT_MS),
   tuning: {
-    maxConcurrent: Math.max(1, env.RENDER_CONCURRENCY),
+    maxConcurrent: renderConcurrency,
+    ...poolTuning(),
     ...idleTuning(),
   },
 })
 
-/** The live shared browser, launched if need be. */
+/** A live shared browser, launched if there is none. */
 export function getBrowser(): Promise<Browser> {
   return renderer.browser()
 }
 
+/* Whole-frame screenshots as single requests to the provider's screenshot
+   endpoint, off the sessions (quickScreenshot.ts). Only for a hosted browser
+   that fetches a frame's public resources itself, as the endpoint does. */
+const quickEndpoint =
+  env.RENDER_QUICK_SCREENSHOTS && env.REMOTE_BROWSER_ISOLATED ? quickScreenshotEndpoint(remoteBrowserUrl) : null
+const quick =
+  quickEndpoint && env.REMOTE_BROWSER_TOKEN
+    ? createQuickScreenshots({
+        endpoint: quickEndpoint,
+        token: env.REMOTE_BROWSER_TOKEN,
+        /* past this a render takes a session's place in the gate's queue */
+        maxAtOnce: QUICK_AT_ONCE,
+        timeoutMs: RENDER_TIMEOUT_MS,
+      })
+    : null
+
 /** Counters for logs and health checks. */
-export function rendererStatus(): RendererStatus {
-  return renderer.status()
+export function rendererStatus(): RendererStatus & { quick?: QuickScreenshotStatus } {
+  return quick ? { ...renderer.status(), quick: quick.status() } : renderer.status()
 }
 
 export type IsolatedPage = Pick<RenderPage, 'page' | 'close'>
@@ -183,28 +253,8 @@ function renderDocument(frame: Frame): string {
   return isWholeDocument(frame) ? frame.html : composedHtml(frame.canvasId, frame.html)
 }
 
-/** A viewport of the frame's design px, whole and at least 1 each way. */
-export function frameViewport(width: number, height: number, deviceScaleFactor = 1) {
-  return { width: designPx(width), height: designPx(height), deviceScaleFactor }
-}
-
-async function loadFrameInto(
-  page: Page,
-  frame: Frame,
-  { fitting = false, delayMs = DEFAULT_CAPTURE_DELAY_MS }: { fitting?: boolean; delayMs?: number } = {},
-): Promise<void> {
-  const assetOrigin = new URL(env.BETTER_AUTH_URL).origin
-  await guardPublicPageRequests(page, {
-    allowUrl: (url) =>
-      (url.origin === assetOrigin && /^\/(?:a|icons|photos)\//.test(url.pathname)) ||
-      /* webfonts referenced by imported frames (imports request the
-         source design's families from Google Fonts) */
-      url.origin === 'https://fonts.googleapis.com' ||
-      url.origin === 'https://fonts.gstatic.com',
-  })
-  /* A viewport does not need to span an entire imported landing page for
-     layout/computed-style inspection; full-page content remains in the DOM. */
-  await page.setViewport(frameViewport(frame.width, fitting ? frame.height : Math.min(frame.height, 4000)))
+/** The frame's document as a renderer loads it on a blank page. */
+function frameDocument(frame: Frame): string {
   /* setContent leaves the page on about:blank, where the relative /a/...
      asset URLs of imported frames resolve nowhere. In the app an iframe
      inherits the page origin; here a <base> stands in for it — unless the
@@ -213,10 +263,36 @@ async function loadFrameInto(
   /* the editor morphs every design into a standards-mode document (FRAME_BOOTSTRAP in
      src/lib/frameRuntime.ts), so a design without a doctype renders the same way here */
   if (!/^\s*<!doctype/i.test(html)) html = `<!doctype html>${html}`
-  if (!/<base\s/i.test(html)) {
-    const baseTag = `<base href="${assetOrigin.replace(/"/g, '&quot;')}/">`
-    html = placeInHead(html, baseTag)
-  }
+  if (/<base\s/i.test(html)) return html
+  const assetOrigin = new URL(env.BETTER_AUTH_URL).origin
+  return placeInHead(html, `<base href="${assetOrigin.replace(/"/g, '&quot;')}/">`)
+}
+
+/** A viewport of the frame's design px, whole and at least 1 each way. */
+export function frameViewport(width: number, height: number, deviceScaleFactor = 1) {
+  return { width: designPx(width), height: designPx(height), deviceScaleFactor }
+}
+
+async function loadFrameInto(
+  page: Page,
+  frame: Frame,
+  fitting = false,
+  delayMs = DEFAULT_CAPTURE_DELAY_MS,
+): Promise<void> {
+  const assetOrigin = new URL(env.BETTER_AUTH_URL).origin
+  await guardPublicPageRequests(page, {
+    allowUrl: (url) =>
+      (url.origin === assetOrigin && /^\/(?:a|icons|photos)\//.test(url.pathname)) ||
+      /* where /a/ redirects to with ASSET_REDIRECTS: the same uploads, so no stranger's size limits */
+      isSignedLinkUrl(url) ||
+      /* webfonts referenced by imported frames */
+      url.origin === 'https://fonts.googleapis.com' ||
+      url.origin === 'https://fonts.gstatic.com',
+  })
+  /* A viewport does not need to span an entire imported landing page for
+     layout/computed-style inspection; full-page content remains in the DOM. */
+  await page.setViewport(frameViewport(frame.width, fitting ? frame.height : Math.min(frame.height, 4000)))
+  const html = frameDocument(frame)
   try {
     await page.setContent(html, {
       waitUntil: 'load',
@@ -230,7 +306,7 @@ async function loadFrameInto(
      without this a capture intermittently shows the fallback fonts */
   const fonts = await settleFonts(page.mainFrame())
   if (fitting && fonts !== 'loaded') throw new Error('Fonts did not settle while fitting the frame.')
-  if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs))
+  await new Promise((resolve) => setTimeout(resolve, delayMs))
 }
 
 export interface FrameInspection {
@@ -712,7 +788,7 @@ const FOLLOW_PROBE_PX = 200
  *  design out. */
 export function measureContent<T>(frame: Frame, settle: (probe: ContentProbe) => Promise<T>): Promise<T> {
   return renderer.withPage('measuring the frame', RENDER_TIMEOUT_MS, async (page) => {
-    await loadFrameInto(page, frame, { fitting: true })
+    await loadFrameInto(page, frame, true)
     let released: { width: number; rule: string } | undefined
     const layOut = async (width: number, height: number, release: boolean) => {
       await page.evaluate(holdRelease, release, released?.rule ?? '')
@@ -756,7 +832,7 @@ function documentOverflow() {
  * are installed. The search page has already released its renderer slot. */
 export function freshFrameOverflow(frame: Frame) {
   return renderer.withPage('verifying the fitted frame', RENDER_TIMEOUT_MS, async (page) => {
-    await loadFrameInto(page, frame, { fitting: true })
+    await loadFrameInto(page, frame, true)
     await page.evaluate(settleDocument)
     return page.evaluate(documentOverflow)
   })
@@ -931,6 +1007,9 @@ function contentExtent(hug: boolean, rule: string): ContentExtent {
 }
 
 export interface RenderOptions extends PageOptions {
+  delayMs?: number
+  /** Agent checks show the end of one-shot animations. */
+  finishAnimations?: boolean
   type?: 'png' | 'jpeg'
   quality?: number
   maxHeight?: number
@@ -944,20 +1023,54 @@ export function renderFrame(
   frame: Frame,
   /* output pixel density — fractional values downscale huge frames */
   scale: number = 1,
-  opts: RenderOptions & { delayMs?: number } = {},
+  opts: RenderOptions = {},
 ): Promise<Buffer> {
-  return renderer.withPage(
-    'rendering the frame',
-    RENDER_TIMEOUT_MS,
-    async (page) => {
-      await loadFrameInto(page, frame, { delayMs: opts.delayMs })
-      return screenshotOn(page, frame, scale, opts)
-    },
-    { priority: opts.priority },
-  )
+  const onSession = () =>
+    renderer.withPage(
+      'rendering the frame',
+      RENDER_TIMEOUT_MS,
+      async (page) => {
+        await loadFrameInto(page, frame, false, opts.delayMs)
+        return screenshotOn(page, frame, scale, opts)
+      },
+      { priority: opts.priority },
+    )
+  /* a layer's box is measured in the page, which the endpoint cannot do */
+  if (!quick || opts.layer || !quick.hasRoom()) return onSession()
+  const shot = quickShot(frame, scale, opts)
+  if (!canCarrySettleMarker(shot.html)) return onSession()
+  return quick.capture(shot).catch((error: unknown) => {
+    console.warn(`[renderer] screenshot endpoint failed, rendering on a session: ${errorText(error)}`)
+    return onSession()
+  })
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** The whole-frame capture `screenshotOn` takes, as one request: the viewport
+ *  spans the frame, and the pixel budget bounds only the captured image. */
+function quickShot(frame: Frame, scale: number, opts: RenderOptions): QuickShot {
+  const width = designPx(frame.width)
+  const fullHeight = designPx(frame.height)
+  const height = renderedHeight(frame, scale, opts.maxHeight)
+  return {
+    html: frameDocument(frame),
+    finishAnimations: opts.finishAnimations,
+    delayMs: opts.delayMs,
+    width,
+    height: fullHeight,
+    scale,
+    type: opts.type ?? 'png',
+    quality: opts.quality,
+    ...(height < fullHeight ? { clip: { x: 0, y: 0, width, height } } : {}),
+  }
 }
 
 export interface GrownRender<T> {
+  /** A partial render may be useful to an agent but should never become a saved preview. */
+  incomplete?: boolean
   image: Buffer
   /** the frame at the size it was rendered at */
   frame: Frame
@@ -975,19 +1088,42 @@ export function renderGrown<T extends { scale: number; opts?: RenderOptions }>(
   frame: Frame,
   maxSide: number,
   choose: (grown: Frame) => T,
+  options?: PageOptions,
 ): Promise<GrownRender<T>> {
-  return renderer.withPage('rendering the frame', RENDER_TIMEOUT_MS, async (page) => {
-    await loadFrameInto(page, frame)
-    const laidOut = await page.evaluate(() => ({
-      width: document.documentElement.scrollWidth,
-      height: document.documentElement.scrollHeight,
-    }))
-    const grow = (floor: number, size: number) => Math.max(floor, Math.min(size, maxSide))
-    const grown = { ...frame, width: grow(frame.width, laidOut.width), height: grow(frame.height, laidOut.height) }
-    const choice = choose(grown)
-    const image = await screenshotOn(page, grown, choice.scale, choice.opts ?? {})
-    return { image, frame: grown, laidOut, choice }
-  })
+  return renderer.withPage(
+    'rendering the frame',
+    RENDER_TIMEOUT_MS,
+    async (page) => {
+      // CSS backgrounds and linked styles never appear in document.images.
+      // HTTP failures still fire requestfinished. Watch both error paths until
+      // capture because resizing the sheet can also start a new font request.
+      let failedResource = false
+      const visual = new Set(['image', 'stylesheet', 'font'])
+      page.on('requestfailed', (request) => {
+        if (visual.has(request.resourceType())) failedResource = true
+      })
+      page.on('response', (response) => {
+        if (response.status() >= 400 && visual.has(response.request().resourceType())) failedResource = true
+      })
+      await loadFrameInto(page, frame)
+      const { laidOut, incomplete } = await page.evaluate(() => ({
+        laidOut: { width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight },
+        incomplete:
+          document.readyState !== 'complete' ||
+          document.fonts.status === 'loading' ||
+          [...document.fonts].some((face) => face.status === 'error') ||
+          [...document.images].some(
+            (img) => !!(img.currentSrc || img.getAttribute('src')) && (!img.complete || !img.naturalWidth),
+          ),
+      }))
+      const grow = (floor: number, size: number) => Math.max(floor, Math.min(size, maxSide))
+      const grown = { ...frame, width: grow(frame.width, laidOut.width), height: grow(frame.height, laidOut.height) }
+      const choice = choose(grown)
+      const image = await screenshotOn(page, grown, choice.scale, choice.opts ?? {})
+      return { image, frame: grown, laidOut, choice, incomplete: incomplete || failedResource }
+    },
+    options,
+  )
 }
 
 interface Clip {
@@ -1043,6 +1179,7 @@ async function screenshotOn(page: Page, frame: Frame, scale: number, opts: Rende
   await page.setViewport(frameViewport(width, fullHeight, scale))
   /* the new viewport can switch media queries onto faces not yet requested */
   await settleFonts(page.mainFrame())
+  if (opts.finishAnimations) await page.evaluate(finishAnimationsInPage).catch(() => {})
   const type = opts.type ?? 'png'
   const clip = opts.layer
     ? await layerClip(page, opts.layer, frame, scale)
@@ -1051,6 +1188,9 @@ async function screenshotOn(page: Page, frame: Frame, scale: number, opts: Rende
       : undefined
   const buf = await page.screenshot({
     type,
+    /* A clip already fits inside this viewport. Letting Chrome resize it for
+       the crop can restart a height-dependent animation after we finished it. */
+    ...(opts.finishAnimations && clip ? { captureBeyondViewport: false } : {}),
     ...(type === 'jpeg' ? { quality: opts.quality ?? 90 } : {}),
     ...(clip ? { clip } : {}),
   })

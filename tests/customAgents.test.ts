@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { ElementComment, TaskFeedback } from '../shared/types.ts'
+import { optionalJobWorkers } from '../shared/optionalExtensions.ts'
 import type { CustomAgent } from '../shared/customAgents.ts'
 
 /* the queue mirrors every claim into Postgres; only which items it claims
    matters here */
 vi.mock('../server/db/persist.ts', () => ({
+  readCanvas: async () => undefined,
   readTasks: async () => ({ tasks: [], feedback: [] }),
   saveTask: () => {},
   saveFeedback: () => {},
@@ -64,6 +66,8 @@ describe('parseCustomAgentInput', () => {
     for (const handle of ['doop', 'copy', 'uxlead', 'usability', 'a11y'])
       expect(parseCustomAgentInput({ ...valid, handle })).toMatchObject({ ok: false })
     expect(parseCustomAgentInput({ ...valid, name: 'copywriter' })).toMatchObject({ ok: false })
+    for (const name of ['Storybook import', ...optionalJobWorkers])
+      expect(parseCustomAgentInput({ ...valid, name: name.toLowerCase() })).toMatchObject({ ok: false })
   })
 
   it('refuses malformed fields', () => {

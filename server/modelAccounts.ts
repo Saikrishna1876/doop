@@ -4,6 +4,7 @@ import http from 'node:http'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { and, asc, eq, getTableColumns, isNull, like, sql } from 'drizzle-orm'
 import { db } from './db/index.ts'
+import { capture } from './analytics.ts'
 import { modelAccounts } from './db/schema.ts'
 import {
   DEEPSEEK_MODELS,
@@ -545,6 +546,7 @@ async function save(account: Omit<ModelAccount, 'connectedAt' | 'enabled'>): Pro
         updatedAt: row.updatedAt,
       },
     })
+  capture(row.userId, 'agent_connected', { kind: row.kind })
   if (account.kind === 'mistral-sub') clearLechatCatalog(account.userId)
 }
 

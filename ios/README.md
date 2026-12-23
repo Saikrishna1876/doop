@@ -7,7 +7,7 @@ HTML/CSS engine (Stylo + Taffy + Parley), compiled into the app as a static libr
 
 ## Architecture
 
-- **SwiftUI**: email/password sign-in and registration, Google / Microsoft / SSO and native
+- **SwiftUI**: email/password sign-in and registration, Google / Microsoft / GitHub / SSO and native
   Sign in with Apple (whichever the server advertises on `/api/oidc-config`), canvas library, search,
   workspace filtering, canvas creation/rename/duplicate/delete, navigation,
   account/server settings, frame list and properties, frame and element comments,
@@ -199,7 +199,7 @@ HTTPS self-hosted origin. Native session cookies persist; the client can also im
 an existing WKWebView login for the selected host. Passwords are never saved by the app.
 Cookies follow normal domain/path scoping, not port isolation.
 
-Google, Microsoft and SSO sign-in reuse the desktop app's browser handoff
+Google, Microsoft, GitHub and SSO sign-in reuse the desktop app's browser handoff
 (`src/lib/desktopAuth.ts`): the app opens `/desktop/signin` in an
 `ASWebAuthenticationSession`, the provider round trip runs there, and the handoff page
 returns a one-time token over `doop://auth`, which the app redeems for its session cookie
@@ -299,10 +299,10 @@ fallback and inline SVG `<pattern>` fills.
 
 ## Run
 
-1. Open `ios/Doop.xcodeproj` in Xcode.
+1. Open `ios/Doop.xcodeproj` in Xcode 27.1 or newer for full iPhone Duo support.
 2. Select **Doop** and an iPhone or iPad simulator, then Run. The first build compiles
    the Rust library (a few minutes); later builds are incremental.
-3. Sign in with your Doop email and password, or choose another server in Settings.
+3. Sign in with your Doop email and password or a provider offered by the server. You can switch servers in Settings.
 4. For a physical device, set your development team and registered bundle identifier
    under Signing & Capabilities.
 
@@ -313,6 +313,11 @@ xcrun simctl launch booted design.doop.ios -serverOrigin https://localhost:18443
 ```
 
 ## Validation
+
+The [iPhone Duo layout](https://developer.apple.com/iphone-duo/prepare/) depends on the SDK
+linked into the app. SDK 26.x centers the app in a phone-sized window. SDK 27.0 leaves
+space for the status bar. CI checks the simulator app and the release archive for SDK
+27.1 or newer so the canvas can extend behind the side rail. The deployment target stays at iOS 16.2.
 
 ```sh
 swift run --package-path ios DoopCoreChecks
@@ -371,8 +376,6 @@ exists only on the local dev database.
 
 ## Remaining work
 
-- Native SSO needs a browser authentication session plus a secure server callback /
-  single-use session exchange. Email/password is the implemented sign-in path.
 - Model-account setup currently opens Doop's account settings in the system browser.
 - Comment threads can be replied to natively; resolving still happens on the web.
 - Frames that depend on scripts render as static HTML. A per-frame WebKit fallback

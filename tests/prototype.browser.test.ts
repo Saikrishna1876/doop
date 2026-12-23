@@ -1813,7 +1813,7 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
       expect(await page.$eval('[aria-label="Back"]', (b) => (b as HTMLButtonElement).disabled)).toBe(true)
     })
 
-    it("shows the screen's threads as pins in comment mode", async () => {
+    it("shows the screen's comment pins and dismisses an open thread outside it", async () => {
       const comment: ElementComment = {
         id: 'k1',
         canvasId: 'c',
@@ -1836,12 +1836,33 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
         comment,
       )
       await screen('home')
-      expect(await page.$('[title^="Ana: Too tight"]')).toBeNull()
+      const pin = '[aria-label="Ana: Too tight"]'
+      const popover = '[data-comment-popover]'
+      expect(await page.$(pin)).toBeNull()
       await page.click('[data-proto-comments]')
-      const pin = await page.waitForSelector('[title^="Ana: Too tight"]')
-      await pin!.click()
-      await page.waitForFunction(() => document.body.textContent?.includes('Too tight'))
-      expect(await page.$('[data-comment-popover]')).not.toBeNull()
+      await (await page.waitForSelector(pin))!.click()
+      await page.waitForSelector(popover, { visible: true })
+      await page.click('[data-proto-bar]')
+      await page.waitForSelector(popover, { hidden: true })
+
+      await page.click(pin)
+      await page.keyboard.press('Escape')
+      await page.waitForSelector(popover, { hidden: true, timeout: 1_500 })
+      await page.click(pin)
+      await page.focus(`${popover} textarea`)
+      await page.keyboard.press('Escape')
+      await page.waitForSelector(popover, { hidden: true })
+      expect(await page.evaluate((pin) => document.activeElement?.matches(pin), pin)).toBe(true)
+      await page.click(pin)
+      await page.waitForSelector(popover, { visible: true })
+      const { x, y } = await page.$eval('[data-proto-comment-surface]', (el) => {
+        const rect = el.getBoundingClientRect()
+        return { x: rect.left + 25, y: rect.top + 50 }
+      })
+      await page.mouse.click(x, y)
+      await page.waitForSelector(popover, { hidden: true })
+      await page.mouse.click(x, y)
+      await page.waitForSelector('textarea', { visible: true })
     })
   })
   describe('returning to a screen', () => {

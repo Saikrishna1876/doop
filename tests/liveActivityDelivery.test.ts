@@ -19,9 +19,24 @@ vi.mock('../server/db/index.ts', () => ({
     return rig.db
   },
 }))
-/* `allCanvases` stands for the canvases with an unfinished task, the ones starts look at */
+/* `allCanvases` stands for the canvases with an unfinished task, the ones starts look at. None is in
+   memory, and the timer reads their names from their rows instead of opening them */
 vi.mock('../server/store.ts', () => ({
-  store: { getCanvas: (id: string) => rig.allCanvases().find((c) => c.id === id) ?? rig.getCanvas(id) },
+  store: {
+    canvasIfLoaded: () => undefined,
+    open: async () => {
+      throw new Error('the Live Activities timer opened a canvas')
+    },
+  },
+}))
+vi.mock('../server/accessReads.ts', () => ({
+  readCanvasNames: async (ids: string[]) =>
+    new Map(
+      ids.flatMap((id) => {
+        const canvas = rig.allCanvases().find((c) => c.id === id) ?? rig.getCanvas(id)
+        return canvas ? [[id, canvas.name]] : []
+      }),
+    ),
 }))
 vi.mock('../server/actions.ts', () => ({
   tasksOf: async (canvasId: string) => rig.getTasks(canvasId),

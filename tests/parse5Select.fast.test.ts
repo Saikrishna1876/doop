@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { parse } from 'parse5'
 import type { DefaultTreeAdapterTypes as Tree } from 'parse5'
-import { elementIs } from '../server/parse5Select.ts'
+import { elementIs } from '../shared/parse5Select.ts'
 import { extractComponentCss } from '../server/componentCss.ts'
 
 /*

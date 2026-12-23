@@ -153,7 +153,7 @@ describe('a transaction that is refused', () => {
       made = store.createCanvas('never').id
       store.deleteCanvas(canvas.id)
     })
-    expect(store.getCanvas(made)).toBeUndefined()
+    expect(store.canvasIfLoaded(made)).toBeUndefined()
     expect(store.getCanvas(canvas.id)).toBe(canvas)
     expect(store.getFrame(frame.id)).toBe(frame)
   })

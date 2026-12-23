@@ -12,8 +12,9 @@ import {
 } from '../server/pdfExport.ts'
 import { reloadEnv } from '../server/env.ts'
 import { findBrowserPath } from '../server/screenshot.ts'
+import { store } from '../server/store.ts'
 import type { Canvas, Frame } from '../shared/types.ts'
-import { Client, startServer, type Server } from './harness.ts'
+import { Client, sharedServer, type Server } from './harness.ts'
 
 /**
  * PDF export: page order, page sizing and the render pool as plain functions, then the
@@ -189,6 +190,8 @@ describe('renderFramePdfPage', () => {
         updatedAt: 0,
         updatedBy: 'me',
       }
+      /* the frame's canvas in memory, as the export's entry point opens it */
+      store.init([{ id: 'c', name: 'Deck', createdAt: 0, updatedAt: 0, frames: [] }])
       const pdf = await PDFDocument.load(await renderFramePdfPage(frame))
       expect(pdf.getPageCount()).toBe(1)
       expect(pdf.getPage(0).getHeight()).toBeCloseTo(300 * PX_TO_PT, 0)
@@ -279,7 +282,7 @@ describe('GET /api/canvases/:id/export.pdf', () => {
   let tall: { id: string }
 
   beforeAll(async () => {
-    server = await startServer()
+    server = await sharedServer()
     owner = await new Client(server).signUp('pdf-owner@test.dev', 'Petra')
     canvasId = (await (await owner.post('/api/canvases', { name: 'Brochure' })).json()).id
     const frame = async (body: Record<string, unknown>) =>

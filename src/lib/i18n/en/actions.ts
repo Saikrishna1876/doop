@@ -172,4 +172,5 @@ export const actions = {
   linkUrl: 'URL',
   linkApply: 'Apply',
   linkRemove: 'Remove link',
+  printGuides: 'Print guides',
 } as const

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { guideDelta, snapFrame, snapPointToGuides } from '../src/lib/snap'
+import { printSnapGuides } from '../src/lib/printGuides'
 import { parseGuide, sameGuide } from '../shared/guides'
 import type { CanvasGuide, Frame } from '../shared/types'
 
@@ -93,5 +94,28 @@ describe('parseGuide', () => {
     expect(sameGuide(guide('v', 1), { ...guide('v', 1), at: 2 })).toBe(false)
     expect(sameGuide(null, undefined)).toBe(true)
     expect(sameGuide(null, guide('v', 1))).toBe(false)
+  })
+})
+
+describe('print frame guides', () => {
+  /* A4 plus 3 mm bleed: the trim 12 px in, the safe line at 24 px */
+  const flyer = frame(100, 50, 818, 1147)
+
+  it('puts the trim and safe lines on whole px in world space', () => {
+    const at = (id: string) => printSnapGuides(flyer).find((g) => g.id === `print:${flyer.id}:${id}`)?.at
+    expect(at('trim:left')).toBe(112)
+    expect(at('trim:top')).toBe(62)
+    expect(at('safe:right')).toBe(100 + 818 - 24)
+    expect(at('safe:bottom')).toBe(50 + 1147 - 24)
+  })
+
+  it('pulls an element dragged near the safe line onto it', () => {
+    const moved = snapFrame('move', { x: 126, y: 77, width: 200, height: 80 }, [], 1, printSnapGuides(flyer))
+    expect({ x: moved.x, y: moved.y }).toEqual({ x: 124, y: 74 })
+  })
+
+  it('has none on a frame that is no paper size, or a turned one', () => {
+    expect(printSnapGuides(frame(0, 0, 640, 360))).toEqual([])
+    expect(printSnapGuides({ ...flyer, rotation: 10 })).toEqual([])
   })
 })

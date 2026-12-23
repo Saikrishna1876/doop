@@ -11,7 +11,7 @@ const api = vi.hoisted(() => ({ deleteFrame: vi.fn(), createFrame: vi.fn() }))
 vi.mock('../src/lib/api', () => ({ api, ApiError: class extends Error {} }))
 vi.mock('../src/lib/posthog', () => ({ posthog: { capture: vi.fn() } }))
 const { useStore } = await import('../src/lib/store')
-const { clearHistory, deleteFramesTracked, undo } = await import('../src/lib/history')
+const { clearHistory, deleteFramesTracked, replaceFramesTracked, undo } = await import('../src/lib/history')
 const { copyFrames } = await import('../src/lib/frameClipboard')
 
 const frame: Frame = {
@@ -76,4 +76,53 @@ it('copies nothing of a frame whose page is loading', () => {
 
   useStore.getState().setPageFrames('second', [frame])
   expect(copyFrames([stored()])).toBe(true)
+})
+
+it('keeps the original frame as the only copy when a delete is refused and the user presses Undo', async () => {
+  useStore.getState().setPageFrames('second', [frame])
+  api.deleteFrame.mockRejectedValueOnce(new Error('Forbidden'))
+  deleteFramesTracked([stored()])
+  await undo()
+  expect(useStore.getState().canvas!.frames.map((f) => f.id)).toEqual(['f'])
+  expect(api.createFrame).not.toHaveBeenCalled()
+  expect(useStore.getState().notice).toBeTruthy()
+})
+
+it('only recreates the successful part of a group delete', async () => {
+  const other = { ...frame, id: 'other', name: 'Other' }
+  useStore.getState().setPageFrames('second', [frame, other])
+  api.deleteFrame.mockRejectedValueOnce(new Error('Forbidden'))
+  deleteFramesTracked([frame, other])
+  await undo()
+  expect(api.createFrame).toHaveBeenCalledTimes(1)
+  expect(api.createFrame).toHaveBeenCalledWith('c', expect.objectContaining({ name: 'Other' }))
+})
+
+it('undo of a refused replacement removes the copy without duplicating the target', async () => {
+  const copy = { ...frame, id: 'copy' }
+  useStore.getState().setPageFrames('second', [frame, copy])
+  api.deleteFrame.mockRejectedValueOnce(new Error('Conflict'))
+  replaceFramesTracked([{ target: frame, created: [copy] }])
+  await undo()
+  expect(api.deleteFrame.mock.calls).toEqual([['f', 10], ['copy']])
+  expect(api.createFrame).not.toHaveBeenCalled()
+})
+
+it('waits for a pending delete before undo recreates the frame', async () => {
+  useStore.getState().setPageFrames('second', [frame])
+  let finish!: () => void
+  const pending = new Promise<{ ok: true }>((resolve) => {
+    finish = () => resolve({ ok: true })
+  })
+  api.deleteFrame.mockReturnValueOnce(pending)
+  deleteFramesTracked([stored()])
+  expect(api.deleteFrame).toHaveBeenCalledTimes(1)
+  const step = undo()
+  await new Promise<void>((resolve) => setTimeout(resolve, 0))
+  const early = api.createFrame.mock.calls.length
+  useStore.getState().removeFrame(frame.id)
+  finish()
+  await step
+  expect(early).toBe(0)
+  expect(api.createFrame).toHaveBeenCalledTimes(1)
 })

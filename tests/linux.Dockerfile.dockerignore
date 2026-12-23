@@ -1,0 +1,20 @@
+# The Linux test image needs the local add-on. Keep the other .dockerignore
+# exclusions so nested credentials and generated files stay out of the image.
+**/node_modules
+**/target
+**/dist
+**/data
+**/data.*/
+**/.claude
+**/.git
+**/.env*
+# The environment tests read the tracked examples.
+!.env.example
+!addons/.env.private.example
+**/.npmrc
+**/.netrc
+**/.ssh
+**/*.pem
+**/*.key
+**/public/*-plugin
+**/public/optional

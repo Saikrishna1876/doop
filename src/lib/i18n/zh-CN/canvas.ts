@@ -288,4 +288,10 @@ export const canvas: Catalog['canvas'] = {
   errStartInstall: '无法启动 GitHub 安装流程',
   errConnectRepo: '无法连接该仓库',
   errAnalysis: '仓库分析失败',
+  copyFailedShort: '失败',
+  showPrintGuides: '显示印刷参考线',
+  hidePrintGuides: '隐藏印刷参考线',
+  revokeKeyFailed: '撤销失败，密钥仍然有效。请重试。',
+  createKeyFailed: '无法创建密钥。请重试。',
+  disconnectRepoFailed: '无法断开仓库连接。请重试。',
 }

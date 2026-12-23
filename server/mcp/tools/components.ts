@@ -1,4 +1,4 @@
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
 import { canvasesFor } from '../../access.ts'
 import { roleAllows } from '../../../shared/canvasRole.ts'
@@ -7,12 +7,12 @@ import { findComponent } from '../../componentActions.ts'
 import { COMPONENT_TOOLS, libraryFeatureEvent, runComponentTool } from '../../componentTools.ts'
 import { previewCombinations, previewDescription, previewProps, renderPreview } from '../../componentPreview.ts'
 import { componentSignature } from '../../../shared/components.ts'
-import { type ToolContext, agentName } from '../context.ts'
-import { err, textWithNudge, text, withComponentNotes } from '../responses.ts'
-export function registerComponentsTools(
-  server: McpServer,
-  { actorFrom, roleOn, canvasFor, noCanvas, withFeedback, withFeedbackNotice, arrive, ownerId }: ToolContext,
-) {
+import { text, textWithNudge, withComponentNotes, err } from '../responses.ts'
+import { agentName, type ToolContext } from '../context.ts'
+
+export function registerComponentTools(server: McpServer, ctx: ToolContext): void {
+  const { ownerId, actorFrom, roleOn, canvasFor, noCanvas, withFeedback, withFeedbackNotice, arrive } = ctx
+
   for (const tool of COMPONENT_TOOLS) {
     server.registerTool(
       tool.name,

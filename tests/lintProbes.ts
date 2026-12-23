@@ -1,5 +1,5 @@
 /**
- * Probe files for the lint rules that came over from ESLint (.context/CODESTYLE.md#linting): undefined names in
+ * Probe files for the lint rules that came over from ESLint (.context/LINT.md): undefined names in
  * plain JavaScript, `process.env` in the server, isolated functions and the component layer. Each probe is a path
  * laid out like the repo, its source, and every report expected in it as `line: message`. ESLint reported exactly
  * these on exactly these files before it was removed, so a probe that changes its answer is a change in coverage.

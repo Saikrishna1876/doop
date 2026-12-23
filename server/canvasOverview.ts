@@ -3,10 +3,11 @@ import * as actions from './actions.ts'
 import type { TOOL_SHAPES } from './agentToolShapes.ts'
 import { imagesForFrames } from './assets.ts'
 import { catalog, deletedComponentsInUse, libraryCatalog } from './componentActions.ts'
-import { usageByComponent } from './componentUsage.ts'
+import { placementsOf } from './componentPlacements.ts'
 import { customAgentsForCanvas } from './customAgents.ts'
 import { env } from './env.ts'
 import { existingStyle, existingStyleBrief } from './existingStyle.ts'
+import { frameLength } from './storedText.ts'
 import { fontsForCanvas } from './fonts.ts'
 import { describeSyncFlow, getSyncFlow } from './ingest.ts'
 import { store } from './store.ts'
@@ -14,8 +15,9 @@ import { activeComponents } from '../shared/components.ts'
 import { describeTokens, NO_TOKENS_BRIEF, tokensBrief } from '../shared/designTokens.ts'
 import { describeLibrary, libraryBrief } from '../shared/fonts.ts'
 import type { FrameImage } from '../shared/imageDescriptions.ts'
-import type { Surface } from './inlineData.ts'
+import type { Surface } from '../shared/inlineData.ts'
 import { canvasPages, framePageId } from '../shared/pages.ts'
+import { DECISION_CAPTURE_OFF } from '../shared/designDecisions.ts'
 import type { Canvas, Frame, FrameApproval } from '../shared/types.ts'
 import {
   approvalCategory,
@@ -29,10 +31,14 @@ import { webFontFamilies, webFontsBrief } from '../shared/webFonts.ts'
 /**
  * What `get_canvas` tells an agent about a canvas, for MCP agents (server/mcp.ts) and the Doop Agent
  * (server/resident.ts) alike: its pages, its frames without their HTML, and what it already has to design with
- * (tokens, components, fonts, style guides, pinned references). The notes name each surface's own tools.
+ * (tokens, components, fonts and style guides). The notes name each surface's own tools.
  */
 
 type CanvasOverviewInput = z.output<z.ZodObject<(typeof TOOL_SHAPES)['get_canvas']>>
+
+export function isCompactCanvasView(view: unknown): view is 'pages' | 'layout' {
+  return view === 'pages' || view === 'layout'
+}
 
 type CanvasOverview =
   | {
@@ -63,27 +69,7 @@ function statusFilter(
 }
 
 /** A frame as tool results list it: where it is and what state it is in, never its HTML. */
-export function frameSummary(
-  f: {
-    canvasId?: string
-    pageId?: string
-    id: string
-    name: string
-    x: number
-    y: number
-    width: number
-    height: number
-    updatedAt: number
-    updatedBy: string
-    html: string
-    demo?: boolean
-    hidden?: boolean
-    locked?: boolean
-    rotation?: number
-    approval?: FrameApproval | null
-  },
-  images?: FrameImage[],
-) {
+export function frameSummary(f: Frame, images?: FrameImage[]) {
   return {
     id: f.id,
     pageId: f.pageId,
@@ -101,7 +87,7 @@ export function frameSummary(
     updatedAt: new Date(f.updatedAt).toISOString(),
     updatedBy: f.updatedBy,
     ...(images?.length ? { images } : {}),
-    htmlBytes: f.html.length,
+    htmlBytes: frameLength(f),
     /* public render of the CURRENT design — downloadable/hotlinkable
        (append &download, or .jpg?quality=90 for JPEG) */
     image_url: `${env.BETTER_AUTH_URL}/i/${f.id}.png?scale=2`,
@@ -113,16 +99,17 @@ export function frameSummary(
 const REFERENCE_NOTE =
   'You are reading this canvas as a reference, not designing on it. Its tokens, components and fonts are its own and do not exist on the canvas you design on: never write its var(--name) tokens or <doop-use> components there. Match its look with that canvas’s own instead: take its values (`tokens`, `existingStyle`, screenshots of its frames) into tokens there, with create_tokens for what it lacks, and build its components there, or bring one in with import_component when it is published in a shared library.'
 
-/** The canvas as `get_canvas` answers it. The canvas must be loaded: each frame's size is read from its HTML.
+/** Only the full overview needs frame HTML. The pages and layout views use the frame index alone.
  *  `reference`: the agent reads it to follow, while designing on another canvas (a Doop Agent run reading past its
  *  own), so it is told how to match the canvas rather than how to design on it. */
 export async function canvasOverview(
   c: Canvas,
-  { page_id, status, approval_status }: CanvasOverviewInput,
+  { view, query, page_id, status, approval_status }: CanvasOverviewInput,
   surface: Surface,
   { reference = false }: { reference?: boolean } = {},
 ): Promise<CanvasOverview> {
-  if (page_id && !canvasPages(c).some((page) => page.id === page_id))
+  const pages = canvasPages(c)
+  if (page_id && !pages.some((page) => page.id === page_id))
     return {
       ok: false,
       error: `No page ${page_id} on this canvas. Its pages are listed by get_canvas without page_id.`,
@@ -137,21 +124,45 @@ export async function canvasOverview(
   /* demo frames (the Doop welcome show, seeded examples) are product
      content, not user work — hidden so agents never mistake them for
      the canvas's established style */
+  const needle = query?.trim().toLowerCase()
   const shown = c.frames.filter(
     (f) =>
       !f.demo &&
+      (!needle || f.name.toLowerCase().includes(needle)) &&
       (!page_id || framePageId(c, f) === page_id) &&
       (!wanted || wanted(f.approval)) &&
       (!approval_status || actions.frameStatusView(f).approvalStatus === approval_status),
   )
+  if (isCompactCanvasView(view)) {
+    const selected = page_id ? pages.filter((page) => page.id === page_id) : pages
+    if (view === 'pages') {
+      const counts = new Map<string, number>()
+      for (const frame of shown) {
+        const id = framePageId(c, frame)
+        counts.set(id, (counts.get(id) ?? 0) + 1)
+      }
+      const summaries = selected.map(({ id, name }) => ({ id, name, frameCount: counts.get(id) ?? 0 }))
+      return { ok: true, shown, data: { pages: summaries } }
+    }
+    const frames = shown.map((f) => ({
+      id: f.id,
+      name: f.name,
+      pageId: framePageId(c, f),
+      x: f.x,
+      y: f.y,
+      width: f.width,
+      height: f.height,
+      ...(f.rotation ? { rotation: f.rotation } : {}),
+    }))
+    return { ok: true, shown, data: { pages: selected, frames } }
+  }
   const docs = store.getGuidelines(c.id)
-  const refs = store.getReferences(c.id)
   const library = fontsForCanvas(c)
   const customAgents = customAgentsForCanvas(c)
   const sharedLibraries = libraryCatalog(c)
   /* one pass over the canvas's frames answers for the catalog and for what was deleted */
-  const componentUsage = usageByComponent(c)
-  const deletedInUse = deletedComponentsInUse(c, componentUsage)
+  const placements = placementsOf(c)
+  const deletedInUse = deletedComponentsInUse(c, placements)
   const tokens = store.getTokens(c.id)
   const tokenThemes = store.getTokenThemes(c.id)
   /* a canvas that already has a look: what its frames share, so new work reuses it */
@@ -161,15 +172,7 @@ export async function canvasOverview(
   const flow = describeSyncFlow(await getSyncFlow(c), c.frames)
   const images = await imagesForFrames(shown.map((f) => f.id))
   const notes = reference
-    ? [
-        ...(images.size ? [imagesNote(surface)] : []),
-        REFERENCE_NOTE,
-        ...(refs.length
-          ? [
-              `This canvas has pinned style references — exemplar designs humans marked as "more like this". Call get_reference with canvas_id "${c.id}" on the relevant one.`,
-            ]
-          : []),
-      ]
+    ? [...(images.size ? [imagesNote(surface)] : []), REFERENCE_NOTE]
     : [
         ...(images.size ? [imagesNote(surface)] : []),
         ...(flow.length
@@ -177,8 +180,8 @@ export async function canvasOverview(
               'This canvas is synced from a live app and `flow` shows how its screens connect — including how often real users take each path. Do not bury or weaken elements that carry heavy navigation.',
             ]
           : []),
-        /* a run reads its own canvas's guides in its instructions and has no get_guidelines */
-        ...(docs.length && surface === 'mcp'
+        ...(c.decisionCaptureEnabled === false ? [DECISION_CAPTURE_OFF] : []),
+        ...(docs.length
           ? [
               'This canvas has style guides. Call get_guidelines for each relevant one BEFORE designing — every frame must follow them.',
             ]
@@ -187,11 +190,6 @@ export async function canvasOverview(
         webFontsBrief(),
         ...(tokens.length ? [tokensBrief(tokens, tokenThemes)] : established ? [] : [NO_TOKENS_BRIEF]),
         ...(established ? [existingStyleBrief(established, { tokens: tokens.length > 0 })] : []),
-        ...(refs.length
-          ? [
-              'This canvas has pinned style references — exemplar designs humans marked as "more like this". Call get_reference on the relevant one and match its look (palette, type, spacing) in what you design.',
-            ]
-          : []),
         ...(activeComponents(c.components).length
           ? [
               'This canvas has components. Anything they cover goes in through <doop-use> as shown in each entry’s usage, never redrawn by hand.',
@@ -209,7 +207,7 @@ export async function canvasOverview(
     data: {
       id: c.id,
       name: c.name,
-      pages: canvasPages(c),
+      pages,
       frameStatuses: statusesForAgents(frameStatuses),
       ...(c.thumbnailFrameId ? { thumbnailFrameId: c.thumbnailFrameId } : {}),
       frames: shown.map((f) => frameSummary(f, images.get(f.id))),
@@ -219,15 +217,8 @@ export async function canvasOverview(
         summary: actions.guidelineSummary(d),
         bytes: d.markdown.length,
       })),
-      references: refs.map((r) => ({
-        id: r.id,
-        title: r.title,
-        size: `${Math.round(r.width)}x${Math.round(r.height)}`,
-        htmlBytes: r.html.length,
-        pinnedBy: r.pinnedBy,
-      })),
       ...(activeComponents(c.components).length
-        ? { components: catalog(c, activeComponents(c.components), componentUsage) }
+        ? { components: catalog(c, activeComponents(c.components), placements) }
         : {}),
       ...(deletedInUse.length ? { deletedComponents: deletedInUse } : {}),
       ...(sharedLibraries.length ? { workspaceLibraries: sharedLibraries } : {}),

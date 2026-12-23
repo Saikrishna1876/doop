@@ -48,7 +48,7 @@ export const PLANS: readonly Plan[] = [
 ]
 
 /** The largest image upload on Free, and on Pro (or with billing off). */
-export const FREE_UPLOAD_BYTES = 5 * 1024 * 1024
+export const FREE_UPLOAD_BYTES = 25 * 1024 * 1024
 export const PRO_UPLOAD_BYTES = 100 * 1024 * 1024
 
 /** Font families a library holds on Free; Pro has no limit. */

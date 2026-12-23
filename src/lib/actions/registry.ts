@@ -17,6 +17,7 @@ import { duplicateFrames, hasFrameClip, pasteFramesOver, replaceFramesWithClip }
 import { hasElementClip, pasteLayer, replaceWithClip } from '../elementClipboard'
 import {
   deleteSelection,
+  linkedLayers,
   duplicateLayers,
   formatSelectionText,
   toggleLockSelection,
@@ -27,7 +28,7 @@ import { copyElementLink } from '../elementLink'
 import { copyElementPng, copyFramePng } from '../frameExport'
 import { getExportSettings } from '../exportSettings'
 import { trackPngCopy } from '../exportEvents'
-import { elementExportTarget } from '../layers'
+import { elementExportTarget, isElementLocked } from '../layers'
 import type { Chord } from './chords'
 import { IS_MAC, matchesChord, type KeyInput } from './chords'
 import {
@@ -511,6 +512,14 @@ export const ACTIONS: readonly CanvasAction[] = [
     run: () => store().toggleRulers(),
   },
   {
+    id: 'print-guides',
+    label: 'actions.printGuides',
+    menu: 'view',
+    section: 0,
+    checked: () => store().viewOptions.printGuides,
+    run: () => store().toggleViewOption('printGuides'),
+  },
+  {
     id: 'pixel-grid',
     label: 'actions.pixelGrid',
     menu: 'view',
@@ -683,7 +692,7 @@ export const ACTIONS: readonly CanvasAction[] = [
     run: () => groupSelection('frame'),
   },
   {
-    /* ⌘⌥K, Figma's key: the picked layer becomes a component's main */
+    /* ⌘⌥K, pen.dev's and Figma's key: the picked layer becomes a component's main */
     id: 'create-component',
     label: 'actions.createComponent',
     menu: 'object',
@@ -1192,11 +1201,44 @@ export function actionById(id: string): CanvasAction {
   return action
 }
 
+// Undo and document commands do not mutate the picked layer. Whole placements
+// can still be arranged as objects. Their contents are edited through inputs.
+const documentCommands = new Set(['undo', 'redo', 'find-replace', 'place-image', 'import'])
+const placementCommands = new Set([
+  'delete',
+  'duplicate',
+  'paste-over',
+  'paste-replace',
+  'bring-to-front',
+  'bring-forward',
+  'send-backward',
+  'send-to-back',
+  'toggle-hidden',
+  'toggle-locked',
+  'group',
+  'frame-selection',
+])
+
+function blockedLayerEdit(action: CanvasAction) {
+  if (!action.edit || documentCommands.has(action.id) || !store().canvas?.propertyWriter) return false
+  const pick = pickedLayers()
+  if (!pick) return false
+  const scope = linkedLayers(pick.frame, pick.selectors)
+  if (scope === 'internal') {
+    // A child locked by an older editor must be unlockable before reset or detach.
+    return action.id !== 'toggle-locked' || !pick.selectors.every((sel) => isElementLocked(pick.frame.html, sel, true))
+  }
+  // Arrange and rotate operate on frame fields for a standalone placement.
+  // Flip still changes the shape markup.
+  if (pick.standalone && (action.menu === 'arrange' || action.id.startsWith('rotate-'))) return false
+  return scope === 'root' && !placementCommands.has(action.id)
+}
+
 /** Whether the action can run now: the canvas is open and editable when it
  *  needs to be, and its own test passes. */
 export function isEnabled(action: CanvasAction): boolean {
   if (!host) return false
-  if (action.edit && !canEdit()) return false
+  if (action.edit && (!canEdit() || blockedLayerEdit(action))) return false
   return action.enabled ? action.enabled() : true
 }
 
@@ -1235,6 +1277,11 @@ export function dispatchActionKey(e: KeyEventLike, typing: boolean, mac = IS_MAC
   for (const action of ACTIONS) {
     if (action.hintOnly) continue
     if (!action.keys?.some((chord) => (!typing || chord.global) && matchesChord(e, chord, mac))) continue
+    if (blockedLayerEdit(action)) {
+      // Reserve the chord so a disabled duplicate cannot bookmark the page.
+      e.preventDefault()
+      return true
+    }
     if (!isEnabled(action)) continue
     /* a held key repeats only what is safe to repeat */
     if (e.repeat && !REPEATABLE.has(action.id)) {

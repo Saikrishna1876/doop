@@ -16,6 +16,7 @@ import { isDrawingTool, resolvePointerAction, type DrawingTool } from '../lib/to
 import { gesture } from '../lib/gesture'
 import { endOpenTextEdit, textEditUnder } from '../lib/textToolTarget'
 import { visibleGuides } from '../lib/guides'
+import { printSnapGuides } from '../lib/printGuides'
 import { snapPointToGuides } from '../lib/snap'
 import { isTypingTarget } from '../lib/keys'
 import { useT } from '../lib/i18n'
@@ -145,13 +146,6 @@ export function useCanvasDrawing(stage: RefObject<HTMLDivElement | null>) {
     const vp = useCamera.getState().viewport
     return { x: (clientX - rect.left - vp.x) / vp.zoom, y: (clientY - rect.top - vp.y) / vp.zoom }
   }
-  /** The world point under the pointer, pulled onto the ruler guides unless
-   *  Alt is held — the same bypass as the pen's anchor snapping. */
-  function snappedWorld(ev: { clientX: number; clientY: number; altKey: boolean }): Point {
-    const at = toWorld(ev.clientX, ev.clientY)
-    return ev.altKey ? at : snapPointToGuides(at, visibleGuides(), useCamera.getState().viewport.zoom)
-  }
-
   function onPointerDown(e: ReactPointerEvent<HTMLDivElement>) {
     if ((e.target as Element).closest('[data-comment-ui]')) {
       cancel()
@@ -184,9 +178,17 @@ export function useCanvasDrawing(stage: RefObject<HTMLDivElement | null>) {
     }
     /* a press outside the text being edited ends the edit, and nothing more */
     if (tool === 'text' && endOpenTextEdit()) return
-    const start = snappedWorld(e)
-    const target = draftRef.current?.target ?? drawingTarget(start, tool)
+    const origin = toWorld(e.clientX, e.clientY)
+    const target = draftRef.current?.target ?? drawingTarget(origin, tool)
     if (!target) return
+    const printGuides = printSnapGuides(s.canvas?.frames.find((frame) => frame.id === target.frameId))
+    function snappedWorld(ev: { clientX: number; clientY: number; altKey: boolean }): Point {
+      const at = toWorld(ev.clientX, ev.clientY)
+      return ev.altKey
+        ? at
+        : snapPointToGuides(at, [...visibleGuides(), ...printGuides], useCamera.getState().viewport.zoom)
+    }
+    const start = snappedWorld(e)
     s.setFollowing(null)
     if (tool === 'path') {
       const points = draftRef.current?.drawing.points ?? []

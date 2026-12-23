@@ -271,4 +271,6 @@ export const models = {
   customTestPassed: '{model} answered with a tool call. Ready to use.',
   customSave: 'Save',
   customAdd: 'Add provider',
+  cliAgentUnknownVersion:
+    'Doop found {agent} but could not read its version. Check for a Doop desktop update, then refresh.',
 } as const

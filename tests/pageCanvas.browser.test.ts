@@ -597,6 +597,51 @@ describe.skipIf(!findBrowserPath())('pages in the URL', { timeout: 30_000 }, () 
     expect(await search()).toBe('?page=second')
   })
 
+  it.each(['Escape', 'departure', 'pan'])('reopens on my own view after a follow ends by %s', async (end) => {
+    const query = '?fixtureUserId=follow-' + end
+    await open(query)
+    const camera = () => page.$eval('.world', (el) => (el as HTMLElement).style.transform)
+    async function pan() {
+      const before = await camera()
+      await page.mouse.move(600, 400)
+      await page.mouse.wheel({ deltaX: 80, deltaY: 45 })
+      await page.waitForFunction(
+        (old) => document.querySelector<HTMLElement>('.world')!.style.transform !== old,
+        {},
+        before,
+      )
+      return camera()
+    }
+    const mine = await pan()
+    const pageId = end === 'departure' ? 'second' : 'first'
+    await page.evaluate(
+      (pageId) =>
+        window.canvasPageHarness.join({
+          clientId: 'ada',
+          kind: 'user',
+          name: 'Ada',
+          color: '#f00',
+          viewport: { pageId, x: 450, y: 150, zoom: 0.5, width: 1200, height: 800 },
+        }),
+      pageId,
+    )
+    await page.locator('[title="Follow Ada around the canvas"]').click()
+    await page.waitForFunction(() =>
+      document.querySelector<HTMLElement>('.world')!.style.transform.endsWith('scale(0.5)'),
+    )
+    expect(await activePage()).toBe(pageId)
+    const stop = '[aria-label="Stop following Ada"]'
+    await page.waitForSelector(stop)
+    let expected = mine
+    if (end === 'Escape') await page.keyboard.press('Escape')
+    else if (end === 'departure') await page.evaluate(() => window.canvasPageHarness.leave('ada'))
+    else expected = await pan()
+    await page.waitForSelector(stop, { hidden: true })
+    await showCanvasPage(page, frames, query, board)
+    expect(await activePage()).toBe('first')
+    expect(await camera()).toBe(expected)
+  })
+
   it('keeps the URL on the open page, in place, and a reload stays there', async () => {
     await open()
     expect(await activePage()).toBe('first')

@@ -19,6 +19,18 @@ function harness(
 }
 
 describe('local Claude run ownership', () => {
+  it('accepts exactly one million UTF-8 bytes and refuses an oversized job before dispatch', async () => {
+    const runs = new LocalAgentRuns()
+    const request = { ...harness(), prompt: 'é'.repeat(499_999), system: 'ok' }
+    const tooLarge = await runs.start('alice', { model: 'default' }, { ...request, system: 'abc' })
+    expect(tooLarge).toMatchObject({ success: false, fromDoop: true, text: expect.stringContaining('canvas context') })
+    expect(runs.poll('alice', 'desktop')).toBeNull()
+    const accepted = runs.start('alice', { model: 'default' }, request)
+    expect(runs.poll('alice', 'desktop')?.system).toBe('ok')
+    await runs.cancel('alice')
+    await accepted
+  })
+
   it('leases each run to one device and only its requester can finish it', async () => {
     const runs = new LocalAgentRuns()
     const result = runs.start('alice', { model: 'sonnet' }, harness())

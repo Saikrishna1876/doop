@@ -14,19 +14,22 @@
    component works whichever one the host speaks. */
 
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { frameLength } from './storedText.ts'
 import { env } from './env.ts'
+import { SCREENSHOT_QUALITY } from './previews.ts'
 import type { Frame } from '../shared/types.ts'
 
 /* Hosts cache the component by URI, so a change to the markup or script
    below must bump the version or linked users keep the old card. A chat
    that holds a retired URI fails with "Failed to fetch template", so a
    bumped version is ADDED to RETIRED_PREVIEW_URIS, never replaced. */
-const PREVIEW_VERSION = 4
+const PREVIEW_VERSION = 5
 export const FRAME_PREVIEW_URI = `ui://doop/frame-preview-${PREVIEW_VERSION}.html`
 const RETIRED_PREVIEW_URIS: readonly string[] = [
   'ui://doop/frame-preview-1.html',
   'ui://doop/frame-preview-2.html',
   'ui://doop/frame-preview-3.html',
+  'ui://doop/frame-preview-4.html',
 ]
 const PREVIEW_MIME = 'text/html;profile=mcp-app'
 
@@ -35,10 +38,11 @@ type FramePreview = {
   name: string
   width: number
   height: number
-  /** public PNG render of the frame's CURRENT design, cache-busted per edit.
-   *  Scale 1 on purpose: it is what `get_frame_screenshot` renders by default,
-   *  so the card's load is usually a cache hit, and a 1x frame is already far
-   *  wider than a chat card. */
+  /** public render of the frame's CURRENT design, cache-busted per edit: the
+   *  very image `get_frame_screenshot` returns by default (JPEG, scale 1, its
+   *  quality; `frameScreenshot` in previews.ts), so the card's load is usually
+   *  a cache hit, and a 1x frame is already far wider than a chat card.
+   *  Empty for a one-off capture that has no matching public image. */
   image_url: string
   /** the canvas, scrolled to this frame */
   url: string
@@ -64,9 +68,11 @@ export function previewOf(canvas: { id: string; name: string }, frames: Frame[])
       name: f.name,
       width: f.width,
       height: f.height,
-      image_url: `${origin()}/i/${f.id}.png?scale=1&v=${f.updatedAt}`,
+      /* `card`: served from this origin even where `/i/` redirects to the bucket, which the
+         card's content policy (resourceDomains below) does not allow */
+      image_url: `${origin()}/i/${f.id}.jpg?scale=1&quality=${SCREENSHOT_QUALITY}&v=${f.updatedAt}&card`,
       url: `${canvasUrl}?frame=${f.id}`,
-      empty: f.html.trim().length === 0,
+      empty: frameLength(f) === 0,
     })),
   }
 }
@@ -272,7 +278,8 @@ export function framePreviewHtml(): string {
     var html = '<div class="head"><div><div class="title">' + esc(data.canvas.name || 'Canvas') + '</div>' +
       '<div class="sub">' + (frames.length === 1 ? '1 frame' : frames.length + ' frames') + ' · Doop</div></div>' +
       '<button class="open" type="button" data-href="' + esc(target) + '" title="' + esc(single ? 'Open ' + single.name + ' in Doop' : 'Open the canvas in Doop') + '">Open in Doop</button></div>';
-    if (!frames.length) html += '<p class="empty">This canvas has no frames yet.</p>';
+    if (single && !single.image_url) html += '<p class="empty">Captured during playback</p>';
+    else if (!frames.length) html += '<p class="empty">This canvas has no frames yet.</p>';
     else {
       var shown = frames.slice(0, MAX_SHOWN);
       html += '<div class="grid' + (frames.length === 1 ? ' one' : '') + '">';
@@ -310,6 +317,13 @@ export function framePreviewHtml(): string {
     var box = document.createElement('div');
     box.className = 'shot missing';
     box.style.aspectRatio = img.style.aspectRatio;
+    /* A timed capture is kept only briefly. The enclosing link can still open the live frame. */
+    if (new URL(img.src).searchParams.has('capture')) {
+      box.textContent = 'Timed preview unavailable · Open in Doop';
+      img.parentNode.replaceChild(box, img);
+      reportSize();
+      return;
+    }
     box.innerHTML = '<span>Preview not ready yet</span><button class="retry" type="button">Retry</button>';
     box.querySelector('.retry').addEventListener('click', function (e) {
       e.preventDefault(); e.stopPropagation();

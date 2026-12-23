@@ -1,25 +1,19 @@
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
-import type { drizzle as pgliteDrizzle } from 'drizzle-orm/pglite'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { db } from '../server/db/index.ts'
 import { modelAccounts } from '../server/db/schema.ts'
 
 /* the real schema on an in-memory database: a refresh reads the stored row
    and writes the new pair, or drops a refused one, back onto it */
 vi.mock('../server/db/index.ts', async () => {
-  const { PGlite } = await import('@electric-sql/pglite')
+  const { migratedPglite } = await import('./support/pgliteSnapshot.ts')
   const { drizzle } = await import('drizzle-orm/pglite')
   const schema = await import('../server/db/schema.ts')
-  return { db: drizzle(new PGlite(), { schema }) }
+  return { db: drizzle(await migratedPglite(), { schema }) }
 })
 
 const { withFreshToken, getAccount, statusOf } = await import('../server/modelAccounts.ts')
 const { ModelAuthError, ModelConfigurationError } = await import('../server/openaiAgent.ts')
 type ModelAccount = import('../server/modelAccounts.ts').ModelAccount
-
-beforeAll(async () => {
-  const { migrate } = await import('drizzle-orm/pglite/migrator')
-  await migrate(db as unknown as ReturnType<typeof pgliteDrizzle>, { migrationsFolder: 'server/db/migrations' })
-})
 
 /* Alice's ChatGPT connection, its access token long expired */
 beforeEach(async () => {

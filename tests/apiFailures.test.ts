@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, req } from '../src/lib/api'
+import { ApiError, reportedFetch, req } from '../src/lib/api'
 import { onApiFailure, type ApiFailure } from '../src/lib/apiFailures'
 
 /* src/lib/apiFailures.ts: the request helper reports a call the server failed, and the caller
@@ -25,6 +25,16 @@ afterEach(() => {
 })
 
 describe('a failed API call', () => {
+  it('passes a binary upload and its raw response through the same failure reporter', async () => {
+    const upload = new Blob(['document'])
+    const request = answer(503)
+    const response = await reportedFetch('/api/canvases/example/assets', { method: 'POST', body: upload })
+    expect(request).toHaveBeenCalledWith('/api/canvases/example/assets', { method: 'POST', body: upload })
+    expect(response.status).toBe(503)
+    expect(await response.json()).toEqual({ error: 'no' })
+    expect(reported).toHaveLength(1)
+  })
+
   it('is reported once when the server failed, and thrown as the same ApiError', async () => {
     answer(500, { error: 'Could not duplicate the page. Please try again.' })
 
@@ -56,7 +66,7 @@ describe('a failed API call', () => {
 
   it('is not reported for a 503 that says when to come back', async () => {
     answer(503, { error: 'the renderer is busy' }, { 'Retry-After': '10' })
-    await expect(req('/api/frames/Ab3_xY-9kQ/screenshot.png')).rejects.toMatchObject({ status: 503 })
+    await expect(req('/api/frames/Ab3_xY-9kQ/screenshot.png')).rejects.toMatchObject({ status: 503, retryAfterS: 10 })
     expect(reported).toEqual([])
   })
 

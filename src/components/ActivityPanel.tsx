@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import type { AgentTask } from '../../shared/types'
 import { canEditOpenCanvas, useStore } from '../lib/store'
-import { api } from '../lib/api'
+import { api, noticeFailure } from '../lib/api'
 import { authClient } from '../lib/auth'
 import { timeAgo } from '../lib/time'
 import { cn } from '@/lib/utils'
@@ -44,11 +44,6 @@ const tabEnter =
 function reportLimit(err: unknown) {
   if (isResidentLimit(err)) useStore.getState().setLimitWall(true)
   else console.error(err)
-}
-
-/** How far a job with countable steps has come, as a whole percent. */
-function jobPercent(task: AgentTask): number {
-  return task.progress ? Math.round((task.progress.done / task.progress.total) * 100) : 0
 }
 
 function duration(t: AgentTask): string {
@@ -365,6 +360,10 @@ function taskTime(task: AgentTask): string {
   return duration(task)
 }
 
+function jobPercent(task: AgentTask): number {
+  return task.progress ? Math.round((task.progress.done / task.progress.total) * 100) : 0
+}
+
 /** One task: who, for whom, one time figure; then its mark and what it is doing.
  *  Clicking it selects the frame where the agent is (or was) working and flies
  *  the camera there, so the click shows even when the frame is already in view. */
@@ -442,7 +441,7 @@ function RecentTaskRow({ task }: { task: AgentTask }) {
             title={t('panels.activityStopTitle')}
             onClick={(e) => {
               e.stopPropagation()
-              api.stopCard(canvasId, task.id).catch(console.error)
+              api.stopCard(canvasId, task.id).catch(noticeFailure(t('panels.activityStopFailed')))
             }}
           >
             {t('panels.activityStop')}

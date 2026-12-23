@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ENV_KEYS, env, reloadEnv } from '../server/env.ts'
 import { stubEnv, unstubAllEnvs } from './envStub.ts'
@@ -100,12 +100,30 @@ describe('server/env.ts', () => {
     expect(env.isProduction).toBe(true)
   })
 
+  it('defaults to compact storage and honors explicit expanded storage', () => {
+    stubEnv('DOOP_COMPACT_FRAME_STORAGE', undefined)
+    expect(env.DOOP_COMPACT_FRAME_STORAGE).toBe(true)
+    stubEnv('DOOP_COMPACT_FRAME_STORAGE', 'false')
+    expect(env.DOOP_COMPACT_FRAME_STORAGE).toBe(false)
+  })
+
+  it('keeps actor enrollment manual by default and accepts only nonnegative limits', () => {
+    stubEnv('CANVAS_ACTORS_SIGNUP_CAP', undefined)
+    expect(env.CANVAS_ACTORS_SIGNUP_CAP).toBe(0)
+    stubEnv('CANVAS_ACTORS_SIGNUP_CAP', '5')
+    expect(env.CANVAS_ACTORS_SIGNUP_CAP).toBe(5)
+    expect(() => stubEnv('CANVAS_ACTORS_SIGNUP_CAP', '-1')).toThrow()
+  })
+
   it('throws on a variable nobody declared, so a typo cannot read as unset', () => {
     expect(() => (env as unknown as Record<string, unknown>).MCP_UPLOAD_PER_MIN).toThrow(/MCP_UPLOAD_PER_MIN/)
   })
 
-  it('documents every declared variable in .env.example', () => {
-    const example = ['../.env.example'].map((file) => readFileSync(new URL(file, import.meta.url), 'utf8')).join('\n')
+  it('documents every declared variable in the environment examples', () => {
+    const extra = new URL('../addons/.env.private.example', import.meta.url)
+    const example =
+      readFileSync(new URL('../.env.example', import.meta.url), 'utf8') +
+      (existsSync(extra) ? '\n' + readFileSync(extra, 'utf8') : '')
     const documented = new Set([...example.matchAll(/^#?([A-Z][A-Z0-9_]*)=/gm)].map((m) => m[1]))
     expect(ENV_KEYS.filter((key) => !documented.has(key))).toEqual([])
   })

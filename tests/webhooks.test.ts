@@ -30,7 +30,11 @@ vi.mock('../server/access.ts', () => ({
   durableHolders: async (ids: string[], canvas: unknown) => ids.filter((id) => mocks.access(id, canvas)),
 }))
 vi.mock('../server/store.ts', () => ({
-  store: { getCanvas: (id: string) => (id === 'c1' ? CANVAS : id === 'c2' ? OTHER : undefined) },
+  store: {
+    getCanvas: (id: string) => (id === 'c1' ? CANVAS : id === 'c2' ? OTHER : undefined),
+    canvasIfLoaded: (id: string) => (id === 'c1' ? CANVAS : id === 'c2' ? OTHER : undefined),
+    open: async (id: string) => (id === 'c1' ? CANVAS : id === 'c2' ? OTHER : undefined),
+  },
 }))
 
 const CANVAS: Canvas = { id: 'c1', name: 'Landing', ownerId: 'alice', createdAt: 0, updatedAt: 0, frames: [] }
@@ -148,8 +152,8 @@ describe('registry', () => {
     expect(secret).toMatch(/^whsec_/)
     expect(info).not.toHaveProperty('secret')
     expect(info).not.toHaveProperty('userId')
-    expect(webhooks.listWebhooks('alice')).toEqual([info])
-    expect(webhooks.listWebhooks('bob')).toEqual([])
+    expect(await webhooks.listWebhooks('alice')).toEqual([info])
+    expect(await webhooks.listWebhooks('bob')).toEqual([])
   })
 
   it('rejects bad input as a user error', async () => {
@@ -162,7 +166,7 @@ describe('registry', () => {
     const results = await Promise.allSettled(Array.from({ length: webhooks.MAX_WEBHOOKS + 3 }, () => register()))
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(webhooks.MAX_WEBHOOKS)
     expect(results.filter((r) => r.status === 'rejected')).toHaveLength(3)
-    expect(webhooks.listWebhooks('alice')).toHaveLength(webhooks.MAX_WEBHOOKS)
+    expect(await webhooks.listWebhooks('alice')).toHaveLength(webhooks.MAX_WEBHOOKS)
     await expect(register()).rejects.toThrow(/remove one/)
   })
 
@@ -173,7 +177,7 @@ describe('registry', () => {
     await expect(webhooks.updateWebhook('alice', info.id, { enabled: false })).rejects.toThrow('connection lost')
     await expect(webhooks.deleteWebhook('alice', info.id)).rejects.toThrow('connection lost')
     await expect(webhooks.rotateWebhookSecret('alice', info.id)).rejects.toThrow('connection lost')
-    expect(webhooks.listWebhooks('alice')).toEqual([info])
+    expect(await webhooks.listWebhooks('alice')).toEqual([info])
     mocks.dbError = null
     webhooks.onCanvasEvent('c1', { type: 'comment.created', comment: COMMENT, frame: FRAME, actorKind: 'user' })
     await vi.advanceTimersByTimeAsync(0)
@@ -210,7 +214,7 @@ describe('registry', () => {
     const { info } = await register()
     mocks.fetch.mockResolvedValue(ok(500))
     await webhooks.testWebhook('alice', info.id)
-    expect(webhooks.listWebhooks('alice')[0]?.failures).toBe(1)
+    expect((await webhooks.listWebhooks('alice'))[0]?.failures).toBe(1)
     const back = await webhooks.updateWebhook('alice', info.id, { enabled: true })
     expect(back?.failures).toBe(0)
     expect(back?.lastError).toBeNull()
@@ -263,10 +267,14 @@ describe('delivery', () => {
     webhooks.onCanvasEvent('c1', { type: 'comment.created', comment: COMMENT, frame: FRAME, actorKind: 'user' })
     await vi.advanceTimersByTimeAsync(0)
     expect(mocks.fetch).toHaveBeenCalledTimes(1)
-    expect(webhooks.listWebhooks('alice')[0]).toMatchObject({ failures: 1, lastStatus: 502, lastError: 'HTTP 502' })
+    expect((await webhooks.listWebhooks('alice'))[0]).toMatchObject({
+      failures: 1,
+      lastStatus: 502,
+      lastError: 'HTTP 502',
+    })
     await vi.advanceTimersByTimeAsync(webhooks.RETRY_DELAYS_MS[0]!)
     expect(mocks.fetch).toHaveBeenCalledTimes(2)
-    expect(webhooks.listWebhooks('alice')[0]).toMatchObject({ failures: 0, lastStatus: 204, lastError: null })
+    expect((await webhooks.listWebhooks('alice'))[0]).toMatchObject({ failures: 0, lastStatus: 204, lastError: null })
     const [first, second] = mocks.fetch.mock.calls as [string, RequestInit][]
     expect(second![1].body).toBe(first![1].body) // the same delivery, re-sent
     expect(info.id).toBeDefined()
@@ -281,7 +289,7 @@ describe('delivery', () => {
     webhooks.onCanvasEvent('c1', { type: 'comment.created', comment: COMMENT, frame: FRAME, actorKind: 'user' })
     await vi.advanceTimersByTimeAsync(0)
     expect(mocks.fetch).not.toHaveBeenCalled()
-    expect(webhooks.listWebhooks('alice')[0]).toMatchObject({ failures: 0, lastAt: null })
+    expect((await webhooks.listWebhooks('alice'))[0]).toMatchObject({ failures: 0, lastAt: null })
   })
 
   it('does not retry once the owner can no longer open the canvas', async () => {
@@ -303,10 +311,10 @@ describe('delivery', () => {
       .mockResolvedValueOnce(ok(200))
     const slow = webhooks.testWebhook('alice', info.id)
     await webhooks.testWebhook('alice', info.id)
-    expect(webhooks.listWebhooks('alice')[0]).toMatchObject({ failures: 0, lastStatus: 200 })
+    expect((await webhooks.listWebhooks('alice'))[0]).toMatchObject({ failures: 0, lastStatus: 200 })
     failLate(ok(500))
     await slow
-    expect(webhooks.listWebhooks('alice')[0]).toMatchObject({ failures: 0, lastStatus: 200, lastError: null })
+    expect((await webhooks.listWebhooks('alice'))[0]).toMatchObject({ failures: 0, lastStatus: 200, lastError: null })
   })
 
   it('gives up after the last retry and does not follow redirects', async () => {
@@ -321,14 +329,14 @@ describe('delivery', () => {
     for (const delay of webhooks.RETRY_DELAYS_MS) await vi.advanceTimersByTimeAsync(delay)
     await vi.advanceTimersByTimeAsync(60 * 60_000)
     expect(mocks.fetch).toHaveBeenCalledTimes(1 + webhooks.RETRY_DELAYS_MS.length)
-    expect(webhooks.listWebhooks('alice')[0]?.lastError).toBe('redirects are not followed')
+    expect((await webhooks.listWebhooks('alice'))[0]?.lastError).toBe('redirects are not followed')
   })
 
   it('pauses itself after too many failures in a row', async () => {
     const { info } = await register()
     mocks.fetch.mockRejectedValue(new TypeError('fetch failed'))
     for (let i = 0; i < webhooks.DISABLE_AFTER_FAILURES; i++) await webhooks.testWebhook('alice', info.id)
-    const paused = webhooks.listWebhooks('alice')[0]!
+    const paused = (await webhooks.listWebhooks('alice'))[0]!
     expect(paused.enabled).toBe(false)
     expect(paused.lastError).toMatch(/^paused after/)
     mocks.fetch.mockClear()

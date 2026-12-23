@@ -75,6 +75,21 @@ describe.skipIf(!findBrowserPath())('vector paint in the Design panel', { timeou
     expect(info?.vector).toMatchObject({ stroke: 'rgb(255, 255, 255)', strokeWidth: 2, fill: 'none' })
   })
 
+  it('previews linked paint on the shape and returns the patch without saving the document', async () => {
+    const preview = (phase: string, styles?: StylePatch) =>
+      ask('doop:part-preview', { phase, targets: [{ selector: '#vec', styles }] })
+    await preview('begin')
+    await preview('preview', { stroke: '#123456', 'stroke-width': '6px' })
+    expect(await paint()).toMatchObject({ stroke: 'rgb(18, 52, 86)', strokeWidth: '6px' })
+    await preview('commit')
+    const result = await page.evaluate(() =>
+      (window as unknown as Fixture).messages.filter((m) => m.type === 'doop:part-preview-result').at(-1),
+    )
+    expect(result).toMatchObject({ patches: [{ stroke: '#123456', 'stroke-width': '6px' }] })
+    expect(await paint()).toMatchObject({ stroke: 'rgb(255, 255, 255)', strokeWidth: '2px' })
+    expect(await savedHtml()).toBe('')
+  })
+
   it('strokes and fills the path itself, and saves it', async () => {
     const info = await style({ stroke: '#ff0000', 'stroke-width': '4px' })
     expect(info?.vector).toMatchObject({ stroke: 'rgb(255, 0, 0)', strokeWidth: 4 })

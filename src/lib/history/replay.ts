@@ -1,8 +1,12 @@
+import { loadFramePages } from '../ws'
+import { reverseProperty } from '../propertyEdits'
+import { discardCopies } from '../copiedFrames'
+import { t } from '../i18n'
 import { editorSession } from '../editorSession'
 import { useStore } from '../store'
 import { savedByOthersSince } from '../theirSaves'
 import { isConflict, type Command, type Direction, type Entry } from './entries'
-import { applyExistence, applyLayerName, applyStack, applyUpdate } from './frameCommands'
+import { applyExistence, applyLayerName, applyStack, applyUpdate, recreateReplacements } from './frameCommands'
 import { applyGuide, applyPageBackground, applyPages } from './pageCommands'
 
 /* A frame a guarded transfer would write over or delete in `direction`,
@@ -94,7 +98,30 @@ async function applyTransfer(e: Command<'transfer'>, direction: Direction) {
   }
   const entries = direction === 'redo' ? e.entries : [...e.entries].reverse()
   const applied: Entry[] = []
-  for (const child of entries) {
+  if (e.replacement) {
+    if (e.replacement.cleanup.length) {
+      e.replacement.cleanup = await discardCopies(e.replacement.cleanup)
+      if (session.disposed) return null
+      if (e.replacement.cleanup.length)
+        throw new PrerequisiteFailed(e, null, new Error(t('inspector.deleteFailed')), e.canvasId)
+      const opposite = direction === 'redo' ? session.history.undo : session.history.redo
+      const other = opposite.at(-1)
+      if (other?.type === 'transfer' && other.replacement === e.replacement && !other.entries.length) opposite.pop()
+    }
+    if (!entries.length) return null
+    const creating = direction === 'redo' ? 'create' : 'delete'
+    const batch = entries.filter((child): child is Command<'create' | 'delete'> => child.type === creating)
+    if (batch.length) {
+      try {
+        await recreateReplacements(batch, e.replacement)
+      } catch (error) {
+        const cleanup = e.replacement.cleanup.length ? { ...e, entries: [] } : null
+        throw new PrerequisiteFailed(e, cleanup, error, e.canvasId)
+      }
+      applied.push(...batch)
+    }
+  }
+  for (const child of entries.slice(applied.length)) {
     if (session.disposed) return null
     try {
       /* checked again before each write: a save can land between them */
@@ -121,6 +148,17 @@ async function applyTransfer(e: Command<'transfer'>, direction: Direction) {
    failed single entry is: the frame is gone or the canvas moved on. */
 export async function apply(e: Entry, direction: Direction, guarded = false): Promise<Entry | null> {
   switch (e.type) {
+    case 'property':
+      try {
+        // An echo may carry only metadata. Resolve the current document
+        // before claiming the frame's save queue or checking instance locks.
+        const session = editorSession()
+        await loadFramePages([e.frameId])
+        if (session.disposed) return null
+        return await reverseProperty(e)
+      } catch (error) {
+        throw new PrerequisiteFailed(e, null, error, e.canvasId)
+      }
     case 'transfer':
       return applyTransfer(e, direction)
     case 'group':

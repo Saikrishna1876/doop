@@ -1,11 +1,5 @@
 import Foundation
 
-struct APIError: LocalizedError {
-    let status: Int
-    let message: String
-    var errorDescription: String? { message }
-}
-
 /// Test-only collaborators for the production CanvasModel. The socket and
 /// receive/retry loop are real; no live account or server is involved.
 @MainActor
@@ -117,9 +111,145 @@ struct ConnectionChecks {
         precondition(comments.comments.first { $0.id == "reply" }?.parentId == "canvas-comment")
         precondition(comments.comments.first { $0.id == "canvas-comment" }?.resolvedAt == 20)
         comments.stop()
+        try await checkSaveVersions(client)
+        try await checkPaging(client)
         try await checkEdits(client)
         try await checkPages(client)
+        try await checkPageMoves(client)
+        try checkSavedViews(client)
         print("Canvas connection integration checks passed (large init, 20 restarts, retry, invalid data, oversized receive, deleted canvas, live canvas comments and replies).")
+    }
+
+    @MainActor private static func checkSaveVersions(_ client: DoopClient) async throws {
+        defer { client.dataHandler = nil }
+        let model = CanvasModel(id: "version", client: client)
+        func frame(_ version: Int, _ rendered: Int, _ html: String, name: String = "New") -> [String: Any] {
+            ["id": "f", "canvasId": "version", "x": 5, "y": 9, "name": name, "width": 20, "height": 30,
+             "updatedAt": version, "rendered": rendered, "html": html]
+        }
+        let board: [String: Any] = ["id": "version", "name": "Board", "frames": [frame(1, 0, "Initial", name: "Old")]]
+        try apply(["type": "init", "canvas": board], to: model)
+        model.select("f")
+        var requests = [Int64]()
+        client.dataHandler = { _, method, body in
+            precondition(method == "PATCH")
+            requests.append(body!["expectedUpdatedAt"] as! Int64)
+            switch requests.count {
+            case 1:
+                try apply(["type": "frame:updated", "frame": frame(2, 1, "New redraw")], to: model)
+                return try JSONSerialization.data(withJSONObject: frame(2, 0, "Delayed save"))
+            case 2:
+                return try JSONSerialization.data(withJSONObject: frame(3, 1, "New redraw"))
+            default:
+                precondition(body?["name"] as? String == "Old")
+                return try JSONSerialization.data(withJSONObject: frame(4, 1, "New redraw", name: "Old"))
+            }
+        }
+        try await model.patchFrame("f", patch: ["name": "New"])
+        precondition(model.selected?.html == "New redraw", "Delayed save replaced a newer render")
+        await model.moveFrame("f", x: 5, y: 9)
+        precondition(model.canUndo)
+        await model.undo()
+        precondition(requests == [1,2,3], "No-op move left the wrong undo version")
+        precondition(model.selected?.name == "Old" && !model.canUndo)
+    }
+
+    @MainActor private static func checkPaging(_ client: DoopClient) async throws {
+        let model = CanvasModel(id: "paged", client: client)
+        defer { model.stop(); client.dataHandler = nil }
+        var reads = [[String]]()
+        var theme = "A"
+        var version = 1
+        var conflict = false
+        var writes = [Int64]()
+        func frame() -> [String: Any] {
+            ["id": "f999", "canvasId": "paged", "name": "Frame", "x": 239760, "y": 0, "width": 200,
+             "height": 300, "updatedAt": version]
+        }
+        client.dataHandler = { path, method, body in
+            if method == "GET" {
+                precondition(path.hasPrefix("/api/canvases/paged/frame-views?mode=composed&version=1&"))
+                let ids = URLComponents(string: path)!.queryItems!.filter { $0.name == "frameId" }.map { $0.value! }
+                precondition((1...12).contains(ids.count))
+                reads.append(ids)
+                let views = ids.prefix(2).map { id -> [String: Any] in
+                    ["frameId": id, "kind": id == "f0" ? "fallback" : "composed", "rendered": 0,
+                     "updatedAt": id == "f999" ? version : 1, "html": "\(theme):\(id)" + String(repeating: " ", count: 70_000)]
+                }
+                return try JSONSerialization.data(withJSONObject: ["version": 1, "views": views])
+            }
+            if method == "POST" {
+                precondition(path == "/api/canvases/paged/frames" && (body?["html"] as? String)?.hasPrefix("A:f999") == true)
+                var value = body!
+                value["id"] = "copy"
+                value["canvasId"] = "paged"
+                value["updatedAt"] = 12
+                return try JSONSerialization.data(withJSONObject: value)
+            }
+            if method == "DELETE" {
+                precondition(path == "/api/frames/copy" && body?["expectedUpdatedAt"] as? Int64 == 12)
+                return Data()
+            }
+            precondition(method == "PATCH" && path == "/api/frames/f999")
+            writes.append(body!["expectedUpdatedAt"] as! Int64)
+            guard writes.last == Int64(version) else {
+                conflict = true
+                throw APIError(status: 409, message: "Conflict")
+            }
+            version += 1
+            var value = frame()
+            value["html"] = body!["html"]
+            return try JSONSerialization.data(withJSONObject: value)
+        }
+        model.start()
+        try await wait { model.connected }
+        precondition(model.pageFrames.count == 1000)
+        model.showViewport(page: model.activePageID, rect: CGRect(x: 0, y: 0, width: 960, height: 400))
+        model.select("f999")
+        let pending = model.selected!
+        do { try await model.deleteFrame(pending.id); preconditionFailure() } catch CanvasEditError.changed {}
+        // A short response can make the central frames ready before the
+        // read-only frame at the viewport edge has even been requested.
+        try await wait {
+            model.selected?.editableDocument == true && model.pageFrames[3].hasPreview && model.pageFrames[0].hasPreview
+        }
+        precondition(reads.first?.first == "f999" && reads.count > 1)
+        precondition(!model.pageFrames[0].editableDocument && model.pageFrames[0].hasPreview)
+        let snapshotData = try JSONEncoder().encode(model.pageFrames[0])
+        let snapshot = try JSONDecoder().decode(DesignFrame.self, from: snapshotData)
+        precondition(!snapshot.hasPreview)
+        do { try await model.pasteFrame(model.pageFrames[0]); preconditionFailure() } catch CanvasEditError.changed {}
+        precondition(model.pageFrames.filter(\.hasPreview).count <= 8)
+        try await model.pasteFrame(model.selected!)
+        await model.undo()
+        model.select("f999")
+        try await wait { model.selected?.editableDocument == true }
+        let before = model.selected!
+        try await model.patchFrame(before.id, patch: ["html": "Local"], original: before)
+        version += 1
+        theme = "Remote"
+        try apply(["type": "frame:updated", "frame": frame()], to: model)
+        try await wait { model.selected?.html.hasPrefix("Remote:") == true }
+        do {
+            try await model.patchFrame(before.id, patch: ["html": "Stale"], original: before)
+            preconditionFailure()
+        } catch CanvasEditError.changed {}
+        try await model.patchFrame(before.id, patch: ["html": "Local again"])
+        await model.undo()
+        precondition(model.selected?.html.hasPrefix("Remote:") == true)
+        await model.undo()
+        precondition(conflict && writes == [1, 3, 4, 2] && !model.canUndo)
+        theme = "Recomposed"
+        try apply(["type": "views:invalidate"], to: model)
+        try await wait { model.selected?.html.hasPrefix("Recomposed:") == true }
+        model.stop()
+        version = 1
+        theme = "Reconnect"
+        model.start()
+        try await wait { model.connected && model.selected?.html.hasPrefix("Reconnect:") == true }
+        model.selectPage("other")
+        try await wait { model.canvas?.frames.allSatisfy { !$0.hasPreview } == true }
+        print("Paged HTML checks passed (1,000 frames, prefix, eviction, read-only, paste, undo versions, invalidation, reconnect).")
     }
 
     @MainActor private static func checkEdits(_ client: DoopClient) async throws {
@@ -328,6 +458,36 @@ struct ConnectionChecks {
         model.apply(try JSONDecoder().decode(CanvasEvent.self, from: data))
     }
 
+    @MainActor private static func checkSavedViews(_ client: DoopClient) throws {
+        let user = UUID().uuidString
+        defer { UserDefaults.standard.removeObject(forKey: "canvasViews:\(client.server.origin.absoluteString):\(user):views") }
+        let pages = [["id": "a", "name": "First"], ["id": "b", "name": "Second"]]
+        func open(_ userID: String, _ available: [[String: String]]) throws -> CanvasModel {
+            let model = CanvasModel(id: "views", client: client, userID: userID)
+            try apply(["type": "init", "canvas": ["id": "views", "name": "Views", "pages": available, "frames": []]], to: model)
+            return model
+        }
+        let portrait = CGSize(width: 400, height: 800)
+        let first = CanvasModel.PageCamera(pageID: "a", zoom: 0.75, offset: CGPoint(x: 70, y: 90), size: portrait)
+        let last = CanvasModel.PageCamera(pageID: "b", zoom: 2, offset: CGPoint(x: -600, y: 180), size: portrait)
+        let original = try open(user, pages)
+        original.updateCamera(first)
+        original.selectPage("b")
+        original.updateCamera(last)
+        original.updateCamera(first) // a late camera update from the outgoing page
+        original.stop() // background or close before the next relayout
+
+        let reopened = try open(user, pages)
+        precondition(reopened.activePageID == "b" && reopened.savedCamera == last)
+        precondition(reopened.savedCamera?.offset(in: CGSize(width: 800, height: 400)) == CGPoint(x: -400, y: -20))
+        reopened.selectPage("a")
+        precondition(reopened.savedCamera == first)
+        let other = try open("another-user", pages)
+        precondition(other.activePageID == "a" && other.savedCamera == nil)
+        let removed = try open(user, [pages[0]])
+        precondition(removed.activePageID == "a" && removed.savedCamera == first)
+    }
+
     @MainActor private static func checkPages(_ client: DoopClient) async throws {
         let model = CanvasModel(id: "pages", client: client)
         func frame(_ id: String, page: String? = nil, x: Double = 0) -> [String: Any] {
@@ -456,6 +616,57 @@ struct ConnectionChecks {
             precondition(model.activePageID == "pages:page1" && model.activePage.name == "Page 1" && model.pageFrames.count == 1)
         }
         print("Canvas page checks passed (isolated frames/comments/cursors, switching, selection, live updates, reconnect, legacy frames, page-local creation and cross-page undo).")
+    }
+
+    @MainActor private static func checkPageMoves(_ client: DoopClient) async throws {
+        let model = CanvasModel(id: "moves", client: client)
+        defer { client.dataHandler = nil }
+        let pages = [["id": "a", "name": "One"], ["id": "b", "name": "Two"], ["id": "c", "name": "Three"]]
+        let moved = [pages[1], pages[2], pages[0]]
+        let legacy: [String: Any] = ["id": "f", "canvasId": "moves", "name": "Legacy", "x": 0, "y": 0,
+                                      "width": 100, "height": 100, "html": ""]
+        try apply(["type": "init", "canvas": ["id": "moves", "name": "Moves", "pages": pages, "frames": [legacy]]], to: model)
+        model.select("f")
+        let original = model.pages
+        var writes = 0
+        client.dataHandler = { path, method, body in
+            precondition(path == "/api/canvases/moves/pages" && method == "PUT")
+            precondition(!model.canEdit && !model.canUndo)
+            let next = writes == 0 ? moved : pages
+            precondition(body?["expectedPages"] as? [[String: String]] == (writes == 0 ? pages : moved))
+            precondition(body?["pages"] as? [[String: String]] == next)
+            precondition(model.pages.map(\.id) == next.map { $0["id"]! } && model.selectedID == "f")
+            writes += 1
+            return try JSONSerialization.data(withJSONObject: next)
+        }
+        await model.movePage(from: 0, to: 0, in: original)
+        await model.movePage(from: 0, to: 3, in: original)
+        model.editingDisabled = true
+        await model.movePage(from: 0, to: 2, in: original)
+        model.editingDisabled = false
+        precondition(writes == 0)
+        await model.movePage(from: 0, to: 2, in: original)
+        precondition(writes == 1 && model.canUndo && model.activePageID == "a" && model.selected?.pageId == "a")
+        await model.movePage(from: 0, to: 1, in: original)
+        precondition(writes == 1, "A drag based on a stale list must not move a different page")
+        await model.undo()
+        precondition(writes == 2 && model.pages == original && !model.canUndo)
+
+        client.dataHandler = { _, _, _ in throw URLError(.notConnectedToInternet) }
+        await model.movePage(from: 2, to: 0, in: original)
+        precondition(model.error != nil && model.pages == original && !model.canUndo && model.canEdit)
+        let newer = [pages[2], pages[1], pages[0]]
+        client.dataHandler = { _, _, _ in
+            try apply(["type": "canvas:pages", "pages": moved], to: model)
+            try apply(["type": "canvas:pages", "pages": newer], to: model)
+            return try JSONSerialization.data(withJSONObject: moved)
+        }
+        await model.movePage(from: 0, to: 2, in: original)
+        precondition(model.pages.map(\.id) == ["c", "b", "a"] && !model.canUndo, "A late response cannot replace a newer broadcast")
+        client.dataHandler = { _, _, _ in throw APIError(status: 409, message: "Pages changed", pages: original) }
+        await model.movePage(from: 0, to: 1, in: model.pages)
+        precondition(model.error == "Pages changed" && model.pages == original && !model.canUndo)
+        print("Page reorder checks passed (save, selection, Undo, stale drops, read-only, rollback and conflicts).")
     }
 
     @MainActor private static func wait(_ condition: () -> Bool) async throws {

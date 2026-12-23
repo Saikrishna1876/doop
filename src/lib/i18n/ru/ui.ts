@@ -9,4 +9,6 @@ export const ui: Catalog['ui'] = {
   selectedOf: 'Выбрано {count} из {total}',
   errorTitle: 'Не удалось отобразить',
   errorRetry: 'Повторить',
+  selectionOverLimit: ' — максимум {count}',
+  selectionCapped: ' — достигнут лимит в {count}',
 }

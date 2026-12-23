@@ -75,4 +75,45 @@ describe('the ASCII search', () => {
     expect(lastIndexOfAscii(text, '<doop-use')).toBe(2)
     expect(indexOfAscii(text, '<doop-use', 3)).toBe(-1)
   })
+
+  it('folds an ASCII letter to its other case only', () => {
+    /* "ſ" uppercases to S and the Kelvin sign lowercases to k: neither is the ASCII letter */
+    expect(indexOfAscii('<ſcript><script>', '<script')).toBe(8)
+    expect(indexOfAscii('<doop-uKe>', '<doop-uke')).toBe(-1)
+    expect(lastIndexOfAscii('<script><ſcript>', '<script')).toBe(0)
+  })
+
+  /* the search as it was, a character at a time: what the native one must answer */
+  const fold = (code: number) => (code >= 65 && code <= 90 ? code + 32 : code)
+  const matchesAt = (text: string, needle: string, at: number) =>
+    [...needle].every((char, i) => fold(text.charCodeAt(at + i)) === char.charCodeAt(0))
+  function slowIndexOf(text: string, needle: string, from: number) {
+    for (let at = Math.max(0, from); at + needle.length <= text.length; at++) if (matchesAt(text, needle, at)) return at
+    return -1
+  }
+  function slowLastIndexOf(text: string, needle: string, from: number) {
+    for (let at = Math.min(from, text.length - needle.length); at >= 0; at--) if (matchesAt(text, needle, at)) return at
+    return -1
+  }
+
+  it('answers as the search a character at a time did, from every position', () => {
+    const texts = [
+      '',
+      '<',
+      '<scrip',
+      '<script',
+      '<<SCRIPT',
+      'İ<ScRiPt>a</script><script>',
+      '<doop-use<DOOP-USE></doop-use></Doop-Use>',
+      'text <style>p{}</STYLE> <doop-user-chip>',
+    ]
+    for (const text of texts)
+      for (const needle of ['<script', '</script', '<style', '<doop-use', '</doop-use', '<'])
+        for (let from = -2; from <= text.length + 2; from++) {
+          expect(indexOfAscii(text, needle, from), `${text} ${needle} ${from}`).toBe(slowIndexOf(text, needle, from))
+          expect(lastIndexOfAscii(text, needle, from), `${text} ${needle} ${from}`).toBe(
+            slowLastIndexOf(text, needle, from),
+          )
+        }
+  })
 })

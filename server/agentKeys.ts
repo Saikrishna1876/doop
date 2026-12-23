@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto'
 import { and, desc, eq, sql } from 'drizzle-orm'
 import { nanoid } from 'nanoid'
 import { db } from './db/index.ts'
+import { capture } from './analytics.ts'
+import { agentConnectionEvent } from './extensions.ts'
 import { agentKeys } from './db/schema.ts'
 import { session as authSession } from './db/auth-schema.ts'
 
@@ -77,6 +79,8 @@ export async function createAgentKey(
     )
     .returning({ id: agentKeys.id })
   if (!inserted.length) return null
+  const event = agentConnectionEvent()
+  if (event) capture(userId, event, { kind: 'key' })
   return { ...info, secret }
 }
 

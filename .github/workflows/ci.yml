@@ -16,7 +16,7 @@ jobs:
   # commit-msg hook can't see it, so this is the only place it gets checked.
   commit-message:
     if: github.event_name == 'pull_request'
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
@@ -31,14 +31,14 @@ jobs:
   # sum. Install is ~5s per job (setup-bun restores ~/.bun/install/cache keyed
   # on bun.lock), so the duplication is cheap.
   typecheck:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
       - run: bun run typecheck
 
   lint:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
@@ -49,17 +49,16 @@ jobs:
       - run: bun run knip
 
   build:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
       # The Docker build stage uses Bun even for commands named `node`.
       - run: bun run --bun build
 
-  # The suite boots a real server per integration file, which is CPU-bound on
-  # the 4-vCPU Blacksmith runner; sharding across runners is what brings the step down.
+  # Booting a server per integration file is CPU-bound, so spread the work across runners.
   test:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -81,20 +80,36 @@ jobs:
           "$path" --version
           echo "CHROME_PATH=$path" >> "$GITHUB_ENV"
           # Ubuntu 24.04 lets only the browsers it has an AppArmor profile for
-          # make the user namespaces Chrome's sandbox needs. Blacksmith's kernel
-          # has no such switch (nothing to lift), so only where it exists.
+          # create the user namespaces Chrome's sandbox needs.
           userns=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
           if [ -e "$userns" ]; then echo 0 | sudo tee "$userns" >/dev/null; fi
       # `bun run test`, not `bun test`: the suite is vitest, and `bun test`
       # would run Bun's own runner against the same files
       - run: bun run test -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}
 
+  test-actors:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - run: bun run actors:check
+      - run: >-
+          bun run test:actors --
+          tests/canvasActors.server.test.ts
+          tests/actorHost.test.ts
+          tests/actorRenderedFrames.test.ts
+          tests/actorPreparedWrite.test.ts
+          tests/actorWriter.test.ts
+          tests/actorWriteStore.test.ts
+          tests/frameReadBudget.test.ts
+          tests/componentThumbnails.server.test.ts
+
   # One status that stands for every shard, so a required check or a merge
   # queue names "tests" rather than each "test (N)"; renumbering the matrix
   # never silently drops a protection.
   tests:
-    needs: test
+    needs: [test, test-actors]
     if: always()
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     steps:
-      - run: test "${{ needs.test.result }}" = success
+      - run: test "${{ needs.test.result }}" = success && test "${{ needs.test-actors.result }}" = success

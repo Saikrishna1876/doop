@@ -1,16 +1,16 @@
 import { canvasPages } from '../../../shared/pages.ts'
 import { normalizePageBackground } from '../../../shared/pageBackground.ts'
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
 import { TOOL_SHAPES } from '../../agentToolShapes.ts'
 import * as actions from '../../actions.ts'
 import { captureFeature } from '../../featureEvents.ts'
-import { type ToolContext, agentName } from '../context.ts'
-import { err, text } from '../responses.ts'
-export function registerPagesTools(
-  server: McpServer,
-  { actorFrom, canvasFor, noCanvas, withFeedback, sharedHandler, ownerId }: ToolContext,
-) {
+import { text, err } from '../responses.ts'
+import { agentName, type ToolContext } from '../context.ts'
+
+export function registerPageTools(server: McpServer, ctx: ToolContext): void {
+  const { ownerId, actorFrom, canvasFor, noCanvas, withFeedback, sharedHandler } = ctx
+
   server.registerTool(
     'set_canvas_pages',
     {
@@ -47,8 +47,7 @@ export function registerPagesTools(
     'set_page_background',
     {
       title: 'Set a page background color',
-      description:
-        "Paint one page's canvas a color of its own, as Figma's page background does: everyone viewing that page sees frames on that color instead of the theme paper. Pass color null to go back to the theme paper. Pages report it as `background` in get_canvas.",
+      description: 'Set a page background hex color, or null for the default theme paper.',
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         canvas_id: z.string(),
@@ -73,6 +72,21 @@ export function registerPagesTools(
   )
 
   server.registerTool(
+    'set_canvas_thumbnail',
+    {
+      title: 'Set the canvas thumbnail',
+      description: 'Set the canvas preview thumbnail frame, or null for the default.',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      inputSchema: {
+        canvas_id: z.string(),
+        ...TOOL_SHAPES.set_canvas_thumbnail,
+        agent_name: agentName,
+      },
+    },
+    sharedHandler('set_canvas_thumbnail'),
+  )
+
+  server.registerTool(
     'get_prototype',
     {
       title: 'Read a canvas prototype',
@@ -82,22 +96,6 @@ export function registerPagesTools(
       inputSchema: { canvas_id: z.string(), agent_name: agentName },
     },
     sharedHandler('get_prototype'),
-  )
-
-  server.registerTool(
-    'set_canvas_thumbnail',
-    {
-      title: 'Set the canvas thumbnail',
-      description:
-        'Pick the frame people see for this canvas on their dashboards and in search, as Figma\'s "Set as thumbnail" does: your strongest direction, the finished cover. Pass frame_id null to go back to the default, the first suitable frame on the first nonempty page. get_canvas reports it as `thumbnailFrameId`.',
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-      inputSchema: {
-        canvas_id: z.string(),
-        ...TOOL_SHAPES.set_canvas_thumbnail,
-        agent_name: agentName,
-      },
-    },
-    sharedHandler('set_canvas_thumbnail'),
   )
 
   server.registerTool(

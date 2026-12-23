@@ -1,5 +1,12 @@
 import { useEffect, useState } from 'react'
-import { api, ApiError, type GithubConnectionInfo, type InstallationRepo, type RepoManifest } from '../../lib/api'
+import {
+  api,
+  ApiError,
+  errorMessage,
+  type GithubConnectionInfo,
+  type InstallationRepo,
+  type RepoManifest,
+} from '../../lib/api'
 import { AppIcon } from '../ui/brand-mark'
 import { ImportStepFooter, ImportStepHeader } from '../ImportSources'
 import { posthog } from '../../lib/posthog'
@@ -143,9 +150,15 @@ export function GithubSection({
     }
   }
 
+  /* off the list at once; a repository the server kept comes back, with the reason */
   function disconnect(connId: string) {
-    api.deleteGithubConnection(canvasId, connId).catch(console.error)
+    const gone = connections?.find((x) => x.id === connId)
+    setError(null)
     setConnections((c) => c?.filter((x) => x.id !== connId) ?? null)
+    api.deleteGithubConnection(canvasId, connId).catch((e: unknown) => {
+      if (gone) setConnections((c) => (c?.some((x) => x.id === connId) ? c : [gone, ...(c ?? [])]))
+      setError(errorMessage(e, t('canvas.disconnectRepoFailed')))
+    })
   }
 
   /* the picker offers what this canvas has not connected yet */

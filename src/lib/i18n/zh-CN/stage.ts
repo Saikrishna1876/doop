@@ -157,4 +157,25 @@ export const stage: Catalog['stage'] = {
   markResolved: '将此讨论标为已解决',
   resolveFailed: '无法解决评论。请重试。',
   commentFailed: '评论未发送，请重新输入。',
+  canvasLoading: '画布加载中…',
+  editComment: '编辑评论',
+  commentEdited: '已编辑',
+  keepMentions: '请保留原来的提及。如需提及其他人，请发送回复。',
+  commentChanged: '这条评论已更改。请取消后重新编辑以查看最新内容。',
+  editCommentFailed: '无法保存修改。请重试。',
+  framesCount: '{count} 个画框',
+
+  /* PostHog */
+  posthogShowClicks: '显示 PostHog 点击热力图',
+  posthogShowRageClicks: '显示 PostHog 愤怒点击',
+  posthogHide: '隐藏 PostHog 热力图',
+  posthogReadThisFar: '{percent}% 的访客读到了这里',
+  posthogClicksCaption: { one: 'PostHog · {days} 天内点击 {count} 次', other: 'PostHog · {days} 天内点击 {count} 次' },
+  posthogRageCaption: {
+    one: 'PostHog · {days} 天内愤怒点击 {count} 次',
+    other: 'PostHog · {days} 天内愤怒点击 {count} 次',
+  },
+  posthogNoClicks: '过去 {days} 天，PostHog 未在此宽度附近记录到 {page} 上的点击',
+  posthogNoRageClicks: '过去 {days} 天，PostHog 未在此宽度附近记录到 {page} 上的愤怒点击',
+  posthogHeatmapFailed: '无法加载 PostHog 热力图',
 }

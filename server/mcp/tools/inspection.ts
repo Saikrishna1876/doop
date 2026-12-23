@@ -1,17 +1,25 @@
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
-import { z } from 'zod'
-import { stampRender } from '../../frameCompose.ts'
-import { FRAME_SCREENSHOT_SHAPE, TOOL_SHAPES } from '../../agentToolShapes.ts'
 import * as actions from '../../actions.ts'
-import { inspectFrame, renderFrame } from '../../screenshot.ts'
-import { cacheCapture, primeImage } from '../../previews.ts'
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { z } from 'zod'
+import { frameScreenshotParameters, TOOL_SHAPES } from '../../agentToolShapes.ts'
+import { inspectFrame } from '../../screenshot.ts'
+import { renderedHeight } from '../../renderLimits.ts'
+import { stampRender } from '../../frameCompose.ts'
 import { renderStamp } from '../../styleVersion.ts'
-import { type ToolContext, agentName } from '../context.ts'
-import { attachPreview, text, err, croppedNote } from '../responses.ts'
-export function registerInspectionTools(
-  server: McpServer,
-  { actorFrom, frameFor, noFrame, withFeedbackNotice, arrive, previewMeta, embedsCard }: ToolContext,
-) {
+import { cacheCapture, frameScreenshot } from '../../previews.ts'
+import type { Frame } from '../../../shared/types.ts'
+import { text, err, attachPreview } from '../responses.ts'
+import { agentName, type ToolContext } from '../context.ts'
+
+/** Tells the agent a very tall frame's screenshot stops short of its bottom. */
+function croppedNote(frame: Frame, scale: number): string {
+  const height = renderedHeight(frame, scale)
+  return height < Math.round(frame.height) ? ` — cropped to the top ${height}px (pixel budget)` : ''
+}
+
+export function registerInspectionTools(server: McpServer, ctx: ToolContext): void {
+  const { actorFrom, frameFor, noFrame, withFeedbackNotice, arrive, previewMeta, embedsCard } = ctx
+
   server.registerTool(
     'inspect_frame',
     {
@@ -47,10 +55,10 @@ export function registerInspectionTools(
       title: 'Screenshot a frame',
       _meta: previewMeta('Rendering the frame…', 'Frame rendered'),
       description:
-        'Render a frame and return a PNG screenshot of it — this is how you SEE your design. Always review your work with this after creating or updating a frame, then fix what looks wrong (spacing, overflow, contrast, alignment) and check again. Iterate until it actually looks good, not just until the HTML seems right.',
+        'Render a frame and return a screenshot of it (a JPEG) — this is how you SEE your design. Always review your work with this after creating or updating a frame, then fix what looks wrong (spacing, overflow, contrast, alignment) and check again. Iterate until it actually looks good, not just until the HTML seems right.',
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
-        ...FRAME_SCREENSHOT_SHAPE,
+        ...frameScreenshotParameters.shape,
         scale: z
           .literal([1, 2])
           .optional()
@@ -58,27 +66,24 @@ export function registerInspectionTools(
         agent_name: agentName.optional(),
       },
     },
-    async ({ frame_id, scale = 1, delay_ms, agent_name }) => {
+    async ({ frame_id, scale, delay_ms: delayMs, finish_animations: finishAnimations, agent_name }) => {
       const live = await frameFor(frame_id, 'view')
       if (!live) return noFrame(frame_id)
       arrive(live.canvasId, agent_name)
-      /* a snapshot: an edit landing while Chromium renders must not stamp
-         this older image with its newer updatedAt, or the cache would serve
-         it as current for the next five minutes */
+      /* a snapshot, so the picture and the text beside it are of one version: an edit landing
+         while Chromium renders is not in either */
       const f = { ...live }
-      const stamp = stampRender(renderStamp(f), f)
       try {
-        const png = await renderFrame(f, scale, { delayMs: delay_ms })
-        if (delay_ms === undefined) primeImage(f, scale, png, stamp)
-        const data = png.toString('base64')
-        const timing = delay_ms === undefined ? '' : `, ${delay_ms} ms delay`
+        const stamp = embedsCard && delayMs !== undefined ? stampRender(renderStamp(f), f) : undefined
+        const image = await frameScreenshot(f, scale ?? 1, { finishAnimations, delayMs })
+        const timing = delayMs === undefined ? '' : `, ${delayMs} ms delay`
         const result = await withFeedbackNotice(
           {
             content: [
-              { type: 'image' as const, data, mimeType: 'image/png' },
+              { type: 'image' as const, data: image.toString('base64'), mimeType: 'image/jpeg' },
               {
                 type: 'text' as const,
-                text: `Screenshot of “${f.name}” (${f.width}×${f.height}@${scale}x, html ${f.html.length} bytes${timing})${croppedNote(f, scale)}`,
+                text: `Screenshot of “${f.name}” (${f.width}×${f.height}@${scale ?? 1}x, html ${f.html.length} bytes${timing})${croppedNote(f, scale ?? 1)}`,
               },
             ],
           },
@@ -86,10 +91,8 @@ export function registerInspectionTools(
           agent_name ? actorFrom(agent_name) : undefined,
         )
         if (!embedsCard) return result
-        const response = attachPreview(result, f.canvasId, [f])
-        if (delay_ms !== undefined) {
-          response.structuredContent.frames[0]!.image_url = cacheCapture(f, png, stamp)
-        }
+        const response = attachPreview(result, f.canvasId, [f], finishAnimations === false ? 'link' : 'image')
+        if (stamp) response.structuredContent.frames[0]!.image_url = cacheCapture(f, image, stamp)
         return response
       } catch (e) {
         return err(`screenshot failed: ${e instanceof Error ? e.message : String(e)}`)

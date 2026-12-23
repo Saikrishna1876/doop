@@ -2,6 +2,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
+import { blankComponent } from '../shared/framePipeline'
 import type { Frame } from '../shared/types'
 import { ElementContextMenu } from '../src/components/ElementContextMenu'
 import { ContextMenu, ContextMenuTrigger } from '../src/components/ui/context-menu'
@@ -153,5 +154,91 @@ it('opens the export dialog for the element, which outlives the menu', async () 
   } finally {
     await act(async () => root.unmount())
     container.remove()
+  }
+})
+
+it.each([true, false])('retains whole-instance actions for an older attribute override, V2 %s', async (enabled) => {
+  const { useStore } = await import('../src/lib/store')
+  const def = {
+    ...blankComponent(() => 'cbutton001', { name: 'Button', by: 'Ada', now: 1 }),
+    rev: 1,
+    template: '<button data-doop-part="root"><span data-doop-part="hint">Hint</span></button>',
+  }
+  const frame = {
+    id: 'f',
+    canvasId: 'c',
+    name: 'Page',
+    html: `<button data-doop-instance="cbutton001" data-doop-id="abc123" data-doop-rev="1" data-doop-overrides='{"hint":{"attrs":{"title":"Saved"}}}'><span data-doop-part="hint" title="Saved">Hint</span></button>`,
+  } as Frame
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  const prior = useStore.getState()
+  useStore.setState({
+    canvas: {
+      id: 'c',
+      name: 'Canvas',
+      frames: [frame],
+      components: [def],
+      createdAt: 0,
+      updatedAt: 0,
+      propertyWriter: enabled ? 'server' : undefined,
+    },
+  })
+  try {
+    act(() =>
+      root.render(
+        <ContextMenu>
+          <ContextMenuTrigger asChild>
+            <div data-layer>Hint</div>
+          </ContextMenuTrigger>
+          <ElementContextMenu frame={frame} selector="span" />
+        </ContextMenu>,
+      ),
+    )
+    await act(async () => {
+      container
+        .querySelector('[data-layer]')!
+        .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }))
+    })
+    const items = [...document.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent)
+    expect(items).not.toContain('Reset this element')
+    expect(items.some((item) => item?.startsWith('Delete element'))).toBe(!enabled)
+    expect(items.some((item) => item?.startsWith('Cut'))).toBe(!enabled)
+    expect(items).toContain('Reset overrides')
+    expect(items).toContain('Detach instance')
+  } finally {
+    act(() => root.unmount())
+    container.remove()
+    useStore.setState(prior, true)
+  }
+})
+
+it('keeps a whole linked placement movable without treating nested references as independent layers', async () => {
+  const { useStore } = await import('../src/lib/store')
+  const { linkedLayers, linkedDrop } = await import('../src/lib/layerTargets')
+  const { buildLayerTree } = await import('../src/lib/layers')
+  const prior = useStore.getState()
+  const frame = {
+    html: '<div data-doop-instance="card"><button data-doop-instance="button"><span>Text</span></button></div><p>Free</p>',
+  }
+  try {
+    useStore.setState({
+      canvas: { id: 'c', name: 'Canvas', frames: [], createdAt: 0, updatedAt: 0, propertyWriter: 'actor' },
+    })
+    expect(linkedLayers(frame, ['div'])).toBe('root')
+    expect(linkedLayers(frame, ['button'])).toBe('internal')
+    expect(linkedLayers(frame, ['p', 'span'])).toBe('internal')
+    expect(linkedLayers(frame, ['p'])).toBeUndefined()
+    expect(linkedDrop(frame, { selector: 'div', place: 'after' })).toBe(false)
+    expect(linkedDrop(frame, { selector: 'div', place: 'inside' })).toBe(true)
+    expect(linkedDrop(frame, { selector: 'button', place: 'after' })).toBe(true)
+    const [root, free] = buildLayerTree(frame.html)
+    expect(root?.internal).toBeUndefined()
+    expect(root?.children[0]?.internal).toBe(true)
+    expect(root?.children[0]?.children[0]?.internal).toBe(true)
+    expect(free?.internal).toBeUndefined()
+  } finally {
+    useStore.setState(prior, true)
   }
 })

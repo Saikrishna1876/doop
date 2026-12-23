@@ -14,6 +14,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema, type ContentBlock } from
 import { z } from 'zod'
 import { localAgentRuns } from './localAgentRuns.ts'
 import { getLocalAgentPreference, saveLocalAgentPreference } from './localAgentPreferences.ts'
+import { capture } from './analytics.ts'
 import { getCliAgentPreferences, saveCliAgentPreference } from './cliAgentPreferences.ts'
 import { store } from './store.ts'
 import { canEditCanvas, canvasesAllowing, canvasesFor } from './access.ts'
@@ -64,6 +65,8 @@ localAgentRouter.put('/', (req, res, next) => {
     /* the Plan's switch ends Claude Code's runs, not another agent's */
     if (!parsed.data.enabled) await localAgentRuns.cancel(userId, 'claude')
     await saveLocalAgentPreference(userId, parsed.data)
+    /* switching the desktop app's local agent on connects an agent too */
+    if (parsed.data.enabled) capture(userId, 'agent_connected', { kind: 'local' })
     res.json(await getLocalAgentPreference(userId))
     wake(userId)
   })().catch(next)

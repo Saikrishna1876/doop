@@ -26,15 +26,14 @@ The diagnosis then found three kinds of cause:
    memory, wherever the camera is.
 
 A branch fixed much of this in November (#689) and was shelved: 60 commits were too much to review or bisect, it
-still flickered on Kevin's canvas, and a selection outline no longer sat pixel-exact on its shape, which no number
+still flickered on the sample canvas, and a selection outline no longer sat pixel-exact on its shape, which no number
 caught. These numbers are from `main` at that time; the new benchmark measures them again before anything changes.
 
 ## The goal
 
-The canvas follows the hand on the canvases people really have. The reference is Kevin's doop.design canvas
-(`/c/pAEZOg2hMg`): 95 frames over 6 pages, up to 28 frames on a page, 3.4 MB of HTML, components, tokens and
-running animations, bigger than about nine canvases in ten. In production half the canvases with frames have 5 or
-fewer, 90% have up to 66, 99% up to 421, and the largest about 1,500.
+The canvas follows the hand on the canvases people really have. The sample canvas has
+95 frames over 6 pages, up to 28 frames on a page, 3.4 MB of HTML, components, tokens and
+running animations.
 
 There is no target number. The work is a series of improvements: each change is better on the benchmark, makes
 nothing worse, and is worth the code it adds.
@@ -70,7 +69,7 @@ nothing worse, and is worth the code it adds.
   with its range; a row is worse only when the branch's runs all fall outside the range `main` shows against
   itself, by more than a small floor. No machine lock: the benchmark warns when the machine was busy.
 - **The benchmark lives in the repo** for as long as this work runs: `bun run bench:canvas`, with a quick mode for
-  working on a change and a full mode for when the change is mature. Its canvases are a copy of Kevin's canvas and
+  working on a change and a full mode for when the change is mature. Its canvases are a copy of the sample canvas and
   two synthetic ones (60 and 400 frames on one page). Details in the plan, step 1.
 - **Every pull request** opens with plain words: the problem, the fix and the trade-offs, told through a concrete
   scenario. Then the benchmark table (`main` and the branch), and the parts of the editor the change could affect,

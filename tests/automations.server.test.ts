@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { Client, startServer, type Server } from './harness.ts'
+import { Client, sharedServer, type Server } from './harness.ts'
 import {
   AUTOMATION_EXAMPLES,
   describeSchedule,
@@ -96,6 +96,13 @@ describe('normalize', () => {
         rosterWith([{ ...AGENT_ROLES[0]!, id: 'bogus', name: 'Bogus', custom: true }]),
       )[1],
     ).toMatchObject({ roles: ['bogus'] })
+    // Saving a step from an unavailable integration must never discard its URL.
+    expect(normalizeSteps([{ type: 'pull', provider: 'unavailable', url: 'https://example.com' }])).toBe(
+      'This integration is unavailable',
+    )
+    expect(normalizeSteps([{ type: 'pull', accountId: 'legacy' }])).toMatchObject([
+      { provider: 'meta', accountId: 'legacy' },
+    ])
     expect(normalizeSteps([{ type: 'webhook' }])).toBe(
       'each step must be a pull, agent task, Slack message or Linear ticket',
     )
@@ -116,7 +123,14 @@ describe('normalize', () => {
 
   it('every example is complete once a canvas is picked', () => {
     for (const e of AUTOMATION_EXAMPLES) {
-      const steps = normalizeSteps(e.steps.map((s) => ({ ...s, canvasId: 'c', accountId: 'act_1' })))
+      const steps = normalizeSteps(
+        e.steps.map((s) => ({
+          ...s,
+          canvasId: 'c',
+          accountId: 'act_1',
+          url: 'https://www.figma.com/design/AbCdEf123456/f',
+        })),
+      )
       expect(typeof steps).not.toBe('string')
       if (typeof steps !== 'string') expect(incompleteReason(steps)).toBeUndefined()
     }
@@ -239,9 +253,9 @@ let owner: Client
 let other: Client
 
 beforeAll(async () => {
-  server = await startServer()
+  server = await sharedServer()
   owner = new Client(server)
-  await owner.signUp('owner@test.dev', 'Olive Owner')
+  await owner.signUp('automations-owner@test.dev', 'Olive Owner')
   other = new Client(server)
   await other.signUp('other@test.dev', 'Otto Other')
 }, 60_000)

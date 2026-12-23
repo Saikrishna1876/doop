@@ -1,5 +1,10 @@
 import { MAX_CARD_TARGETS } from '../shared/cardScope.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type express from 'express'
+
+const spend = vi.hoisted(() => vi.fn())
+vi.mock('../server/allowance.ts', () => ({ consumeResidentTask: spend }))
+vi.mock('../server/middleware/canvasAccess.ts', () => ({ requireCanvas: async () => true }))
 
 /* The queue mirrors into Postgres and broadcasts; this test only cares about
    the text a card carries. */
@@ -20,6 +25,7 @@ vi.mock('../server/db/persist.ts', () => ({
 
 const actions = await import('../server/actions.ts')
 const { store } = await import('../server/store.ts')
+const { mountCardRoutes } = await import('../server/routes/cards.ts')
 
 /**
  * A card's text IS the prompt the resident agent runs on. It used to be cut
@@ -33,6 +39,7 @@ const longPrompt = `${filler.repeat(3)}the real task: create one 600x400 frame n
 let canvasId: string
 
 beforeEach(() => {
+  spend.mockReset()
   actions.wire(
     () => {},
     () => {},
@@ -44,6 +51,52 @@ beforeEach(() => {
     proposals: new Map(),
   })
   canvasId = store.createCanvas('card prompt', 'kevin').id
+})
+
+/* Exercise the mounted handler directly so the test can control when the allowance resolves. */
+function sendThroughRoute() {
+  const post = vi.fn()
+  mountCardRoutes({ post } as unknown as express.Express)
+  const submit = post.mock.calls.find(([path]) => path === '/api/canvases/:id/cards')!.at(-1)
+  return () =>
+    submit(
+      { params: { id: canvasId }, user: { id: 'one', name: 'Alex' }, body: { title: 'Welcome', requestId: 'same' } },
+      { json: (body: { id: string }) => body },
+    )
+}
+
+describe('overlapping prompt requests', () => {
+  it('shares an overlapping HTTP replay even if the first card completes during the allowance check', async () => {
+    const send = sendThroughRoute()
+    /* Hold any second spend until the first card has left the active queue.
+       An ordinary active-card duplicate check can no longer protect us then. */
+    let release!: () => void
+    const delayed = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    spend.mockResolvedValueOnce({ ok: true }).mockImplementationOnce(async () => {
+      await delayed
+      return { ok: true }
+    })
+    const first = send()
+    const replay = send()
+    const { id } = await first
+    await actions.completeCard(canvasId, id)
+    release()
+    expect((await replay).id).toBe(id)
+    expect(spend).toHaveBeenCalledTimes(1)
+    expect(await actions.tasks(canvasId)).toHaveLength(1)
+  })
+
+  it('releases the request id when the shared allowance check throws', async () => {
+    const send = sendThroughRoute()
+    spend.mockRejectedValueOnce(new Error('unavailable')).mockResolvedValueOnce({ ok: true })
+    const results = await Promise.allSettled([send(), send()])
+    expect(results.map((r) => r.status)).toEqual(['rejected', 'rejected'])
+    expect(spend).toHaveBeenCalledTimes(1)
+    expect(await send()).toMatchObject({ submission: 'queue' })
+    expect(spend).toHaveBeenCalledTimes(2)
+  })
 })
 
 describe('addQueuedCard', () => {
@@ -64,6 +117,48 @@ describe('addQueuedCard', () => {
     const again = await actions.addQueuedCard(canvasId, ` ${longPrompt} `, 'kevin')
     expect(again?.id).toBe(first?.id)
     expect(await actions.tasks(canvasId)).toHaveLength(1)
+  })
+
+  it('lets the same sender restart a failed prompt once, then start fresh after completion', async () => {
+    const send = () => actions.addQueuedCard(canvasId, 'Welcome', 'Kevin', ['doop'], [], 'owner')
+    const card = (await send())!
+    const claim = () => actions.takeQueuedCardsFor(canvasId, 'Doop', 'owner')
+    expect(await claim()).toEqual([card])
+    await actions.failCard(canvasId, card.id, 'No changes')
+    expect(await claim()).toEqual([])
+    const resent = await send()
+    expect(resent?.id).toBe(card.id)
+    expect(resent?.failedAt).toBeUndefined()
+    expect(resent?.failureReason).toBeUndefined()
+    expect(resent?.claimedAt).toBeUndefined()
+    expect(await claim()).toEqual([card])
+    await send()
+    expect(await claim()).toEqual([])
+    await actions.completeCard(canvasId, card.id)
+    expect((await send())?.id).not.toBe(card.id)
+  })
+
+  it('never retries another account’s failed prompt under the same display name', async () => {
+    const send = (user: string) => actions.addQueuedCard(canvasId, 'Welcome', 'Alex', [], [], user)
+    const first = (await send('one'))!
+    await actions.failCard(canvasId, first.id, 'No changes')
+    expect((await send('two'))?.id).not.toBe(first.id)
+    expect(first.failureReason).toBe('No changes')
+  })
+
+  it('does not retry a subsequent failure on a delayed approval', async () => {
+    const input = { title: 'Welcome', userId: 'owner' }
+    const card = (await actions.addQueuedCard(canvasId, input.title, 'Alex', [], [], input.userId))!
+    await actions.failCard(canvasId, card.id, 'First failure')
+    const plan = await actions.planSubmission(canvasId, 'Alex', input)
+    if (plan?.action !== 'retry') throw new Error('expected a retry')
+    await actions.retryCard(canvasId, card.id, 'Alex')
+    await actions.failCard(canvasId, card.id, 'Second failure')
+    // Both attempts can finish in one tick in the test. Give the second failure its own timestamp.
+    card.failedAt = plan.failedAt + 1
+    const result = await actions.startSubmission(canvasId, 'Alex', input, plan)
+    expect(result?.action).toBe('existing')
+    expect(card.failureReason).toBe('Second failure')
   })
 
   it('does not merge two prompts that only share their first 200 characters', async () => {

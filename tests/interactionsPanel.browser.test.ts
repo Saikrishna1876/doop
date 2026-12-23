@@ -75,7 +75,7 @@ describe.skipIf(!findBrowserPath())('interactions panel', { timeout: 30_000 }, (
     await vi.waitFor(() => expect(saved.html).not.toContain('data-doop-'))
   })
   /* the canvas draws nothing for a hidden element's hotspot, so the panel is
-     where its interactions are seen and edited */
+     where its interactions are seen and edited, as in Figma */
   it('shows and edits the interactions of a hidden element', async () => {
     saved = {
       ...saved,

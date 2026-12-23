@@ -4,7 +4,9 @@ import { store } from './store.ts'
 import { getUserName } from './auth.ts'
 import { getWorkspace, isActive, linkSharingAllowed, personalCanvasHome, planRequired } from './workspaces.ts'
 import { isCommunityCategory, type Canvas, type CommunityItem } from '../shared/types.ts'
-import { withWireComponents } from '../shared/components.ts'
+import { componentThumbnail } from './componentThumbnails.ts'
+import { withoutImportIdentity } from './communityOrigins.ts'
+import { activeComponents, withWireComponents } from '../shared/components.ts'
 import { readPublishedCanvases, type PublishedRow } from './canvasRows.ts'
 
 /**
@@ -13,9 +15,9 @@ import { readPublishedCanvases, type PublishedRow } from './canvasRows.ts'
  * signed in can browse the listings and copy one into their own account.
  *
  * Deliberately NOT a change to canAccessCanvas: a published canvas is still
- * private to its collaborators. The gallery hands out frame ids (which the
- * public /i/ image pipeline already renders for anyone holding one) and
- * fresh copies — never the source canvas, its HTML, or a seat in its room.
+ * private to its collaborators. The gallery hands out frame IDs for /i/,
+ * component previews and fresh copies. It grants no access to the original
+ * frames' HTML or to the canvas room.
  */
 export const communityRouter = express.Router()
 
@@ -78,20 +80,39 @@ async function toItem(listing: PublishedRow): Promise<CommunityItem> {
  *  is small enough to ship at once. */
 communityRouter.get('/', async (_req, res) => {
   const listed = (await readPublishedCanvases()).flatMap((row) => {
-    const held = store.getCanvas(row.id)
+    const held = store.canvasIfLoaded(row.id)
     const listing = held ? heldListing(held) : row
     return listing?.frames.length && linkSharingAllowed(listing.workspaceId) ? [listing] : []
   })
   res.json(await Promise.all(listed.map(toItem)))
 })
 
+/** A listing grants no general canvas access. Recheck it on every read and copy. */
+export async function publishedCanvas(id: string) {
+  /* Read this canvas alone. Opening it as an editor would also load its
+     private imports and the rest of its workspace libraries. */
+  await store.loadOthers([id], { tolerant: false })
+  const source = store.canvasIfLoaded(id)
+  return source?.publishedAt !== undefined && linkSharingAllowed(source.workspaceId) ? source : undefined
+}
+
+/* As with a whole copy, the definition comes from this listing alone. The
+   ordinary preview route still requires membership of its canvas. */
+communityRouter.get('/:id/components/:componentId/preview', async (req, res) => {
+  const source = await publishedCanvas(req.params.id)
+  const def = activeComponents(source?.components).find((item) => item.id === req.params.componentId)
+  if (!source || !def) return res.status(404).json({ error: 'component not found' })
+  res.set('Cache-Control', 'private, no-store')
+  const preview = await componentThumbnail(source.id, def, req.user!.id)
+  res.json('html' in preview ? { ...preview, html: withoutImportIdentity(preview.html) } : preview)
+})
+
 /** Copy a listing into the caller's account. The copy keeps the listing's
  *  name and drops the welcome tour; the source stays untouched apart from
  *  its copy count. */
 communityRouter.post('/:id/copy', async (req, res) => {
-  const source = store.getCanvas(req.params.id)
-  if (!source || source.publishedAt === undefined || !linkSharingAllowed(source.workspaceId))
-    return res.status(404).json({ error: 'not in the gallery' })
+  const source = await publishedCanvas(req.params.id)
+  if (!source) return res.status(404).json({ error: 'not in the gallery' })
   /* where the person's new canvases go: their personal space, or the workspace
      that keeps every canvas of theirs */
   const home = personalCanvasHome(req.user!.id)
@@ -105,7 +126,7 @@ communityRouter.post('/:id/copy', async (req, res) => {
   try {
     const copy = await store.duplicateCanvas(source.id, req.user!.id, req.user!.name, {
       name: source.name,
-      dropDemo: true,
+      community: true,
       ...(homeWorkspace ? { workspaceId: homeWorkspace.id } : {}),
     })
     if (!copy) return res.status(404).json({ error: 'not in the gallery' })

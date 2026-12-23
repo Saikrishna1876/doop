@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { withFontFaces } from '../../../shared/fonts'
 import type { Frame } from '../../../shared/types'
 import { withWebFontLinks } from '../../../shared/webFonts'
 import { canvasFonts } from '../../lib/customFonts'
+import { editorSession } from '../../lib/editorSession'
 import { noteFrameDocument, requestFrame } from '../../lib/frameBridge'
 import { composeFrame, frameSource, useComposedFrame } from '../../lib/frameCompose'
 import { commitFrameEdit } from '../../lib/frameMutations'
@@ -58,6 +59,17 @@ export function useFrameDocument({
   const [runtimeDocument, setRuntimeDocument] = useState<{ html: string; request: number } | null>(null)
   /* the markup the document last showed, superseded posts included */
   const [shownHtml, setShownHtml] = useState<string | null>(null)
+  // The next batch can arrive before Chrome has even started these iframes.
+  // Count only first loads, and release the slot on a page switch too.
+  const starting = shownHtml === null
+  useLayoutEffect(() => {
+    if (!starting) return
+    const { startingFrames } = editorSession()
+    startingFrames.set(frame.id, performance.now())
+    return () => {
+      startingFrames.delete(frame.id)
+    }
+  }, [frame.id, starting])
   /* the saved source of the runtime's last edit when the save changed it (a
      hosted font's link added), and which edit it was built from: sent back
      in, the runtime takes it only if it has made no edit since */

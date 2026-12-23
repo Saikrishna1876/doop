@@ -6,7 +6,7 @@ import { findBrowserPath } from '../server/screenshot.ts'
 import { Client, startServer } from './harness.ts'
 
 it.skipIf(!findBrowserPath())(
-  'captures a finished fade and serves that same PNG to the chat card',
+  'captures a finished fade and serves that same JPEG to the chat card',
   async () => {
     const server = await startServer()
     const agent = new McpClient({ name: 'ChatGPT', version: '1.0.0' })
@@ -28,7 +28,7 @@ it.skipIf(!findBrowserPath())(
       )
       const result = await agent.callTool({
         name: 'get_frame_screenshot',
-        arguments: { frame_id: frame.id, delay_ms: 1000, agent_name: 'Tester' },
+        arguments: { frame_id: frame.id, delay_ms: 1000, finish_animations: false, agent_name: 'Tester' },
       })
       expect(result.isError).toBeFalsy()
       const { frames } = result.structuredContent as { frames: { image_url: string }[] }
@@ -36,10 +36,13 @@ it.skipIf(!findBrowserPath())(
       expect(url.searchParams.has('capture')).toBe(true)
       const preview = await fetch(url)
       expect(preview.status).toBe(200)
-      const png = Buffer.from(await preview.arrayBuffer())
-      expect(result.content).toContainEqual(expect.objectContaining({ type: 'image', data: png.toString('base64') }))
-      const pixels = await sharp(png).removeAlpha().raw().toBuffer()
-      expect([...pixels.subarray(0, 3)]).toEqual([0, 0, 255])
+      const jpeg = Buffer.from(await preview.arrayBuffer())
+      expect(result.content).toContainEqual(
+        expect.objectContaining({ type: 'image', mimeType: 'image/jpeg', data: jpeg.toString('base64') }),
+      )
+      const pixels = await sharp(jpeg).removeAlpha().raw().toBuffer()
+      expect(pixels[0]).toBeLessThan(10)
+      expect(pixels[2]).toBeGreaterThan(245)
       url.searchParams.set('capture', 'missing')
       expect((await fetch(url)).status).toBe(404)
     } finally {

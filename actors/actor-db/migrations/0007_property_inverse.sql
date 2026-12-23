@@ -1,0 +1,1 @@
+ALTER TABLE `property_edits` ADD `inverse` text;

@@ -17,7 +17,7 @@ let archive: JSZip
 beforeAll(async () => {
   // The Docker build stage runs scripts under Bun; Claude runs the extracted
   // proxy under Node. Exercise that runtime boundary rather than Node-only.
-  execFileSync('bun', ['scripts/build-claude-extension.mjs'])
+  execFileSync('bun', ['scripts/build-claude-extension.mjs', '--force'])
   archive = await JSZip.loadAsync(await readFile('public/claude-extension/doop.mcpb'))
   directory = await mkdtemp(join(tmpdir(), 'doop-claude-extension-'))
   for (const file of Object.values(archive.files)) {
@@ -36,7 +36,7 @@ afterAll(async () => {
 })
 
 it('packages the same installed dependencies under Bun and Node', async () => {
-  execFileSync(process.execPath, ['scripts/build-claude-extension.mjs'])
+  execFileSync(process.execPath, ['scripts/build-claude-extension.mjs', '--force'])
   const nodeArchive = await JSZip.loadAsync(await readFile('public/claude-extension/doop.mcpb'))
   expect(Object.keys(archive.files).sort()).toEqual(Object.keys(nodeArchive.files).sort())
   for (const name of Object.keys(archive.files).filter((name) => name.endsWith('/package.json'))) {

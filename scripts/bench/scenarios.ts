@@ -2,9 +2,11 @@
    WebSocket and MCP, the way the browser and agents reach it. Each runs a few warm-up rounds first
    (unrecorded), then enough rounds for a steady median and p95. */
 import WebSocket from 'ws'
+import { COMPOSES_HEADER } from '../../shared/frameCompose.ts'
 import { Client, type Server } from '../../tests/harness.ts'
 import { BENCH_PASSWORD, type Seed } from './seed.ts'
-import { mcpCall, memory, serverCpu, signedIn, type Row } from './server.ts'
+import { ICON_FRAME, ICON_TITLE, SCREENS, screenHeading, screenName } from './componentCanvas.ts'
+import { loop, mcpCall, memory, propagationIdle, serverCpu, signedIn, type Row } from './server.ts'
 
 const AGENT = 'Bench Agent'
 /** unrecorded rounds first, so the first timed one is not also the first run of that code */
@@ -17,6 +19,8 @@ export const PROBES = WARM_UP + ROUNDS
 
 interface InitFrame {
   id: string
+  name: string
+  updatedAt: number
   html?: string
 }
 
@@ -26,7 +30,7 @@ interface Room {
 }
 
 /** Join a canvas's room as the editor does, resolving on its first full state (`init`). */
-function join(server: Server, client: Client, canvasId: string): Promise<Room> {
+function join(server: Server, client: Client, canvasId: string, frameViews = false): Promise<Room> {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(`ws://localhost:${server.port}/ws`, { headers: { Cookie: client.header() } })
     const timer = setTimeout(() => {
@@ -43,6 +47,7 @@ function join(server: Server, client: Client, canvasId: string): Promise<Room> {
           kind: 'user',
           pagesOnDemand: true,
           composesFrames: true,
+          ...(frameViews ? { frameViews: { mode: 'source', version: 1, ifEnabled: true } } : {}),
         }),
       ),
     )
@@ -83,35 +88,77 @@ async function open(server: Server, client: Client, canvasId: string): Promise<{
   return { ms: performance.now() - started, room }
 }
 
+interface Rounds {
+  /** unrecorded rounds first, `WARM_UP` unless said */
+  warmUp?: number
+  /** run before each round (warm-up rounds included) and outside its measure: a round with
+   *  either is measured alone, from after its setup to before its cleanup */
+  setup?: (i: number) => Promise<void>
+  cleanup?: (i: number) => Promise<void>
+}
+
 /** Let the server's queued writes land and collect its heap, so a scenario pays for neither the
  *  writes nor the garbage of the one before; run `warmUp` unrecorded rounds, then time `rounds`
- *  rounds, with the server CPU time they took between them. A round that returns a number timed
- *  itself (the part of it a person waits on), and that is its value instead. */
+ *  rounds, with the server CPU time they took and how its event loop fared meanwhile (the share of
+ *  the time it was busy, its worst delay). A round that returns a number timed itself (the part of
+ *  it a person waits on), and that is its value instead. Rounds with a setup or a cleanup are each
+ *  measured on their own, after the writes and garbage of their setup are gone too. */
 async function measure(
   server: Server,
   env: Record<string, string>,
   rounds: number,
   round: (i: number) => Promise<number | void>,
-  warmUp = WARM_UP,
-): Promise<{ values: number[]; cpu: number }> {
+  { warmUp = WARM_UP, setup, cleanup }: Rounds = {},
+): Promise<{ values: number[]; cpu: number; busy: number; delay: number }> {
   await server.settleWrites()
   await memory(env)
-  for (let i = 0; i < warmUp; i++) await round(-1 - i)
-  const cpuBefore = await serverCpu(env)
   const values: number[] = []
-  for (let i = 0; i < rounds; i++) {
+  const timed = async (i: number) => {
     const started = performance.now()
     const own = await round(i)
-    values.push(typeof own === 'number' ? own : performance.now() - started)
+    if (i >= 0) values.push(typeof own === 'number' ? own : performance.now() - started)
   }
-  return { values, cpu: ((await serverCpu(env)) - cpuBefore) / rounds }
+  const spent = { cpu: 0, active: 0, idle: 0, delay: 0 }
+  /* the server's CPU time and event loop over `run` */
+  const window = async (run: () => Promise<void>) => {
+    await loop(env)
+    const cpuBefore = await serverCpu(env)
+    await run()
+    spent.cpu += (await serverCpu(env)) - cpuBefore
+    const { active, idle, delay } = await loop(env)
+    spent.active += active
+    spent.idle += idle
+    spent.delay = Math.max(spent.delay, delay)
+  }
+  if (setup || cleanup)
+    for (let k = 0; k < warmUp + rounds; k++) {
+      const i = k < warmUp ? -1 - k : k - warmUp
+      await setup?.(i)
+      await server.settleWrites()
+      await memory(env)
+      if (i < 0) await timed(i)
+      else await window(() => timed(i))
+      await cleanup?.(i)
+    }
+  else {
+    for (let i = 0; i < warmUp; i++) await round(-1 - i)
+    await window(async () => {
+      for (let i = 0; i < rounds; i++) await timed(i)
+    })
+  }
+  return {
+    values,
+    cpu: spent.cpu / rounds,
+    busy: spent.active / (spent.active + spent.idle),
+    delay: spent.delay,
+  }
 }
 
 export async function scenarios(server: Server, env: Record<string, string>, seed: Seed): Promise<Row[]> {
   const person = await signedIn(server, 'sign-in', { email: seed.email, password: BENCH_PASSWORD })
   const rows: Row[] = []
-  const row = async (name: string, rounds: number, round: (i: number) => Promise<number | void>, warmUp?: number) => {
-    rows.push({ name, unit: 'ms', ...(await measure(server, env, rounds, round, warmUp)) })
+  const row = async (name: string, rounds: number, round: (i: number) => Promise<number | void>, options?: Rounds) => {
+    rows.push({ name, unit: 'ms', ...(await measure(server, env, rounds, round, options)) })
   }
   /* the open alone is timed; closing the room afterwards is not (its server CPU still counts) */
   const visit = async (canvasId: string) => {
@@ -128,7 +175,9 @@ export async function scenarios(server: Server, env: Record<string, string>, see
     return id
   }
   await row('cold open (60 frames)', ROUNDS, () => visit(nextProbe()))
-  await row(`cold open, large (${seed.largeFrames} frames)`, seed.large.length, (i) => visit(seed.large[i]!), 0)
+  await row(`cold open, large (${seed.largeFrames} frames)`, seed.large.length, (i) => visit(seed.large[i]!), {
+    warmUp: 0,
+  })
   await row('warm open', ROUNDS, (i) => visit(seed.probes[(i + seed.probes.length) % seed.probes.length]!))
 
   /* the same person in two tabs: one edits a frame, the other hears of it */
@@ -206,7 +255,13 @@ export async function scenarios(server: Server, env: Record<string, string>, see
     }
   })
   /* a round is a whole stream: its CPU over its eight calls */
-  rows.push({ name: 'agent append_frame_html (one chunk)', unit: 'ms', values: chunks, cpu: streams.cpu / 8 })
+  rows.push({
+    ...streams,
+    name: 'agent append_frame_html (one chunk)',
+    unit: 'ms',
+    values: chunks,
+    cpu: streams.cpu / 8,
+  })
 
   await row('home list', QUICK_ROUNDS, async () => {
     const answers = await Promise.all([person.get('/api/canvases'), person.get('/api/workspaces')])
@@ -243,6 +298,191 @@ export async function scenarios(server: Server, env: Record<string, string>, see
   const end = await memory(env)
   rows.push({ name: 'heap at the end', unit: 'MB', values: [end.heap] })
   rows.push({ name: 'RSS at the end', unit: 'MB', values: [end.rss] })
+  rows.push(...(await componentScenarios(server, env, seed)))
+  return rows
+}
+
+/* ------------------------------------------------------------ the component-heavy canvas */
+
+/** rounds of the component rows: seconds each, so fewer, each on a canvas of its own */
+const COMPONENT_WARM_UP = 1
+const COMPONENT_ROUNDS = 5
+/** copies of the component-heavy canvas the rows use up: one per round of the five rows that open
+ *  or change one, warm-up included, and one kept open for the reads */
+export const COMPONENT_COPIES = 5 * (COMPONENT_WARM_UP + COMPONENT_ROUNDS) + 1
+
+/* Each round opens or changes a fresh copy of the component canvas. The benchmark opens the page in
+   its setup where it needs the canvas's frames in memory (a person on its page),
+   and deletes the copy afterwards, so the server holds one such canvas at a time. */
+async function componentScenarios(server: Server, env: Record<string, string>, seed: Seed): Promise<Row[]> {
+  const owner = await signedIn(server, 'sign-in', { email: seed.componentAccount.email, password: BENCH_PASSWORD })
+  const key = seed.componentAccount.agentKey
+  const rows: Row[] = []
+  const row = async (name: string, rounds: number, round: (i: number) => Promise<number | void>, options?: Rounds) => {
+    rows.push({ name, unit: 'ms', ...(await measure(server, env, rounds, round, options)) })
+  }
+  const copies = [...seed.componentCanvases]
+  const nextCopy = () => {
+    const id = copies.shift()
+    if (!id) throw new Error('out of component canvas copies')
+    return id
+  }
+  const frameNamed = (room: Room, name: string) => {
+    const frame = room.frames.find((f) => f.name === name)
+    if (frame?.html === undefined) throw new Error(`no frame "${name}" with HTML on the opened page`)
+    return frame as InitFrame & { html: string }
+  }
+  const remove = async (canvasId: string) => {
+    const res = await owner.req(`/api/canvases/${canvasId}`, { method: 'DELETE' })
+    if (!res.ok) throw new Error(`deleting ${canvasId}: ${res.status} ${await res.text()}`)
+  }
+  /* a round on a copy a person has open: joined in its setup, left and deleted in its cleanup */
+  let canvasId = ''
+  let room: Room | undefined
+  const opened: Rounds = {
+    warmUp: COMPONENT_WARM_UP,
+    setup: async () => {
+      canvasId = nextCopy()
+      room = await join(server, owner, canvasId)
+    },
+    cleanup: async () => {
+      if (room) await leave(room)
+      room = undefined
+      await remove(canvasId)
+    },
+  }
+  const openRoom = () => {
+    if (!room) throw new Error('no room open')
+    return room
+  }
+
+  /* what one open component canvas holds: the heap after it is opened, less the heap before */
+  await server.settleWrites()
+  const before = await memory(env)
+  const held = nextCopy()
+  const heldRoom = (await open(server, owner, held)).room
+  const after = await memory(env)
+  const iconFrame = frameNamed(heldRoom, ICON_FRAME)
+
+  await row('components: agent get_frame (84 icons)', ROUNDS, async () => {
+    await mcpCall(server, key, 'get_frame', { frame_id: iconFrame.id, agent_name: AGENT })
+  })
+  await row(
+    'components: agent get_frame (84 icons, expand_components)',
+    COMPONENT_ROUNDS * 2,
+    async () => {
+      await mcpCall(server, key, 'get_frame', { frame_id: iconFrame.id, expand_components: true, agent_name: AGENT })
+    },
+    { warmUp: COMPONENT_WARM_UP },
+  )
+  await leave(heldRoom)
+  await remove(held)
+
+  /* cold: as "cold open", a copy opened for the first time since boot; deleted once left */
+  await row(
+    `components: cold open (${SCREENS + 1} frames)`,
+    COMPONENT_ROUNDS,
+    async () => {
+      canvasId = nextCopy()
+      const { ms, room: visited } = await open(server, owner, canvasId)
+      await leave(visited)
+      return ms
+    },
+    { warmUp: COMPONENT_WARM_UP, cleanup: () => remove(canvasId) },
+  )
+
+  /* as the editor does since it renders frames itself: the room without their HTML, then every
+     frame's source, a few to a request (src/lib/frameWindow.ts) */
+  await row(
+    'components: cold open, sources only',
+    COMPONENT_ROUNDS,
+    async () => {
+      canvasId = nextCopy()
+      const started = performance.now()
+      const visited = await join(server, owner, canvasId, true)
+      let left = visited.frames.map((frame) => frame.id)
+      while (left.length) {
+        const query = left.slice(0, 32).map((id) => `frameId=${id}`)
+        const res = await owner.get(
+          `/api/canvases/${canvasId}/frame-views?${query.join('&')}&mode=source&version=1&renderer=worker`,
+        )
+        if (!res.ok) throw new Error(`frame views of ${canvasId}: ${res.status}`)
+        const { views } = (await res.json()) as { views: { frameId: string; kind: string }[] }
+        const failed = views.find((view) => view.kind !== 'source' && view.kind !== 'expanded')
+        if (failed || !views.length) throw new Error(`a frame came as ${failed?.kind ?? 'nothing'}`)
+        const read = new Set(views.map((view) => view.frameId))
+        left = left.filter((id) => !read.has(id))
+      }
+      const ms = performance.now() - started
+      await leave(visited)
+      return ms
+    },
+    { warmUp: COMPONENT_WARM_UP, cleanup: () => remove(canvasId) },
+  )
+
+  /* An agent changes Icon's markup, and every frame in memory that uses it is
+     rendered again in the background (server/propagation.ts, `propagateIntoFrame`), one frame a
+     tick, after the reply. The round ends when that queue is empty, read by the server's own probe:
+     the one signal that covers every frame, whether its turn rendered it, found nothing to change
+     or was skipped over its work budget. The room's frame:updated messages miss the last two */
+  await row(
+    'components: agent update_component Icon, until settled',
+    COMPONENT_ROUNDS,
+    async () => {
+      await mcpCall(server, key, 'update_component', {
+        canvas_id: canvasId,
+        component: 'Icon',
+        find: `>${ICON_TITLE}</title>`,
+        replace: `>${ICON_TITLE} glyph</title>`,
+        agent_name: AGENT,
+      })
+      await propagationIdle(env)
+    },
+    opened,
+  )
+
+  /* agents at work on the page at once: an edit to each screen, all sent together */
+  await row(
+    `components: agent burst of ${SCREENS} edit_frame_html`,
+    COMPONENT_ROUNDS,
+    async () => {
+      const page = openRoom()
+      await Promise.all(
+        Array.from({ length: SCREENS }, (_, i) =>
+          mcpCall(server, key, 'edit_frame_html', {
+            frame_id: frameNamed(page, screenName(i)).id,
+            old_str: screenHeading(i),
+            new_str: `${screenHeading(i)}, edited`,
+            agent_name: AGENT,
+          }),
+        ),
+      )
+    },
+    opened,
+  )
+
+  /* Save the same editable screen heading as the browser benchmark. The editor protects
+     text inside linked copies and sends the frame source through src/lib/api.ts updateFrame. */
+  await row(
+    'components: browser save (screen heading)',
+    COMPONENT_ROUNDS,
+    async (i) => {
+      const frame = frameNamed(openRoom(), screenName(0))
+      const heading = screenHeading(0)
+      const edited = frame.html.replace(heading, `Edited ${i}`)
+      if (edited === frame.html) throw new Error(`no heading in ${frame.name}`)
+      const saved = await owner.req(`/api/frames/${frame.id}`, {
+        method: 'PATCH',
+        headers: { [COMPOSES_HEADER]: '1' },
+        body: JSON.stringify({ html: edited, expectedUpdatedAt: frame.updatedAt }),
+      })
+      if (!saved.ok) throw new Error(`save failed: ${saved.status} ${await saved.text()}`)
+      await saved.arrayBuffer()
+    },
+    opened,
+  )
+
+  rows.push({ name: 'components: heap one open canvas adds', unit: 'MB', values: [after.heap - before.heap] })
   return rows
 }
 
@@ -275,14 +515,20 @@ function format(value: number, unit: Row['unit']): string {
   return `${value.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })} ${unit}`
 }
 
-/** One Markdown table: each scenario's rounds, median, p95 and server CPU per round. */
+/** One Markdown table: each scenario's rounds, median, p95, server CPU per round, and the share of
+ *  the row's time the server's event loop was busy and its worst delay. */
 export function table(rows: Row[]): string {
-  const lines = ['| scenario | n | median | p95 | server CPU |', '| --- | --: | --: | --: | --: |']
+  const lines = [
+    '| scenario | n | median | p95 | server CPU | loop busy | worst loop delay |',
+    '| --- | --: | --: | --: | --: | --: | --: |',
+  ]
   for (const row of rows) {
     const sorted = [...row.values].sort((a, b) => a - b)
     const cpu = row.cpu === undefined ? '' : format(row.cpu, 'ms')
+    const busy = row.busy === undefined ? '' : `${Math.round(row.busy * 100)} %`
+    const delay = row.delay === undefined ? '' : format(row.delay, 'ms')
     lines.push(
-      `| ${row.name} | ${sorted.length} | ${format(percentile(sorted, 0.5), row.unit)} | ${format(percentile(sorted, 0.95), row.unit)} | ${cpu} |`,
+      `| ${row.name} | ${sorted.length} | ${format(percentile(sorted, 0.5), row.unit)} | ${format(percentile(sorted, 0.95), row.unit)} | ${cpu} | ${busy} | ${delay} |`,
     )
   }
   return lines.join('\n')

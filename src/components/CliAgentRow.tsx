@@ -116,7 +116,11 @@ export function CliAgentRow({
       if (!userId) return
       const { native: fresh } = await refreshCliAgents(userId, { fresh: true })
       if (!fresh[agent]?.installed) throw new Error(t('models.cliAgentInstallToConnect', { agent: name }))
-      if (fresh[agent].outdated) throw new Error(t('models.cliAgentUpdateToConnect', { agent: name }))
+      if (fresh[agent].outdated) {
+        // The refreshed panel explains unreadable versions and unsupported majors.
+        if (!fresh[agent].cliVersion || !fresh[agent].minVersion) return
+        throw new Error(t('models.cliAgentUpdateToConnect', { agent: name }))
+      }
       await connectCliAgent(userId, agent)
     })
 
@@ -147,11 +151,11 @@ export function CliAgentRow({
             {supported && native && !native.installed && <p>{t('models.cliAgentNotFound', { agent: name })}</p>}
             {supported && native?.installed && native.outdated && (
               <p>
-                {t('models.cliAgentOutdated', {
-                  agent: name,
-                  version: native.cliVersion ?? '',
-                  min: native.minVersion ?? '',
-                })}
+                {!native.cliVersion
+                  ? t('models.cliAgentUnknownVersion', { agent: name })
+                  : !native.minVersion
+                    ? t('models.cliAgentUpdateDoop', { agent: name })
+                    : t('models.cliAgentOutdated', { agent: name, version: native.cliVersion, min: native.minVersion })}
               </p>
             )}
             {supported && <p>{t('models.cliAgentOnlyDoopTools', { agent: name })}</p>}

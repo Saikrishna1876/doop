@@ -2,7 +2,7 @@ import { DEFAULT_EXPORT_SCALE, exportPixelSize, fitExportScale, parseExportScale
 import { elementIdSelector, isElementId, MAX_LAYER_SELECTOR_CHARS } from '../shared/elementId.ts'
 import type { Frame } from '../shared/types.ts'
 import { env } from './env.ts'
-import { hasElementId } from './elementIds.ts'
+import { hasElementId } from '../shared/elementIds.ts'
 
 /**
  * One layer of a frame as an image: the frame rendered whole, then cut to

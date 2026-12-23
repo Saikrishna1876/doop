@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { Page } from 'puppeteer-core'
 import { findBrowserPath } from '../server/screenshot'
-import { editingFrame, pagePerTest } from './browser'
+import { editingFrame, frameBarrier, pagePerTest } from './browser'
 import { canvasFrame, openCanvasPage } from './canvasPageFixture'
 
 /* A double-click on text opens it for editing with all of it selected, and
@@ -28,6 +28,24 @@ describe.skipIf(!findBrowserPath())('typing into text opened by a double-click',
     page = await pages.open()
     page.setDefaultTimeout(10_000)
     await page.setViewport({ width: 1400, height: 900 })
+    await page.evaluateOnNewDocument(() => {
+      if (window !== window.top) return
+      window.MessageChannel = class extends MessageChannel {
+        constructor() {
+          super()
+          this.port1.addEventListener('message', (event) => {
+            if (event.data?.event !== 'settled' || !document.body?.dataset.holdSettle) return
+            event.stopImmediatePropagation()
+            document.body.dataset.settling = 'true'
+            window.addEventListener(
+              'release-settle',
+              () => this.port1.dispatchEvent(new MessageEvent('message', { data: event.data })),
+              { once: true },
+            )
+          })
+        }
+      }
+    })
     await openCanvasPage(page, [FRAME, SHAPE])
   })
 
@@ -63,6 +81,67 @@ describe.skipIf(!findBrowserPath())('typing into text opened by a double-click',
     await page.keyboard.type(text)
     return doc
   }
+
+  it.each(['Escape', 'click away'])('keeps an incoming edit when leaving untouched text by %s', async (exit) => {
+    const saves: string[] = []
+    page.on('request', (request) => {
+      if (request.method() === 'PATCH' && request.url().endsWith('/api/frames/frame')) saves.push(request.postData()!)
+    })
+    const doc = await doubleClickAndType('Card', 'Edit me', await textPoint('Card', 70, 62), '')
+    await page.evaluate(() => window.canvasPageHarness.patchFrame('frame', { html: '<p>Agent edit</p>' }))
+    if (exit === 'Escape') await page.keyboard.press('Escape')
+    else {
+      const at = await textPoint('Card', 300, 450)
+      await page.mouse.click(at.x, at.y)
+    }
+    await doc.waitForFunction(() => !document.querySelector('[contenteditable]'))
+    await frameBarrier(page, 'iframe[title="Card"]')
+    expect(saves).toEqual([])
+    await shown('Card', 'Agent edit')
+  })
+
+  it.each(['middle-button pan', 'Shift-click'])(
+    'returns keyboard shortcuts to the canvas after a %s',
+    async (gesture) => {
+      const doc = await doubleClickAndType('Card', 'Edit me', await textPoint('Card', 70, 62), 'typed')
+      /* Both gestures keep the edited frame selected. Focus has to leave the
+         iframe even though deselection won't end the edit for us. */
+      const at = await textPoint('Card', 300, 450)
+      if (gesture === 'middle-button pan') {
+        await page.mouse.move(at.x, at.y)
+        await page.mouse.down({ button: 'middle' })
+        await page.mouse.move(at.x + 50, at.y, { steps: 4 })
+        await page.mouse.up({ button: 'middle' })
+      } else {
+        await page.keyboard.down('Shift')
+        await page.mouse.click(at.x, at.y)
+        await page.keyboard.up('Shift')
+      }
+      await page.keyboard.press('r')
+      expect(await page.evaluate(() => window.canvasPageHarness.tool())).toBe('rectangle')
+      expect(await doc.$eval('#copy', (p) => p.textContent)).toBe('typed')
+    },
+  )
+
+  it.each(['Escape', 'peer lock'])('waits for the final edit on %s before posting another document', async (exit) => {
+    const doc = await doubleClickAndType('Card', 'Edit me', await textPoint('Card', 70, 62), 'typed')
+    await page.evaluate(() => {
+      document.body.dataset.holdSettle = 'true'
+    })
+    if (exit === 'Escape') await page.keyboard.press('Escape')
+    else await page.evaluate(() => window.canvasPageHarness.patchFrame('frame', { locked: true }))
+    await page.waitForSelector('body[data-settling]')
+    await page.waitForFunction(() => window.canvasPageHarness.frameHtml('frame').includes('typed'))
+    await page.evaluate(() => window.canvasPageHarness.patchFrame('frame', { html: '<body>Peer edit</body>' }))
+    /* Hold the reply past the former half-second cutoff. */
+    await new Promise((resolve) => setTimeout(resolve, 600))
+    expect(await doc.$eval('#copy', (p) => p.textContent)).toBe('typed')
+    await page.evaluate(() => {
+      delete document.body.dataset.holdSettle
+      window.dispatchEvent(new Event('release-settle'))
+    })
+    await shown('Card', 'Peer edit')
+  })
 
   it('types over the selected text of a standalone text shape instead of running shortcuts', async () => {
     const doc = await doubleClickAndType('Text', 'test', await textPoint('Text', 20, 18), 'try me')

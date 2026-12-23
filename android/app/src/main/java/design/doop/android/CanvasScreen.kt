@@ -82,15 +82,20 @@ private val specialists=listOf("ux" to "UX Lead","copy" to "Copywriter","brand" 
             Column(Modifier.align(Alignment.BottomCenter).widthIn(max=680.dp).fillMaxWidth().padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 if(selection!=null) Surface(shape=RoundedCornerShape(14.dp),shadowElevation=1.dp,border=BorderStroke(1.dp,MaterialTheme.colorScheme.outlineVariant)) {
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.Center) {
-                        Tool("Copy selection",DoopIcons.ContentCopy,selection!=null && !actionBusy) {val f=selection!!;val e=model.element;runAction {SelectionActions.copy(context,f,e)}}
-                        Tool("Paste",DoopIcons.ContentPaste,model.canEdit && !actionBusy) {runAction {SelectionActions.paste(context,model)}}
-                        Tool("Duplicate selection",DoopIcons.CopyAll,selection!=null && model.canEdit && !selection.locked && !actionBusy) {
+                        if(!selection.editableDocument) Text(when(selection.content) {
+                            FrameContent.Pending -> "Loading frame…"
+                            FrameContent.Failed -> "Preview unavailable"
+                            else -> "Read-only preview"
+                        },Modifier.padding(12.dp))
+                        Tool("Copy selection",DoopIcons.ContentCopy,selection.editableDocument && !actionBusy) {val f=selection!!;val e=model.element;runAction {SelectionActions.copy(context,f,e)}}
+                        Tool("Paste",DoopIcons.ContentPaste,selection.editableDocument && model.canEdit && !actionBusy) {runAction {SelectionActions.paste(context,model)}}
+                        Tool("Duplicate selection",DoopIcons.CopyAll,selection.editableDocument && model.canEdit && !selection.locked && !actionBusy) {
                             val f=selection!!;val e=model.element
                             runAction {if(e==null) model.addFrame(f) else model.patchFrame(f,obj("html" to SelectionActions.edit(context,f,e,"duplicate")))}
                         }
-                        Tool("Delete selection",DoopIcons.DeleteOutline,selection!=null && model.canEdit && !selection.locked && !actionBusy) {deleting=selection!! to model.element}
-                        Tool("Export selection",DoopIcons.IosShare,selection!=null && !actionBusy) {panel="export"}
-                        Tool("Frame properties",DoopIcons.Tune,selection!=null) {inspector=selection}
+                        Tool("Delete selection",DoopIcons.DeleteOutline,selection.editableDocument && model.canEdit && !selection.locked && !actionBusy) {deleting=selection!! to model.element}
+                        Tool("Export selection",DoopIcons.IosShare,selection.editableDocument && !actionBusy) {panel="export"}
+                        Tool("Frame properties",DoopIcons.Tune,selection.editableDocument) {inspector=selection}
                     }
                 }
                 Surface(shape=RoundedCornerShape(18.dp),shadowElevation=2.dp,border=BorderStroke(1.dp,MaterialTheme.colorScheme.outline)) {Column(Modifier.padding(horizontal=10.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
@@ -131,7 +136,7 @@ private val specialists=listOf("ux" to "UX Lead","copy" to "Copywriter","brand" 
             when(panel) {
                 "frames"->LazyColumn {items(model.pageFrames,key={it.id}) { f ->
                     ListItem(headlineContent={Text(f.name)},supportingContent={Text("${f.width.toInt()} × ${f.height.toInt()}"+(if(f.locked) " · Locked" else "")+(if(f.hidden) " · Hidden" else ""))},modifier=Modifier.clickable {model.select(f.id);view.fit(f);panel=null},
-                        trailingContent={Tool("Properties for ${f.name}",DoopIcons.Tune) {inspector=f;panel=null}})
+                        trailingContent={Tool("Properties for ${f.name}",DoopIcons.Tune,f.editableDocument) {inspector=f;panel=null}})
                 };item {TextButton(onClick={model.action {model.addFrame()};panel=null},enabled=model.canEdit) {Icon(DoopIcons.Add,null);Text("Add frame")}}}
                 "pages"->LazyColumn {items(model.pages,key={it.id}) { p -> ListItem(headlineContent={Text(p.name)},supportingContent={Text("${model.board?.frames?.count { model.board!!.pageOf(it)==p.id } ?: 0} frames")},trailingContent={if(model.activePage==p.id) Icon(DoopIcons.Check,null)},modifier=Modifier.clickable {model.selectPage(p.id);panel=null}) }}
                 "comments"->CommentsPanel(model)

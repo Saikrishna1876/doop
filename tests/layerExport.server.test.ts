@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { findBrowserPath } from '../server/screenshot.ts'
 import type { Canvas, Frame } from '../shared/types'
-import { Client, startServer, type Server } from './harness.ts'
+import { Client, sharedServer, type Server } from './harness.ts'
 
 /** `/i/<frameId>.png?element=` / `?selector=`: the URL export_layer hands out. */
 
@@ -14,7 +14,7 @@ let server: Server
 let frame: Frame
 
 beforeAll(async () => {
-  server = await startServer()
+  server = await sharedServer()
   const owner = new Client(server)
   await owner.signUp('layers@test.dev', 'Layer Owner')
   const canvas: Canvas = await (await owner.post('/api/canvases', { name: 'Layers' })).json()

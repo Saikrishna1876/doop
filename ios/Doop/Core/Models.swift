@@ -35,9 +35,16 @@ public struct CanvasDocument: Codable, Identifiable {
     public func pageID(for frame: DesignFrame) -> String { frame.pageId ?? effectivePages[0].id }
 }
 
-public struct CanvasPage: Codable, Identifiable {
+public struct CanvasPage: Codable, Identifiable, Equatable {
     public var id: String
     public var name: String
+}
+
+struct APIError: LocalizedError {
+    let status: Int
+    let message: String
+    var pages: [CanvasPage]? = nil
+    var errorDescription: String? { message }
 }
 
 public struct DesignFrame: Codable, Identifiable, Equatable, Sendable {
@@ -48,7 +55,39 @@ public struct DesignFrame: Codable, Identifiable, Equatable, Sendable {
     public var y: Double
     public var width: Double
     public var height: Double
-    public var html: String
+    private var document: String?
+    public var updatedAt: Int64?
+    public var rendered: Int64?
+    // These transient fields never make it into a clipboard document or a write.
+    private var snapshot: String?
+    public var unavailable = false
+    private enum CodingKeys: String, CodingKey {
+        case id, canvasId, name, x, y, width, height, document = "html", pageId, hidden, locked, updatedAt, rendered
+    }
+    public var html: String {
+        get { document ?? snapshot ?? "" }
+        set { document = newValue; snapshot = nil; unavailable = false }
+    }
+    public var editableDocument: Bool { document != nil }
+    public var hasPreview: Bool { editableDocument || snapshot != nil }
+
+    public mutating func evictView() {
+        document = nil
+        snapshot = nil
+        unavailable = false
+    }
+
+    public mutating func accept(_ view: FrameView) -> Bool {
+        guard id == view.frameId, !hasPreview, !unavailable else { return false }
+        guard ["composed", "fallback"].contains(view.kind), let value = view.html else {
+            unavailable = true
+            return true
+        }
+        guard let updatedAt, view.updatedAt == updatedAt, view.rendered == (rendered ?? 0) else { return false }
+        if view.kind == "composed" && view.readOnly != true { document = value }
+        else { snapshot = value }
+        return true
+    }
     public var pageId: String?
     public var hidden: Bool?
     public var locked: Bool?
@@ -366,8 +405,81 @@ public struct WorkspaceSummary: Codable, Identifiable {
     public var active: Bool
 }
 
+public struct FrameViewFormat: Decodable {
+    public let mode: String
+    public let version: Int
+}
+
+public struct FrameView: Decodable {
+    public let frameId: String
+    public let kind: String
+    public let html: String?
+    public let readOnly: Bool?
+    public let updatedAt: Int64?
+    public let rendered: Int64?
+}
+
+public struct FrameViewPage: Decodable {
+    public let version: Int
+    public let views: [FrameView]
+
+    public static func path(canvas: String, ids: [String]) -> String {
+        let query = ids.map { "frameId=" + ($0.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "") }
+        return "/api/canvases/\(canvas)/frame-views?mode=composed&version=1&" + query.joined(separator: "&")
+    }
+
+    public static func decode(_ data: Data, requested: [String]) throws -> [FrameView] {
+        let page = try JSONDecoder().decode(Self.self, from: data)
+        guard page.version == 1, !page.views.isEmpty, requested.starts(with: page.views.map(\.frameId)) else {
+            throw URLError(.cannotParseResponse)
+        }
+        return page.views
+    }
+
+    public static func priority(_ frames: [DesignFrame], selected: String?, viewport: CGRect?) -> [String] {
+        var ids = [selected].compactMap { $0 }
+        let candidates = frames.lazy.filter { $0.hidden != true && $0.id != selected }
+        if let box = viewport, box.width > 0, box.height > 0 {
+            let nearby = candidates.compactMap { frame -> (String, CGFloat)? in
+                let x = abs(frame.x + frame.width / 2 - box.midX) - frame.width / 2
+                let y = abs(frame.y + frame.height / 2 - box.midY) - frame.height / 2
+                let distance = max(x / box.width, y / box.height)
+                return distance <= 0.8 ? (frame.id, CGFloat(distance)) : nil
+            }
+            ids += nearby.sorted { $0.1 < $1.1 }.prefix(48 - ids.count).map { $0.0 }
+        } else {
+            ids += candidates.prefix(12).map(\.id)
+        }
+        return ids
+    }
+}
+
+public extension CanvasDocument {
+    // Return at most one request. A short response advances the next request
+    // by just the accepted prefix. Evict off-screen documents, keeping geometry.
+    mutating func trimViews(_ priority: [String], limit: Int = 12 * 1024 * 1024) -> [String] {
+        var indices = [String: Int]()
+        for i in frames.indices { indices[frames[i].id] = i }
+        var remaining = limit
+        var pending = [String]()
+        var retained = Set<Int>()
+        for id in priority {
+            guard let i = indices[id] else { continue }
+            remaining -= frames[i].html.utf16.count
+            if remaining < 0 { break }
+            retained.insert(i)
+            if !frames[i].hasPreview && !frames[i].unavailable && pending.count < 12 { pending.append(id) }
+        }
+        for i in frames.indices where !retained.contains(i) && (frames[i].hasPreview || frames[i].unavailable) {
+            frames[i].evictView()
+        }
+        return pending
+    }
+}
+
 /// Unknown protocol fields remain forward-compatible with newer servers.
 public struct CanvasEvent: Decodable {
+    public var frameViews: FrameViewFormat?
     public var type: String
     public var canvas: CanvasDocument?
     public var frame: DesignFrame?

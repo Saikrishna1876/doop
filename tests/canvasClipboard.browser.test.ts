@@ -3,7 +3,7 @@ import type { Page } from 'puppeteer-core'
 import type { CanvasRole } from '../shared/canvasRole'
 import type { Frame } from '../shared/types'
 import { findBrowserPath } from '../server/screenshot'
-import { fixtureUrl, pagePerTest } from './browser'
+import { fixtureUrl, pagePerTest, waitForFrameZoom } from './browser'
 
 declare global {
   interface Window {
@@ -11,6 +11,7 @@ declare global {
       seed: (frames: Frame[], role?: CanvasRole) => void
       pick: (...selectors: string[]) => void
       frames: () => Frame[]
+      selectedIds: () => string[]
       picked: () => string[]
       lockFrame: () => void
       notice: () => string | undefined
@@ -22,6 +23,9 @@ declare global {
 const HTML = `<!doctype html><html><body style="margin:0;padding:20px">
   <section id="card" style="width:200px;height:100px"><h1>Card</h1><button>Action</button></section>
   <p id="other">Other element</p>
+  <div id="empty" style="width:0;height:0"></div>
+  <div id="arrow" style="scale:-1 1;width:40px;height:20px">→</div>
+  <table><tbody><tr id="row"><td id="cell">Price</td></tr></tbody></table>
 </body></html>`
 const FRAME: Frame = {
   id: 'f',
@@ -82,8 +86,14 @@ describe.skipIf(!findBrowserPath() || !CLIPBOARD_IS_RELIABLE)('canvas clipboard 
     })
   }
 
+  async function seedShapes(frames: Frame[]) {
+    await page.evaluate((frames) => window.canvasClipboardHarness.seed(frames), frames)
+    await waitForFrameZoom(page, frames.length)
+  }
+
   /* the frame's name at its left end, clear of a picked element's rotate zones */
   async function clickFrameTitle(button: 'left' | 'right' = 'left') {
+    await waitForFrameZoom(page, await page.evaluate(() => window.canvasClipboardHarness.frames().length))
     await page.click('[data-frame-title]', { button, offset: { x: 4, y: 9 } })
   }
 
@@ -190,6 +200,164 @@ describe.skipIf(!findBrowserPath() || !CLIPBOARD_IS_RELIABLE)('canvas clipboard 
     expect(await count('section')).toBe(1)
   })
 
+  it('pastes a copied card on empty canvas, then pastes the same copy back into its frame', async () => {
+    await page.evaluate(() => window.canvasClipboardHarness.pick('#card'))
+    await chord('c')
+    await page.mouse.click(75, 825)
+    await chord('v')
+    await expect.poll(() => created.length).toBe(1)
+    expect(created[0]).toMatchObject({ width: 200, height: 100 })
+    expect(created[0]!.html).toContain('data-doop-canvas-element="true"')
+    expect(created[0]!.html).toContain('<button>Action</button>')
+    expect(await count('section')).toBe(1)
+    await page.evaluate(() => window.canvasClipboardHarness.pick('#other'))
+    await chord('v')
+    await expect.poll(() => count('section')).toBe(2)
+    expect(created).toHaveLength(1)
+  })
+
+  it.each(['keyboard', 'frame menu'])(
+    'pastes a standalone rectangle into a frame via the %s, then onto empty canvas',
+    async (via) => {
+      const shape = {
+        ...FRAME,
+        id: 'rect',
+        name: 'Rectangle',
+        x: 470,
+        width: 110,
+        height: 70,
+        html: '<body data-doop-canvas-element="true"><div data-doop-drawing="rectangle" style="position:absolute;left:0;top:0;width:100%;height:100%;background:red"></div></body>',
+      }
+      const target =
+        via === 'keyboard'
+          ? FRAME
+          : {
+              ...FRAME,
+              html: HTML.replace(
+                'margin:0',
+                'position:relative;margin:20px;height:300px;transform:scale(0.5);transform-origin:0 0',
+              ),
+            }
+      await seedShapes([target, shape])
+      const doc = (await (await page.$('iframe[title="Frame"]'))!.contentFrame())!
+      if (via === 'frame menu') await doc.waitForFunction(() => document.body.style.margin === '20px')
+      const rectangle = await page.waitForSelector('iframe[title="Rectangle"]')
+      await (await rectangle!.contentFrame())!.waitForSelector('[data-doop-drawing]')
+      const box = (await rectangle!.boundingBox())!
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+      // The click picks the shape after the double-click window. Let it finish before changing targets.
+      await page.waitForFunction(() => window.canvasClipboardHarness.picked().length === 1)
+      await chord('c')
+      if (via === 'keyboard') {
+        await clickFrameTitle()
+        await chord('v')
+      } else {
+        await clickFrameTitle('right')
+        await choose('Paste')
+      }
+      const selector = '[data-doop-drawing="rectangle"]'
+      await expect.poll(() => count(selector)).toBe(1)
+      expect(created).toHaveLength(0)
+      expect(await page.evaluate(() => window.canvasClipboardHarness.frames()[1]!.html)).toBe(shape.html)
+      expect(await page.evaluate(() => window.canvasClipboardHarness.picked())).toHaveLength(1)
+      const pasted = await doc.waitForSelector(selector)
+      expect(await pasted!.evaluate((el) => el.getBoundingClientRect().toJSON())).toMatchObject({
+        x: 145,
+        y: 115,
+        width: 110,
+        height: 70,
+      })
+      await page.evaluate(() => window.canvasClipboardHarness.undo())
+      expect(await count(selector)).toBe(0)
+      await page.mouse.click(75, 825)
+      await chord('v')
+      await expect.poll(() => created.length).toBe(1)
+      expect(created[0]).toMatchObject({ html: shape.html, width: 110, height: 70 })
+    },
+  )
+
+  it('pastes an area selection of standalone shapes as separate layers in one undo step', async () => {
+    const shape = {
+      ...FRAME,
+      id: 'a',
+      name: 'First',
+      x: 450,
+      y: 30,
+      width: 80,
+      height: 60,
+      html: '<body data-doop-canvas-element="true"><div data-doop-drawing="rectangle"></div></body>',
+    }
+    const other = { ...shape, id: 'b', name: 'Second', x: 470, y: 110, width: 40, height: 40 }
+    await seedShapes([FRAME, shape, other])
+    const first = (await (await page.waitForSelector('iframe[title="First"]'))!.boundingBox())!
+    const second = (await (await page.waitForSelector('iframe[title="Second"]'))!.boundingBox())!
+    await page.mouse.move(first.x - 12, first.y - 12)
+    await page.mouse.down()
+    await page.mouse.move(first.x + first.width + 12, second.y + second.height + 12, { steps: 8 })
+    await page.mouse.up()
+    expect(await page.evaluate(() => window.canvasClipboardHarness.selectedIds())).toEqual([shape.id, other.id])
+    await chord('c')
+    await clickFrameTitle()
+    expect(await page.evaluate(() => window.canvasClipboardHarness.selectedIds())).toEqual([FRAME.id])
+    await chord('v')
+    const selector = '[data-doop-drawing]'
+    await expect.poll(() => count(selector)).toBe(2)
+    expect(created).toHaveLength(0)
+    expect(await page.evaluate(() => window.canvasClipboardHarness.picked())).toHaveLength(2)
+    const doc = (await (await page.$('iframe[title="Frame"]'))!.contentFrame())!
+    await doc.waitForSelector(selector)
+    expect(await doc.$$eval(selector, (els) => els.map((el) => el.getBoundingClientRect().toJSON()))).toMatchObject([
+      { x: 160, y: 90, width: 80, height: 60 },
+      { x: 180, y: 170, width: 40, height: 40 },
+    ])
+    await page.evaluate(() => window.canvasClipboardHarness.undo())
+    expect(await count(selector)).toBe(0)
+    await page.mouse.click(75, 825)
+    await chord('v')
+    await expect.poll(() => created.length).toBe(2)
+  })
+
+  it('pastes cut layers at the right-click, keeping their spacing and undoing them together', async () => {
+    await page.evaluate(() => window.canvasClipboardHarness.pick('#other', '#empty', '#card'))
+    await chord('x')
+    await expect.poll(() => count('section, p')).toBe(0)
+    const origin = await page.$eval('iframe[data-doop-frame]', (el) => el.getBoundingClientRect().toJSON())
+    const zoom = origin.width / FRAME.width
+    await page.mouse.click(75, 825, { button: 'right' })
+    await choose('Paste')
+    await expect.poll(() => created.length).toBe(3)
+    expect(created[0]).toMatchObject({
+      x: Math.round((75 - origin.x) / zoom),
+      y: Math.round((825 - origin.y) / zoom),
+      width: 200,
+      height: 100,
+    })
+    expect(created[1]).toMatchObject({ x: created[0]!.x, y: created[0]!.y! + 116 })
+    expect(created[2]).toMatchObject({ y: created[0]!.y, width: 120, height: 120 })
+    expect(created[2]!.x).toBeGreaterThan(created[1]!.x! + created[1]!.width!)
+    await page.evaluate(() => window.canvasClipboardHarness.undo())
+    await expect.poll(() => deleted.sort()).toEqual(['new1', 'new2', 'new3'])
+    expect(await count('section, p')).toBe(0)
+  })
+
+  it.each(['#arrow', '#row', '#cell'])('keeps %s intact when pasted on the canvas', async (selector) => {
+    await page.evaluate((s) => window.canvasClipboardHarness.pick(s), selector)
+    await chord('c')
+    await page.mouse.click(75, 825)
+    await chord('v')
+    await expect.poll(() => created.length).toBe(1)
+    const result = await page.evaluate(
+      ({ html, selector }) => {
+        const doc = new DOMParser().parseFromString(html, 'text/html')
+        const el = doc.querySelector<HTMLElement>(selector)!
+        return { scale: el.style.scale, cell: doc.querySelector('table td')?.textContent }
+      },
+      { html: created[0]!.html!, selector },
+    )
+    if (selector === '#arrow') expect(result.scale).toBe('-1 1')
+    else expect(result.cell).toBe('Price')
+  })
+
   it('pastes a newer external image instead of stale copied elements', async () => {
     await page.evaluate(() => window.canvasClipboardHarness.pick('#card'))
     await chord('c')
@@ -259,6 +427,8 @@ describe.skipIf(!findBrowserPath() || !CLIPBOARD_IS_RELIABLE)('canvas clipboard 
     const doc = (await (await page.$('iframe[data-doop-frame]'))!.contentFrame())!
     await doc.click('h1', { button: 'right' })
     await choose('Copy')
+    // The menu writes asynchronously. Wait for the system clipboard to replace the screenshot.
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toContain('doop:clipboard:')
     await chord('v')
     await expect.poll(() => count('h1')).toBe(2)
     expect(uploads).toBe(0)
@@ -301,6 +471,38 @@ describe.skipIf(!findBrowserPath() || !CLIPBOARD_IS_RELIABLE)('canvas clipboard 
     expect(await count('#other')).toBe(1)
     expect(await count('section')).toBe(1)
   })
+
+  it.each(['c', 'x'] as const)(
+    'takes both Shift-clicked canvas shapes with Ctrl+%s after the click delay',
+    async (key) => {
+      const shapes = ['blue', 'orange'].map((name, i) => ({
+        ...FRAME,
+        id: name,
+        name,
+        x: i * 180,
+        width: 100,
+        height: 100,
+        html: `<body data-doop-canvas-element="true" style="margin:0"><div data-doop-drawing="rect" style="width:100px;height:100px;background:${name}"></div></body>`,
+      }))
+      await seedShapes(shapes)
+      const click = async (name: string) => {
+        const frame = await page.waitForSelector(`iframe[title="${name}"]`)
+        await (await frame!.contentFrame())!.waitForSelector('[data-doop-drawing]')
+        const box = (await frame!.boundingBox())!
+        await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+      }
+      await click(key === 'c' ? 'blue' : 'orange')
+      await page.keyboard.down('Shift')
+      await click(key === 'c' ? 'orange' : 'blue')
+      await page.keyboard.up('Shift')
+      // Let both clicks pass the 250 ms double-click window before copying.
+      await new Promise((resolve) => setTimeout(resolve, 450))
+      await chord(key)
+      await chord('v')
+      await expect.poll(() => created.map((f) => f.html!).sort()).toEqual(shapes.map((f) => f.html).sort())
+      expect(deleted.sort()).toEqual(key === 'x' ? ['blue', 'orange'] : [])
+    },
+  )
 
   it('cuts a selected frame and pastes it as a new frame', async () => {
     await clickFrameTitle()

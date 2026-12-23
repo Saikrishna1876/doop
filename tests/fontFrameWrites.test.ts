@@ -3,8 +3,7 @@ import type { Actor } from '../shared/types'
 import type { CustomFont } from '../shared/fonts'
 
 /* Frame writes mirror into Postgres and broadcast; only the saved HTML
-   matters here. The stream idle sweep is a module-level interval, so the
-   clock is faked before actions.ts loads. */
+   matters here. The idle sweep runs on the test clock. */
 vi.mock('../server/db/persist.ts', () => ({
   saveToken: () => {},
   deleteToken: () => {},
@@ -39,6 +38,7 @@ const actions = await import('../server/actions.ts')
 const { store } = await import('../server/store.ts')
 /* idle streams settle through the canvas write entry, as the server wires it at boot */
 ;(await import('../server/canvasWrites.ts')).wireCanvasWrites()
+actions.startFramePlayback()
 
 /**
  * A frame write that names a library family gets that family's @font-face —

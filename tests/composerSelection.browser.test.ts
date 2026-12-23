@@ -1,45 +1,60 @@
 import { createServer } from 'node:http'
-import { symlinkSync } from 'node:fs'
-import path from 'node:path'
 import type { AddressInfo } from 'node:net'
-import { PGlite } from '@electric-sql/pglite'
-import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { findBrowserPath } from '../server/screenshot'
-import { pagePerTest } from './browser'
-import { Client, startServer, type Server } from './harness'
+import { pagePerTest, serveBuilt, type BuiltServer } from './browser'
+import { Client, freePort, startServer, type Server } from './harness'
 
 describe.skipIf(!findBrowserPath())('prompting with a frame selection', () => {
   const pages = pagePerTest()
+  let web: BuiltServer
   let server: Server
   let instructions = ''
+  let attempts = 0
   const model = createServer(async (request, response) => {
     let body = ''
     for await (const chunk of request) body += chunk
     const message = body && JSON.parse(body).messages?.[0]?.content
-    if (typeof message === 'string' && message.includes('Redesign these screens')) instructions = message
+    if (typeof message === 'string' && message.includes('Redesign these screens')) {
+      instructions = message
+      attempts++
+    }
     response.writeHead(400, { 'content-type': 'application/json' })
     response.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'End of test' } }))
   })
 
   beforeAll(async () => {
     await new Promise<void>((resolve) => model.listen(0, '127.0.0.1', resolve))
+    /* the built app in front of the server: the web server needs the backend's port for its
+       proxy and the backend needs its origin as BETTER_AUTH_URL, so the port is picked first */
+    const port = await freePort()
+    web = await serveBuilt({
+      '/api': { target: `http://localhost:${port}` },
+      '/ws': { target: `ws://localhost:${port}`, ws: true },
+    })
     server = await startServer({
-      NODE_ENV: 'production',
-      BETTER_AUTH_SECRET: 'only-for-the-local-browser-test',
+      PORT: String(port),
+      BETTER_AUTH_URL: web.origin,
       DOOP_AGENT_PROVIDER: 'anthropic',
       RESIDENT_TASK_LIMIT: '5',
       ANTHROPIC_API_KEY: 'local-test',
       ANTHROPIC_BASE_URL: `http://127.0.0.1:${(model.address() as AddressInfo).port}`,
     })
-    symlinkSync(inject('browserRig')!.builtDir, path.join(server.dataDir, 'dist'), 'junction')
   }, 60_000)
   afterAll(async () => {
     await server?.stop()
+    await web?.close()
     await new Promise<void>((resolve) => model.close(() => resolve()))
   })
 
-  it('saves exactly the three selected frames and sends them to the resident agent', async () => {
+  it('sends the three selected frames and retries the same failed card on a second Send', async () => {
+    /* straight to the server, not through the web server: that listens on `localhost`, which is
+       only ::1 on Linux, and Node's fetch of `localhost` goes to 127.0.0.1. The session cookie is
+       the host's, whatever the port, so the page on the web server still carries it. */
     const owner = await new Client(server).signUp('scope@test.dev', 'Scope Tester')
+    /* a fresh account is asked the onboarding questions over its first canvas,
+       and that modal's overlay would take the first click meant for a layer row */
+    await owner.put('/api/me/onboarding', { role: null, intent: null })
     const canvas = await (await owner.post('/api/canvases', { name: 'Scope test' })).json()
     const ids: string[] = []
     for (const name of ['Home', 'Pricing', 'Account', 'Unselected']) {
@@ -54,7 +69,7 @@ describe.skipIf(!findBrowserPath())('prompting with a frame selection', () => {
     await page
       .browserContext()
       .setCookie(...Array.from(owner.cookies, ([name, value]) => ({ name, value, domain: 'localhost' })))
-    await page.goto(`${server.base}/c/${canvas.id}`)
+    await page.goto(`${web.origin}/c/${canvas.id}`)
     const row = (id: string) => `[data-row-key="${id}"]`
     await page.waitForSelector(row(selected[0]!))
     await page.click(row(selected[0]!))
@@ -75,20 +90,29 @@ describe.skipIf(!findBrowserPath())('prompting with a frame selection', () => {
     const cardInstructions = instructions.split('\n\n')[0]!
     expect([...cardInstructions.matchAll(/frame ([\w-]+) \("/g)].map((match) => match[1])).toEqual(selected)
     expect(cardInstructions).not.toContain(ids[3]!)
-    expect(instructions.split('Frames currently on the canvas:')[1]).toContain(ids[3]!)
+    expect(instructions).not.toContain(ids[3]!)
     expect(instructions).not.toContain('Deliver TWO new frames')
 
-    await server.stop({ keepData: true })
-    const db = new PGlite(path.join(server.dataDir, 'data', 'pg'))
-    try {
-      const { rows } = await db.query<{ scope: string }>('SELECT scope FROM tasks WHERE id = $1', [card.id])
-      expect(rows).toHaveLength(1)
-      expect(JSON.parse(rows[0]?.scope ?? 'null')).toEqual({
-        frameId: selected[2],
-        additionalTargets: selected.slice(0, 2).map((frameId) => ({ frameId })),
-      })
-    } finally {
-      await db.close()
-    }
+    /* the scope as stored, once the server's writes have landed */
+    await server.settleWrites()
+    const rows = await server.sql(`SELECT scope FROM tasks WHERE id = '${String(card.id).replaceAll("'", "''")}'`)
+    expect(rows).toHaveLength(1)
+    expect(JSON.parse(String(rows[0]?.scope ?? 'null'))).toEqual({
+      frameId: selected[2],
+      additionalTargets: selected.slice(0, 2).map((frameId) => ({ frameId })),
+    })
+
+    /* The local model refused the first attempt. Resend through the composer,
+       leaving the Retry button untouched. The model must receive a second call. */
+    await page.waitForSelector('button::-p-text(Retry)', { visible: true })
+    await page.click(composer)
+    await page.type(composer, 'Redesign these screens')
+    await page.waitForSelector('button[aria-label=Send]:enabled')
+    const resent = page.waitForResponse(
+      (r) => r.url().endsWith(`/canvases/${canvas.id}/cards`) && r.request().method() === 'POST',
+    )
+    await page.keyboard.press('Enter')
+    expect(await (await resent).json()).toMatchObject({ id: card.id, submission: 'retry' })
+    await expect.poll(() => attempts, { timeout: 15_000 }).toBe(2)
   }, 60_000)
 })

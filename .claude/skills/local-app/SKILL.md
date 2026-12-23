@@ -25,6 +25,7 @@ the comment at the top of `scripts/local/index.ts`.
      empty account.
    - `--user <email>` (repeatable): other accounts; the first one is signed in. The password is always
      `password12345`; the default account is `dev@doop.test`.
+   - `--onboarding`: keep the first-run questionnaire, for a check of onboarding itself.
    - `--no-sign-in`: leave the browser signed out, for a check of signing in.
    - `--fresh`: a new database, seeded again (restarts a running app).
    - `[name]`: a second app from the same checkout (`bun run local up clean --seed none`).

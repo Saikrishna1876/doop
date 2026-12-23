@@ -79,6 +79,8 @@ beforeEach(async () => {
     proposals: new Map(),
   })
   actions.setComments(CANVAS.id, [])
+  /* in memory, as the entry point that reached it opened it */
+  store.init([CANVAS])
   vi.spyOn(store, 'getCanvas').mockImplementation((id) => (id === CANVAS.id ? CANVAS : undefined))
   vi.spyOn(store, 'getFrame').mockImplementation((id) => CANVAS.frames.find((f) => f.id === id))
   /* a comment stamps its element's id into the frame: apply it to the fixture */

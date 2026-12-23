@@ -1,7 +1,34 @@
 import type { Frame } from '../../shared/types'
 import { isCanvasElementHtml } from '../../shared/canvasPreview'
 import { DOOP_ATTR } from '../../shared/doopAttrs'
-import { buildLayerTree, isElementLocked } from './layers'
+import { buildLayerTree, isElementLocked, readDocument, type DropTarget } from './layers'
+import { useStore } from './store'
+
+/** A placement can move or be deleted as a whole. A layer inside one,
+ * including a nested instance root, belongs to its enclosing component.
+ * Check every member before applying any part of a mixed selection. */
+export function linkedLayers(frame: Pick<Frame, 'html'>, selectors: readonly string[]) {
+  if (!useStore.getState().canvas?.propertyWriter || !frame.html.includes(DOOP_ATTR.instance)) return
+  const doc = readDocument(frame.html)
+  const marker = '[' + DOOP_ATTR.instance + ']'
+  let root = false
+  for (const selector of selectors) {
+    try {
+      const el = doc.querySelector(selector)
+      if (!el || el.parentElement?.closest(marker)) return 'internal'
+      if (el.matches(marker)) root = true
+    } catch {
+      // A transient live selector may not resolve in the saved document.
+      return 'internal'
+    }
+  }
+  return root ? 'root' : undefined
+}
+
+export function linkedDrop(frame: Pick<Frame, 'html'>, target: DropTarget): boolean {
+  const scope = linkedLayers(frame, [target.selector])
+  return scope === 'internal' || (scope === 'root' && target.place === 'inside')
+}
 
 /** A locked layer, or one inside a locked box, takes no edits from the stage
  *  or the rail: it can be selected in the Layers panel (so it can be
@@ -21,7 +48,7 @@ export function takesLayers(frame: Frame, hasLayers: boolean): boolean {
 /** A standalone element is a frame holding one top-level layer with the
  *  canvas-element marker: the Layers rail shows it as that layer, at the
  *  root. Its selector, when the frame is one. */
-export function standaloneSelector(frame: Frame): string | null {
+export function standaloneSelector(frame: Pick<Frame, 'html'>): string | null {
   if (!isCanvasElementHtml(frame.html)) return null
   const [only, ...more] = buildLayerTree(frame.html)
   return only && !more.length ? only.selector : null
@@ -36,7 +63,7 @@ export function isStandalonePick(frame: Frame, selectors: string[]): boolean {
 /** A transparent document the size of its one element: the markup fills the
  *  frame, so resizing the frame resizes the element as it does a drawing.
  *  `measured`: the frame is the element's rendered box, transforms included,
- *  so its own transform is switched off; otherwise the frame is its layout
+ *  so only its flip stays. Otherwise the frame is its layout
  *  box and the transform stays. */
 export function standaloneDocument(markup: string, { measured = true }: { measured?: boolean } = {}): string {
   const doc = new DOMParser().parseFromString('<!doctype html><html><head></head><body></body></html>', 'text/html')
@@ -46,11 +73,14 @@ export function standaloneDocument(markup: string, { measured = true }: { measur
   doc.body.innerHTML = markup
   const el = doc.body.firstElementChild as HTMLElement | SVGElement | null
   if (!el || doc.body.children.length !== 1) return ''
-  /* the element is measured as rendered, transforms included, and that box
-     becomes the frame: a transform, inline or from a carried rule, would
-     apply a second time on top */
-  if (measured)
-    for (const name of ['transform', 'translate', 'scale', 'rotate']) el.style.setProperty(name, 'none', 'important')
+  if (measured) {
+    /* The rendered box already includes the scale's magnitude. Keep only
+       the signs written by Flip, so a mirrored layer still faces the same way. */
+    const [x = 1, y = x] = el.style.getPropertyValue('scale').split(/\s+/).map(parseFloat)
+    const flip = x < 0 || y < 0 ? `${x < 0 ? -1 : 1} ${y < 0 ? -1 : 1}` : 'none'
+    el.style.setProperty('scale', flip, 'important')
+    for (const name of ['transform', 'translate', 'rotate']) el.style.setProperty(name, 'none', 'important')
+  }
   for (const [name, value] of [
     ['position', 'absolute'],
     ['left', '0'],

@@ -146,9 +146,7 @@ export function selectAll(): boolean {
   const same = ids.length === s.selectedIds.length && ids.every((id) => s.selectedIds.includes(id))
   if (!ids.length || (same && !s.selectedElement)) return false
   s.selectMany(ids)
-  /* a page-wide selection is frames: the shape's pick would otherwise stay
-     (selectMany keeps it when the primary frame is the same) and ⌫ would
-     take only the shape */
+  /* Even on a page with just one unlocked shape, select its frame. */
   s.pickElement(null)
   return true
 }

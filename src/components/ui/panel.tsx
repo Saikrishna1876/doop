@@ -6,7 +6,6 @@ import { useT } from '@/lib/i18n'
 import * as TabsPrimitive from '@radix-ui/react-tabs'
 
 import { Button } from './button'
-import { CollapsibleTrigger } from './collapsible'
 import { Tooltip } from './tooltip'
 import { SearchIcon, XIcon } from './icons'
 import { Input } from './input'
@@ -255,21 +254,6 @@ function PanelBoundary({ children }: { children: React.ReactNode }) {
   )
 }
 
-/** A full-width row that expands the section under it. Wrap it and its panel
- *  in <Collapsible> — Radix does the aria-controls/expanded wiring. */
-function PanelDisclosure({ className, ...props }: React.ComponentProps<typeof CollapsibleTrigger>) {
-  return (
-    <CollapsibleTrigger
-      data-slot="panel-disclosure"
-      className={cn(
-        'flex w-full items-center gap-2 border-t border-line-soft bg-transparent px-3 py-2.5 text-left text-[12px] text-ink-soft hover:text-ink',
-        className,
-      )}
-      {...props}
-    />
-  )
-}
-
 /** The small ✕ that closes a rail. Draws its own glyph: a text ✕ sits on a
  *  baseline and never centres in the button, the icon does. */
 function PanelClose({
@@ -333,6 +317,5 @@ export {
   PanelIconTab,
   PanelTabPanel,
   PanelClose,
-  PanelDisclosure,
   panelVariants,
 }

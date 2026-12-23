@@ -1,5 +1,4 @@
-import { beforeAll, expect, it, vi } from 'vitest'
-import type { drizzle as pgliteDrizzle } from 'drizzle-orm/pglite'
+import { expect, it, vi } from 'vitest'
 import { eq } from 'drizzle-orm'
 import type { AgentTask, TaskFeedback } from '../shared/types.ts'
 import { db } from '../server/db/index.ts'
@@ -9,22 +8,17 @@ import * as t from '../server/db/schema.ts'
    what the next write says: a feedback row is saved with its reply and then
    again with its completion, back to back. */
 vi.mock('../server/db/index.ts', async () => {
-  const { PGlite } = await import('@electric-sql/pglite')
+  const { migratedPglite } = await import('./support/pgliteSnapshot.ts')
   const { drizzle } = await import('drizzle-orm/pglite')
   const schema = await import('../server/db/schema.ts')
-  return { db: drizzle(new PGlite(), { schema }) }
+  return { db: drizzle(await migratedPglite(), { schema }) }
 })
 
 const persist = await import('../server/db/persist.ts')
 
 const CANVAS = 'canvas-1'
 
-beforeAll(async () => {
-  const { migrate } = await import('drizzle-orm/pglite/migrator')
-  await migrate(db as unknown as ReturnType<typeof pgliteDrizzle>, { migrationsFolder: 'server/db/migrations' })
-})
-
-it('keeps a card’s answer across a reload', async () => {
+it('keeps a card’s answer and its model across a reload', async () => {
   const card: AgentTask = {
     id: 'card-1',
     agentName: 'Doop',
@@ -35,13 +29,16 @@ it('keeps a card’s answer across a reload', async () => {
     claimedAt: 2,
   }
   persist.saveTask(CANVAS, card)
-  persist.saveTask(CANVAS, { ...card, reply: 'Softened the hero.', endedAt: 3 })
+  persist.saveTask(CANVAS, { ...card, reply: 'Softened the hero.', ranOn: 'Doop (claude-sonnet-5)', endedAt: 3 })
   await vi.waitFor(async () => {
     const [row] = await db.select().from(t.tasks).where(eq(t.tasks.id, card.id))
     expect(row?.endedAt).toBe(3)
   })
   const { tasks } = await persist.readTasks(CANVAS)
-  expect(tasks.find((x) => x.id === card.id)?.reply).toBe('Softened the hero.')
+  expect(tasks.find((x) => x.id === card.id)).toMatchObject({
+    reply: 'Softened the hero.',
+    ranOn: 'Doop (claude-sonnet-5)',
+  })
 })
 
 it('a reply saved just before completion leaves the feedback completed', async () => {

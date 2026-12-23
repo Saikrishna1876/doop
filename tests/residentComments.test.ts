@@ -52,6 +52,8 @@ beforeEach(async () => {
     proposals: new Map(),
   })
   actions.setComments(CANVAS, [])
+  /* the canvas in memory, as the entry point that reached it opened it */
+  store.init([{ id: CANVAS, name: 'Canvas', createdAt: 0, updatedAt: 0, frames: [] }])
   vi.spyOn(store, 'getFrame').mockImplementation((id) => (id === FRAME.id ? FRAME : undefined))
   vi.spyOn(store, 'updateFrame').mockImplementation((id, patch) => {
     const f = store.getFrame(id)
@@ -119,6 +121,7 @@ describe('the resident agent replying in a thread', () => {
 
   it('stays on its own canvas', async () => {
     const c = await ask()
+    store.init([{ id: 'canvas-2', name: 'Other', createdAt: 0, updatedAt: 0, frames: [] }])
     const posted = await replyInThread('canvas-2', c.id, 'Done', actor(), run())
     expect(posted.ok).toBe(false)
     expect(await texts(c.id)).toHaveLength(1)

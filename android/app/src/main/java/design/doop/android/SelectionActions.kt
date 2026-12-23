@@ -16,6 +16,7 @@ import kotlin.coroutines.resumeWithException
 
 object SelectionActions {
     suspend fun edit(context:Context,frame:Frame,element:ElementSelection?,action:String,markup:String=""):String = withContext(Dispatchers.Main) {
+        frame.requireDocument()
         require(element==null || element.html==frame.html) { "This selection changed. Select it again." }
         withTimeout(10000) { suspendCancellableCoroutine { continuation ->
             val web=WebView(context)
@@ -40,6 +41,7 @@ object SelectionActions {
         } }
     }
     suspend fun copy(context:Context,frame:Frame,element:ElementSelection?) {
+        frame.requireDocument()
         val markup=if(element==null) null else edit(context,frame,element,"copy")
         val payload=obj("frame" to frame.json(),"markup" to markup).toString()
         // Android's clipboard travels through Binder. Leave room for both text
@@ -64,6 +66,7 @@ object SelectionActions {
     }.build().toString()
     fun shareText(context:Context,text:String) { context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,text),"Share")) }
     suspend fun export(context:Context,model:CanvasModel,frame:Frame,element:ElementSelection?,image:Boolean) {
+        frame.requireDocument()
         if(element!=null) edit(context,frame,element,"copy") // reject an ambiguous/stale selector before exporting
         val directory=File(context.cacheDir,"exports").apply { mkdirs() }
         // Export files are short-lived, private cache files. Clean only this app's old exports.

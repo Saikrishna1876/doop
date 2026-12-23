@@ -10,7 +10,8 @@ import { isAgentKeySecret, verifyAgentKey } from '../agentKeys.ts'
 import { touchMcpToken } from '../mcpConnections.ts'
 import { MCP_SCOPES, mcpGrant } from '../mcpOAuth.ts'
 import { getUserName, isBanned } from '../auth.ts'
-import { capture, captureThrottled } from '../analytics.ts'
+import { agentConnectionEvent } from '../extensions.ts'
+import { captureDaily, captureThrottled } from '../analytics.ts'
 
 /** Stateless streamable-HTTP MCP endpoint. */
 
@@ -138,17 +139,26 @@ export async function serveMcpRequest(
   }
   /* A custom (bring-your-own) agent talking to us is the behavior we want to
      grow — instrument it. `initialize` marks a fresh client session (and is
-     the only message carrying the client's name); tool calls mark actual use,
+     the only message carrying the client's name), counted once a day per
+     person and client. Tool calls mark actual use,
      throttled because one design task is dozens of calls. */
   if (session?.userId) {
     const msgs = Array.isArray(req.body) ? req.body : [req.body]
     for (const msg of msgs) {
       if (msg?.method === 'initialize') {
-        if (bearer) rememberClientName(bearer, msg.params?.clientInfo?.name)
-        capture(session.userId, 'custom_agent_connected', {
-          agent_client: msg.params?.clientInfo?.name,
-          agent_client_version: msg.params?.clientInfo?.version,
-        })
+        const agentClient = msg.params?.clientInfo?.name
+        if (bearer) rememberClientName(bearer, agentClient)
+        const event = agentConnectionEvent()
+        captureDaily(
+          session.userId,
+          event ?? 'custom_agent_connected',
+          {
+            ...(event && { kind: 'mcp' }),
+            agent_client: agentClient,
+            agent_client_version: msg.params?.clientInfo?.version,
+          },
+          String(agentClient ?? ''),
+        )
       } else if (msg?.method === 'tools/call') {
         captureThrottled(session.userId, 'custom_agent_used', { first_tool: msg.params?.name })
       }

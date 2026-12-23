@@ -1,0 +1,42 @@
+# BuildKit uses this file in place of .dockerignore for the app image.
+# Keep the same exclusions, then omit files that cannot affect the app build.
+addons
+**/node_modules
+**/target
+**/dist
+**/data
+**/data.*/
+**/.claude
+**/.git
+**/.env*
+**/.npmrc
+**/.netrc
+**/.ssh
+**/*.pem
+**/*.key
+**/public/*-plugin
+**/public/optional
+
+# tests, docs and the repository's own tooling
+tests
+docs
+.context
+.github
+.husky
+.storybook
+*.md
+screenshots
+release
+
+# the native apps, the browser and editor extensions, the agent app packages
+# the build does not bundle, the email templates and the cloud workers
+ios
+android
+desktop
+vscode-extension
+chrome-extension
+chatgpt-plugin
+cursor-plugin
+.cursor-plugin
+emails
+workers

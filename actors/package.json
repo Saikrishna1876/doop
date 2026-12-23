@@ -1,0 +1,20 @@
+{
+  "name": "doop-actors",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@noble/hashes": "2.4.0",
+    "css-select": "7.0.0",
+    "drizzle-orm": "0.45.4",
+    "durable-actors": "0.26.2",
+    "parse5": "8.1.1",
+    "postcss": "8.5.34",
+    "postcss-safe-parser": "7.1.0",
+    "postcss-selector-parser": "7.2.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.10",
+    "typescript": "^5.5.3"
+  }
+}

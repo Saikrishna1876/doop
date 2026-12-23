@@ -32,7 +32,7 @@ export const session = pgTable('session', {
     .references(() => user.id, { onDelete: 'cascade' }),
   /* set when an admin is viewing as this user: the admin's own user id.
      It is the audit trail for impersonation and the flag every read-only
-     guard reads — see server/index.ts. */
+     guard reads — see server/middleware/session.ts. */
   impersonatedBy: text('impersonated_by'),
 })
 
@@ -56,7 +56,7 @@ export const account = pgTable('account', {
 
 /* The OAuth provider's tables up to better-auth 1.6 (its MCP plugin): one row per
    registered client, one per issued access + refresh token pair (both in plain
-   text), one per approval. Nothing reads or writes them any more: migration 0067
+   text), one per approval. Nothing reads or writes them any more: migration 0074
    copied every row into the tables below, and they are kept, as they were, so a
    deployment rolled back to the older server still finds its clients and tokens. */
 

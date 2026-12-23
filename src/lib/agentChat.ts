@@ -11,6 +11,8 @@ export interface ChatTurn {
   /** the agent that answered or is answering; empty while nobody has it */
   agentName: string
   reply?: string
+  /** the model the answer ran on */
+  ranOn?: string
   state: 'queued' | 'working' | 'done' | 'failed'
   failureReason?: string
 }
@@ -37,6 +39,7 @@ export function chatTurns(tasks: AgentTask[], feedback: TaskFeedback[], userId: 
       text: task.status,
       agentName: task.agentName,
       ...(task.reply ? { reply: task.reply } : {}),
+      ...(task.ranOn ? { ranOn: task.ranOn } : {}),
       state: task.failedAt ? 'failed' : task.endedAt ? 'done' : task.agentName ? 'working' : 'queued',
       ...(task.failureReason ? { failureReason: task.failureReason } : {}),
     })
@@ -51,6 +54,7 @@ export function chatTurns(tasks: AgentTask[], feedback: TaskFeedback[], userId: 
       text: fb.text,
       agentName: fb.claimedBy ?? '',
       ...(fb.reply ? { reply: fb.reply } : {}),
+      ...(fb.ranOn ? { ranOn: fb.ranOn } : {}),
       state: fb.failedAt ? 'failed' : fb.completedAt ? 'done' : fb.claimedBy ? 'working' : 'queued',
       ...(fb.failureReason ? { failureReason: fb.failureReason } : {}),
     })

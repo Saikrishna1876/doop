@@ -7,11 +7,12 @@ import { getUserName } from '../auth.ts'
 import * as workspaces from '../workspaces.ts'
 import * as billing from '../billing.ts'
 import { reportError } from '../errorReports.ts'
+import { onboardingRouter } from '../onboarding.ts'
 import { productFeedbackEnabled, productFeedbackRouter } from '../productFeedback.ts'
 import * as userEvents from '../userEvents.ts'
-import { refreshPresenceImage } from '../realtime/rooms.ts'
+import { refreshPresenceImage } from '../realtime/presence.ts'
 
-export function mountMeRoutes(app: express.Express) {
+export function mountMeRoutes(app: express.Express): void {
   /* Home's push channel: tells an open dashboard its canvas list changed */
   app.get('/api/me/events', userEvents.subscribe)
 
@@ -32,18 +33,20 @@ export function mountMeRoutes(app: express.Express) {
       /* whether the sign-in email can be changed: its links need somewhere to go */
       emailChange: emailChangeAvailable(),
       /* the SPA cannot infer this: impersonation swaps the session cookie
-       outright, so everything else on this response describes the person
-       being viewed, not the admin doing the viewing */
+         outright, so everything else on this response describes the person
+         being viewed, not the admin doing the viewing */
       impersonating: req.impersonatedBy ? { byName: (await getUserName(req.impersonatedBy)) ?? 'an admin' } : undefined,
     })
   })
 
+  /* the onboarding questionnaire's answers: asked once on Home, editable in Settings */
+  app.use('/api/me/onboarding', onboardingRouter)
   /* the Feedback button: a person's note, emailed to FEEDBACK_EMAIL */
   app.use('/api/product-feedback', productFeedbackRouter)
 
   /* The profile photo: raw image bytes in, the face's URL out. Rooms the
-   person is in see the new face at once; the session the browser holds is
-   re-read by the page, since better-auth serves it from the row. */
+     person is in see the new face at once; the session the browser holds is
+     re-read by the page, since better-auth serves it from the row. */
   app.post('/api/me/avatar', express.raw({ type: () => true, limit: MAX_AVATAR_BYTES + 1024 }), async (req, res) => {
     try {
       const image = await setAvatar(req.user!.id, Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0))

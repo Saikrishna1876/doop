@@ -40,6 +40,14 @@ describe('selectedElement', () => {
     expect(useStore.getState().selectedElement).toBeNull()
   })
 
+  it('drops the element when a marquee adds frames but keeps the same primary', () => {
+    const store = useStore.getState()
+    store.select('a')
+    store.pickElement({ frameId: 'a', selector: '#hero' })
+    store.selectMany(['b', 'a'])
+    expect(useStore.getState()).toMatchObject({ selectedElement: null, elementPanelOpen: false })
+  })
+
   it('does not produce a new state object for a repeat of the same element', () => {
     const el = { frameId: 'a', selector: '#hero' }
     useStore.getState().setSelectedElement(el)

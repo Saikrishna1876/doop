@@ -52,7 +52,7 @@ interface AnyPage {
 }
 
 interface PuppeteerLike {
-  launch(): Promise<{
+  launch(o?: Record<string, unknown>): Promise<{
     newPage(): Promise<
       AnyPage & {
         setViewport(v: unknown): Promise<void>
@@ -65,6 +65,9 @@ interface PuppeteerLike {
 
 async function openBrowser(): Promise<Browser> {
   const require = createRequire(join(process.cwd(), 'package.json'))
+  /* root in a container has no sandbox for Chrome: CHROME_NO_SANDBOX, as the server reads it
+     (Playwright starts Chromium without one already) */
+  const puppeteerArgs = /^(1|true|yes|on)$/i.test(process.env.CHROME_NO_SANDBOX ?? '') ? ['--no-sandbox'] : []
   try {
     const { chromium } = require('playwright') as {
       chromium: {
@@ -91,7 +94,7 @@ async function openBrowser(): Promise<Browser> {
   }
   try {
     const puppeteer = require('puppeteer') as PuppeteerLike
-    const browser = await puppeteer.launch()
+    const browser = await puppeteer.launch({ args: puppeteerArgs })
     return {
       async tab() {
         const page = await browser.newPage()
@@ -113,7 +116,7 @@ async function openBrowser(): Promise<Browser> {
     }
     const executablePath = process.env.CHROME_PATH ?? INSTALLED_CHROMES.find((path) => existsSync(path))
     if (!executablePath) throw new Error('no Chrome')
-    const browser = await puppeteer.launch({ executablePath, headless: true })
+    const browser = await puppeteer.launch({ executablePath, headless: true, args: puppeteerArgs })
     return {
       async tab() {
         const page = await browser.newPage()

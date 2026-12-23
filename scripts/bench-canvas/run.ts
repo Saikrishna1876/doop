@@ -1,19 +1,22 @@
 /* One run: one canvas opened in a fresh browser context on one build's server, the gestures played in order, and
    what the page did during each. The screen is recorded throughout (but during idle), for blank.ts. */
 import { execFileSync } from 'node:child_process'
-import type { Browser, CDPSession, Page } from 'puppeteer-core'
-import { drag, epochNow, openPage, press, wheel, zoom, type Probe } from './browser.ts'
+import type { Browser, CDPSession, Frame, HTTPRequest, Page } from 'puppeteer-core'
+import { doubleClick, drag, epochNow, openPage, press, wheel, zoom, type Probe } from './browser.ts'
 import type { SeededCanvas } from './seed.ts'
 
 /** The gestures, in the order a run plays them. `camera` ones move the camera, so their camera lag is measured;
  *  `from` is the zoom one starts at, which the gesture before it leaves (and which is set up, unmeasured, when a
  *  run plays it without that one). */
 export const GESTURES = {
+  edit: { camera: false, label: 'edit screen heading' },
   drag: { camera: false, label: 'drag a frame' },
   zoomOut: { camera: true, label: 'zoom out to 10%' },
   panFar: { camera: true, label: 'pan at 10%', from: 0.1 },
   zoomIn: { camera: true, label: 'zoom in to 100%', from: 0.1 },
   panNear: { camera: true, label: 'pan at 100%', from: 1 },
+  panFastNear: { camera: true, label: 'fast pan at 100%', from: 1 },
+  panFastFar: { camera: true, label: 'fast pan at 25%', from: 0.25 },
   fit: { camera: true, label: 'zoom to fit (⇧1)', from: 1 },
   pages: { camera: false, label: 'switch page and back' },
 } as const
@@ -45,7 +48,11 @@ export interface RunData {
   docsMs: number | null
   /** the page switch: every frame document of the next page in, from the key press */
   pageDocsMs: number | null
+  /** the heading edit: from the Escape that ends it until the server's answer to its save is in */
+  saveMs: number | null
   idleCpuPct: number | null
+  /** Chrome's memory once the canvas is open and settled, and at the end of the run */
+  openMemoryMB: number | null
   memoryMB: number | null
   /** the page's width in CSS px: the recording's scale */
   viewportWidth: number
@@ -102,7 +109,8 @@ async function waitDocs(page: Page, since: number, capMs: number): Promise<numbe
   while (Date.now() < deadline) {
     const s = await page.evaluate(() => {
       const probe = (window as unknown as { __bench: { updated: Map<unknown, number> } }).__bench
-      const frames = [...document.querySelectorAll('.world iframe')] as HTMLIFrameElement[]
+      /* every frame document, parked ones (useParkedFrames) included */
+      const frames = [...document.querySelectorAll('iframe[data-doop-frame]')] as HTMLIFrameElement[]
       const times = frames.map((f) => (f.contentWindow ? probe.updated.get(f.contentWindow) : undefined))
       return {
         count: frames.length,
@@ -118,6 +126,69 @@ async function waitDocs(page: Page, since: number, capMs: number): Promise<numbe
     await sleep(200)
   }
   return null
+}
+
+const ESCAPE = { key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }
+
+/** Screen coordinates of the editable heading. Linked copies on the same screen protect their text. */
+async function headingPosition(
+  page: Page,
+  canvas: SeededCanvas,
+): Promise<{ at: { x: number; y: number }; frameId: string; shown: Frame }> {
+  const frameId = canvas.editFrame
+  if (!frameId) throw new Error(`canvas ${canvas.id} names no frame to edit`)
+  const iframe = await page.$(`[data-frame-home="${frameId}"] iframe`)
+  const shown = await iframe?.contentFrame()
+  if (!iframe || !shown) throw new Error(`frame ${frameId} is not on screen`)
+  const inFrame = await shown.evaluate(() => {
+    const r = document.querySelector('h1')?.getBoundingClientRect()
+    return r && r.width && r.height ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null
+  })
+  if (!inFrame) throw new Error(`frame ${frameId} has no visible heading`)
+  /* the iframe's document is in design px, its box on screen at the camera's scale */
+  const box = await iframe.evaluate((el) => {
+    const r = el.getBoundingClientRect()
+    return { left: r.left, top: r.top }
+  })
+  const scale = await currentScale(page)
+  return {
+    at: { x: Math.round(box.left + inFrame.x * scale), y: Math.round(box.top + inFrame.y * scale) },
+    frameId,
+    shown,
+  }
+}
+
+/** The editor's save of `frameId` (`PATCH /api/frames/:id`) finished: when its answer was in, and the answer;
+ *  null when `capMs` ran out first. */
+function saveAnswered(page: Page, frameId: string, capMs: number): Promise<{ at: number; body: string } | null> {
+  return new Promise((resolve, reject) => {
+    const isSave = (req: HTTPRequest) => req.method() === 'PATCH' && req.url().endsWith(`/api/frames/${frameId}`)
+    const done = () => {
+      clearTimeout(timer)
+      page.off('requestfinished', finished)
+      page.off('requestfailed', failed)
+    }
+    const finished = (req: HTTPRequest) => {
+      if (!isSave(req)) return
+      const at = epochNow()
+      done()
+      req
+        .response()!
+        .text()
+        .then((body) => resolve({ at, body }), reject)
+    }
+    const failed = (req: HTTPRequest) => {
+      if (!isSave(req)) return
+      done()
+      reject(new Error(`the save of frame ${frameId} failed: ${req.failure()?.errorText}`))
+    }
+    const timer = setTimeout(() => {
+      done()
+      resolve(null)
+    }, capMs)
+    page.on('requestfinished', finished)
+    page.on('requestfailed', failed)
+  })
 }
 
 /** The CPU time of each of Chrome's processes so far, in seconds, by process id. */
@@ -189,16 +260,17 @@ export async function run(
     masks: {},
     docsMs: null,
     pageDocsMs: null,
+    saveMs: null,
     idleCpuPct: null,
+    openMemoryMB: null,
     memoryMB: null,
     viewportWidth: 0,
   }
 
   try {
     await recording(true)
-    const first = canvas.frames.filter((f) => f.pageId === canvas.pages[0]).sort((a, b) => a.y - b.y || a.x - b.x)[0]!
     const opened = epochNow()
-    await page.goto(`${base}/c/${canvas.id}?frame=${first.id}`, { waitUntil: 'domcontentloaded' })
+    await page.goto(`${base}/c/${canvas.id}?frame=${canvas.openFrame}`, { waitUntil: 'domcontentloaded' })
     await page.waitForSelector('.world iframe')
     data.viewportWidth = await page.evaluate(() => window.innerWidth)
     data.docsMs = await waitDocs(page, opened, OPEN_CAP_MS)
@@ -212,6 +284,7 @@ export async function run(
       await sleep(200)
     }
     data.windows.open = { start: opened, inputEnd: opened, end: epochNow() }
+    data.openMemoryMB = memoryMB([...(await chromeCpu(browserCdp)).keys()])
     /* once settled: some of the editor's chrome (the getting-started card) shows up after the canvas */
     data.masks.open = await chromeMask(page)
 
@@ -239,6 +312,32 @@ export async function run(
     }, center)
     if (over) throw new Error(`something covers the canvas: ${over}`)
 
+    if (gestures.includes('edit')) {
+      /* at the zoom the frame opens at, the title is a few px tall and, once picked, its own resize grip covers
+         it: zoomed to 100% about it first, unmeasured, as a person would */
+      await zoom(cdp, (await headingPosition(page, canvas)).at, 1 / (await currentScale(page)), 30)
+      await sleep(SETTLE_MS)
+    }
+    await gesture('edit', async () => {
+      const { at, frameId, shown } = await headingPosition(page, canvas)
+      await doubleClick(cdp, at)
+      /* the runtime marks the element it made editable */
+      await shown.waitForFunction(() => document.querySelector('[data-v-active]'), { timeout: 10_000 })
+      /* use a fresh heading for each run */
+      const text = `Edited ${Math.round(epochNow())}`
+      /* the typed text replaces the heading, which the double-click selected; Escape follows well inside the
+         runtime's 400 ms pause, so the save Escape flushes is the edit's one save */
+      await cdp.send('Input.insertText', { text })
+      const answer = saveAnswered(page, frameId, OPEN_CAP_MS)
+      const ended = epochNow()
+      await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...ESCAPE })
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...ESCAPE })
+      const saved = await answer
+      if (saved && !saved.body.includes(text))
+        throw new Error(`the save of frame ${frameId} did not carry the edit: ${saved.body.slice(0, 300)}`)
+      data.saveMs = saved && Math.round(saved.at - ended)
+      return ended
+    })
     await gesture('drag', async () => {
       /* by the title of the frame nearest the stage's centre, 300 px right and back */
       const title = await page.evaluate((c) => {
@@ -257,6 +356,13 @@ export async function run(
     await gesture('panFar', () => wheel(cdp, center, 60, { dx: 20 }))
     await gesture('zoomIn', async () => zoom(cdp, center, 1 / (await currentScale(page)), 60))
     await gesture('panNear', () => wheel(cdp, center, 60, { dx: -20 }))
+    /* three screens away in under a second and back: frames far off screen come into view mid-gesture */
+    const fastPan = async () => {
+      await wheel(cdp, center, 40, { dx: 120 })
+      return wheel(cdp, center, 40, { dx: -120 })
+    }
+    await gesture('panFastNear', fastPan)
+    await gesture('panFastFar', fastPan)
     await gesture('fit', () => press(page, cdp, 'fit'), 2500)
 
     /* idle: no recording and no rAF sampling, which would keep the page busy */

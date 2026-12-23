@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { Client, startServer, type Server } from './harness.ts'
+import { Client, sharedServer, type Server } from './harness.ts'
 import { authorizeResumePath, SIGN_IN_PATH } from '../shared/signInPath.ts'
 
 /* Registration is open to anyone, so a stranger could register a client
@@ -14,7 +14,7 @@ import { authorizeResumePath, SIGN_IN_PATH } from '../shared/signInPath.ts'
 let server: Server
 
 beforeAll(async () => {
-  server = await startServer()
+  server = await sharedServer()
 }, 70_000)
 
 afterAll(() => server?.stop())

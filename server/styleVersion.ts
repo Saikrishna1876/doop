@@ -12,7 +12,8 @@ import type { Frame } from '../shared/types.ts'
  * nothing else on the canvas, and the check reads no frame HTML: the
  * dependencies were taken when the render read it.
  *
- * In memory: after a restart every cached render is unknown, as it always was.
+ * In memory: a restart forgets these dependencies. Public image links can still
+ * reuse today's stored render (renderStore.ts).
  */
 
 /** every token's theme blocks follow the canvas's theme list */

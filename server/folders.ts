@@ -1,10 +1,10 @@
 import { and, eq, inArray } from 'drizzle-orm'
 import { nanoid } from 'nanoid'
 import { db } from './db/index.ts'
+import * as writes from './db/writes/lifecycle.ts'
 import * as t from './db/schema.ts'
 import { afterCommit, recordUndo } from './journal.ts'
 import { accessWrite } from './accessReads.ts'
-import { swallow } from './db/persist.ts'
 import {
   MAX_FOLDER_DEPTH,
   higherFolderRole,
@@ -72,9 +72,14 @@ const groupMembers = new Map<string, Set<string>>()
 /** user id -> the groups they are in */
 const groupsByUser = new Map<string, Set<string>>()
 
+/* a rename, written through once the operation commits and not awaited */
+function swallow(p: Promise<unknown>) {
+  writes.swallow(p, 'folders.write')
+}
+
 const grantKey = (type: PrincipalType, id: string) => `${type}:${id}`
 
-/* Who hears that access inside a workspace changed (server/index.ts): its open
+/* Who hears that access inside a workspace changed (server/realtime/access.ts): its open
    rooms get each connection's new role, and its members' dashboards refetch. */
 let accessListener: (workspaceId: string) => void = () => {}
 
@@ -406,15 +411,13 @@ export async function removeGroupMember(group: GroupRecord, userId: string): Pro
 
 /* ---- a member leaves, a workspace goes ---- */
 
-/** Someone left the workspace: they leave its groups and lose their folder
- *  grants, so joining again later starts from nothing. Durable before it answers,
- *  like the membership row it follows (server/workspaces.ts removeMember). */
+/** Remove grants and membership together. A failed cleanup leaves the
+ *  membership in place so removal can be retried without reviving old grants. */
 export async function dropMember(workspaceId: string, userId: string): Promise<void> {
   const groupIds = groupsIn(workspaceId)
     .map((g) => g.id)
     .filter((id) => groupMembers.get(id)?.has(userId))
   const folderIds = foldersIn(workspaceId).map((f) => f.id)
-  /* the rows first: if they cannot be deleted memory still has them, and the removal can be tried again */
   await accessWrite(
     db.transaction(async (tx) => {
       if (groupIds.length)
@@ -431,6 +434,13 @@ export async function dropMember(workspaceId: string, userId: string): Promise<v
               eq(t.folderGrants.principalId, userId),
             ),
           )
+      await tx
+        .update(t.canvases)
+        .set({ pendingActorRevoke: nanoid() })
+        .where(and(eq(t.canvases.workspaceId, workspaceId), eq(t.canvases.frameStore, 'actor')))
+      await tx
+        .delete(t.workspaceMembers)
+        .where(and(eq(t.workspaceMembers.workspaceId, workspaceId), eq(t.workspaceMembers.userId, userId)))
     }),
   )
   for (const id of groupIds) unindexMember(id, userId)

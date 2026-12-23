@@ -13,10 +13,27 @@ for (const mode of ['section', 'page']) {
       if (!tab?.id || !/^https?:/.test(tab.url || ''))
         throw new Error('Open a regular website first. Chrome internal pages cannot be captured.')
       await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['capture.js'] })
-      await chrome.scripting.executeScript({
+      const [page] = await chrome.scripting.executeScript({
         target: { tabId: tab.id },
-        func: (mode) => window.__doopCapture(mode),
+        func: async (mode) => {
+          if (window.__doopCaptureCleanup) {
+            window.__doopCaptureCleanup()
+            await new Promise((resolve) => window.requestAnimationFrame(() => window.requestAnimationFrame(resolve)))
+          }
+          return mode === 'page' && document.documentElement.scrollHeight > window.innerHeight
+        },
         args: [mode],
+      })
+      let frozenView = null
+      if (page.result) {
+        frozenView = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' })
+        const [active] = await chrome.tabs.query({ active: true, windowId: tab.windowId })
+        if (active?.id !== tab.id) throw new Error('The active tab changed. Open capture again.')
+      }
+      await chrome.scripting.executeScript({
+        target: { tabId: tab.id, documentIds: [page.documentId] },
+        func: (mode, frozenView) => window.__doopCapture(mode, frozenView),
+        args: [mode, frozenView],
       })
       window.close()
     } catch (error) {

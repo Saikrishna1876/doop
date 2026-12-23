@@ -20,7 +20,7 @@ function rememberGuides(kept: CanvasGuide[] = [], departing: string[], now: Canv
 }
 
 /* Update the entry's copies of the pages a list change removes with the
-   colour each wears now (a teammate may have repainted a page since the
+   color each wears now (a teammate may have repainted a page since the
    step was recorded), so the opposite direction restores that one. */
 function rememberBackgrounds(e: Command<'pages'>, current: CanvasPageInfo[], next: CanvasPageInfo[]) {
   for (const page of current) {
@@ -34,12 +34,12 @@ function rememberBackgrounds(e: Command<'pages'>, current: CanvasPageInfo[], nex
   }
 }
 
-/* A page comes back from the page route without its colour (page-list saves
-   never carry one): paint the pages that just came back the colour the
+/* A page comes back from the page route without its color (page-list saves
+   never carry one): paint the pages that just came back the color the
    entry remembers for them, at once locally and then on the server. Each
    is its own request; one that fails does not hold the page change back,
    and a reply never repaints, so an edit made meanwhile stands. A failed
-   request takes its colour off again (the server shows the theme paper),
+   request takes its color off again (the server shows the theme paper),
    unless the page already shows a newer one, and says so. */
 async function restoreBackgrounds(canvasId: string, remembered: CanvasPageInfo[], restored: CanvasPageInfo[]) {
   const painted = restored.flatMap((page) => {
@@ -104,7 +104,7 @@ export async function applyPages(e: Command<'pages'>, direction: Direction) {
   const expected = canvasPages(canvas)
   const next = applyPageChanges(expected, forward ? e.before : e.after, forward ? e.after : e.before)
   const leaving = guidesLeaving(canvas, next)
-  /* the colours the departing pages wear now, so the way back brings
+  /* the colors the departing pages wear now, so the way back brings
        those, not the ones remembered when the step was recorded */
   rememberBackgrounds(e, expected, next)
   const saved = await api.setPages(canvas.id, next, expected)
@@ -148,7 +148,7 @@ export async function applyGuide(e: Command<'guide'>, direction: Direction) {
   }
 }
 
-/* Paint the page the colour the entry says, keeping the local copy in step
+/* Paint the page the color the entry says, keeping the local copy in step
    with the server either way. A page that is gone has nothing to paint. */
 export async function applyPageBackground(e: Command<'page-background'>, direction: Direction) {
   const target = direction === 'redo' ? e.after : e.before
@@ -161,7 +161,7 @@ export async function applyPageBackground(e: Command<'page-background'>, directi
   try {
     await api.setPageBackground(canvas.id, e.pageId, target)
   } catch (err) {
-    /* the colour goes back only where this step's is still showing: a
+    /* the color goes back only where this step's is still showing: a
        teammate's newer one, or a fresh visit's, is theirs to keep */
     const s = useStore.getState()
     const page = s.canvas?.id === canvas.id && !session.disposed && canvasPages(s.canvas).find((p) => p.id === e.pageId)

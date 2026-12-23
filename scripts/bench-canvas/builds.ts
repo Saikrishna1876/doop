@@ -6,7 +6,8 @@ import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { freePort } from '../../tests/harness.ts'
+import { freePort, serverCommand } from '../../tests/harness.ts'
+import { viteBuild } from './viteBuild.ts'
 
 export const ROOT = path.join(import.meta.dirname, '..', '..')
 export const WORK_DIR = privateDir(path.join(tmpdir(), 'doop-bench-canvas'))
@@ -35,22 +36,6 @@ export interface Build {
 
 function git(args: string[], cwd = ROOT): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
-}
-
-/** Run Vite's production build of `checkout` into `outDir`, in its own process: NODE_ENV decides a production
- *  build, and the build must not see the bench's. Without analytics: a PostHog key from the shell or an .env file
- *  would send session replays of the canvases out through the server's relay, and cost time in every run. */
-function viteBuild(checkout: string, outDir: string): void {
-  execFileSync(
-    process.execPath,
-    [path.join(checkout, 'node_modules', 'vite', 'bin', 'vite.js'), 'build', '--outDir', outDir, '--emptyOutDir'],
-    {
-      cwd: checkout,
-      env: { ...process.env, NODE_ENV: 'production', VITE_POSTHOG_KEY: '' },
-      /* its output only when it fails: execFileSync throws with it */
-      stdio: 'pipe',
-    },
-  )
 }
 
 /** The working tree, built again on every run (it is what changes between runs). */
@@ -109,17 +94,18 @@ export async function serve(build: Build, seedData: string, name: string): Promi
   symlinkSync(build.dist, path.join(runDir, 'dist'), 'junction')
   const port = await freePort()
   const base = `http://localhost:${port}`
-  const proc: ChildProcess = spawn(process.execPath, [path.join(build.checkout, 'server', 'index.ts')], {
+  const start = serverCommand(path.join(WORK_DIR, 'compile-cache'), build.checkout)
+  const proc: ChildProcess = spawn(start.command, start.args, {
     cwd: runDir,
     env: {
       ...process.env,
+      ...start.env,
       NODE_ENV: 'production',
       PORT: String(port),
       BETTER_AUTH_URL: base,
       BETTER_AUTH_SECRET: 'doop-bench-canvas-secret-not-for-production',
-      NODE_COMPILE_CACHE: path.join(WORK_DIR, 'compile-cache'),
       DATABASE_URL: '',
-      TERSE_ACTOR_URL: '',
+      DURABLE_ACTORS_CONTROL_PLANE_URL: '',
       POSTHOG_KEY: '',
       VITE_POSTHOG_KEY: '',
       GLASSRAY_API_KEY: '',

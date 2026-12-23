@@ -468,12 +468,11 @@ interface PayerAccounts {
 }
 const NO_ACCOUNTS: PayerAccounts = { all: [], on: [], own: false }
 
-/** Said to the agent once nothing can draw, in the generate_image descriptions
- *  too, so it stops retrying a call that cannot succeed. */
+/* Included in errors when no image provider is available. */
 const DRAW_INSTEAD =
   'Retrying fails the same way until the person connects one; meanwhile use search_images for photography or draw the visual as inline SVG/CSS.'
 
-/** What every generate_image description says up front: who can draw. */
+/** Provider guidance for the resident agent. MCP clients get setup instructions on failure. */
 export const IMAGE_PROVIDER_NOTE =
   'It needs an image provider: the person’s ChatGPT subscription, OpenAI API key, Gemini API key or a custom provider with image models, connected and switched on in Settings → Doop Agent (a Claude, OpenRouter, DeepSeek or Kimi connection cannot draw images), or the server’s own image key for someone who has connected no model account. Without one it fails at once saying what to connect: do not retry, use search_images or draw the visual as inline SVG/CSS.'
 

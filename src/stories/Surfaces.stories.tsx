@@ -269,7 +269,7 @@ export const Empty: Story = {
           <>
             <ClockTile size={36} />
             <span className="h-px w-[22px] bg-line" aria-hidden />
-            <MetaTile size={36} className="border border-line bg-surface" />
+            <MetaTile size={36} />
           </>
         }
         title="Nothing runs on its own yet"

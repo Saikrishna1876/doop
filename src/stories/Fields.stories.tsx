@@ -5,7 +5,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { Field } from '@/components/ui/field'
 import { Checkbox, CheckboxCard } from '@/components/ui/checkbox'
 import { Progress } from '@/components/ui/progress'
-import { NumberField, ColorField } from '@/components/ui/property-field'
+import { NumberField, ColorField, ColorPicker, ColorSwatch } from '@/components/ui/property-field'
 import { RotationIcon } from '@/components/ui/icons'
 import { SearchField } from '@/components/ui/search-field'
 
@@ -13,6 +13,20 @@ const meta = { title: 'Primitives/Fields' } satisfies Meta
 export default meta
 
 type Story = StoryObj<typeof meta>
+
+export const ColorEditing: Story = {
+  render: function ColorEditing() {
+    const [color, setColor] = useState('#8452c4')
+    return (
+      <div className="flex items-start gap-4">
+        <div className="w-[280px] rounded-panel bg-surface p-3 shadow-pop">
+          <ColorPicker color={color} onChange={setColor} />
+        </div>
+        <ColorSwatch label="Pick color" value={color} onCommit={setColor} className="size-8" />
+      </div>
+    )
+  },
+}
 
 export const Inputs: Story = {
   render: () => (

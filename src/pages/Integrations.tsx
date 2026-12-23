@@ -4,7 +4,7 @@ import type { Automation } from '../../shared/automations'
 import { api, type IntegrationsStatus } from '../lib/api'
 import { posthog } from '../lib/posthog'
 import { connectIntegration } from '../lib/integrationConnect'
-import { MetaTile } from '../components/AutomateShell'
+import { AppIcon } from '../components/ui/brand-mark'
 import { AppRail, railLayout } from '../components/AppRail'
 import { clientIntegrations } from '../integrations'
 import { DisconnectButton, IntegrationCard } from '../integrations/ui'
@@ -22,7 +22,7 @@ type Disconnectable = { name: string; copy: string; disconnect: () => Promise<In
 /** The OAuth round-trips land back here with their outcome in the query. */
 function readNotice(): { tone: 'error' | 'success'; text: string } | null {
   const q = new URLSearchParams(location.search)
-  const providers = [{ id: 'meta', name: 'Meta' }, ...clientIntegrations]
+  const providers = [{ id: 'meta', name: 'Meta' }, ...clientIntegrations.filter((i) => i.SettingsCard)]
   for (const p of providers) {
     const error = q.get(`${p.id}Error`)
     if (error) return { tone: 'error', text: error }
@@ -122,7 +122,7 @@ export function Integrations() {
             </Callout>
           )}
 
-          <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2 xl:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
             {!meta || !status ? (
               <>
                 <Skeleton shape="card" />
@@ -130,29 +130,32 @@ export function Integrations() {
               </>
             ) : (
               <>
-                {clientIntegrations.map((integration) => (
-                  <integration.SettingsCard
-                    key={integration.id}
-                    status={status}
-                    busy={busy}
-                    setBusy={setBusy}
-                    setStatus={setStatus}
-                    showToast={showToast}
-                    requestDisconnect={() =>
-                      requestDisconnect(
-                        {
-                          name: integration.name,
-                          copy: t(integration.disconnectCopy),
-                          disconnect: integration.disconnect,
-                        },
-                        integration.id,
-                      )
-                    }
-                  />
-                ))}
+                {clientIntegrations.map(
+                  (integration) =>
+                    integration.SettingsCard && (
+                      <integration.SettingsCard
+                        key={integration.id}
+                        status={status}
+                        busy={busy}
+                        setBusy={setBusy}
+                        setStatus={setStatus}
+                        showToast={showToast}
+                        requestDisconnect={() =>
+                          requestDisconnect(
+                            {
+                              name: integration.name,
+                              copy: t(integration.disconnectCopy),
+                              disconnect: integration.disconnect,
+                            },
+                            integration.id,
+                          )
+                        }
+                      />
+                    ),
+                )}
 
                 <IntegrationCard
-                  tile={<MetaTile size={36} />}
+                  tile={<AppIcon brand="meta" size={36} />}
                   name="Meta Ads"
                   detail={
                     meta.connected

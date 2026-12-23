@@ -8,7 +8,13 @@ import {
   deleteMemberships,
   readCanvasesOnlyFor,
 } from './db/persist.ts'
-import { linearOAuthStates, liveActivities, liveActivityStarters, slackOAuthStates } from './db/schema.ts'
+import {
+  linearOAuthStates,
+  liveActivities,
+  liveActivityStarters,
+  onboardingProfiles,
+  slackOAuthStates,
+} from './db/schema.ts'
 import { dropPersonalAgents } from './customAgents.ts'
 import { dropPersonalSkills } from './skills.ts'
 import { store } from './store.ts'
@@ -31,20 +37,21 @@ export async function purgeUserData(userId: string): Promise<{ deletedCanvases: 
   await db.delete(slackOAuthStates).where(eq(slackOAuthStates.userId, userId))
   await db.delete(linearOAuthStates).where(eq(linearOAuthStates.userId, userId))
   /* which canvases, and the invites, as Postgres has them: each is changed there first, awaited,
-     then the copy this server holds follows (its viewers are told) */
+     then the copy this server holds follows (its viewers are told, its actor sockets close) */
   let deletedCanvases = 0
   for (const canvasId of await readCanvasesOnlyFor(userId)) {
     /* deleted only while still theirs alone: one moved into a workspace or shared meanwhile stays */
     const deleted = await accessWrite(deleteCanvasRowOnlyFor(canvasId, userId))
     if (!deleted) continue
     deletedCanvases += 1
-    /* one this server does not hold: what it stored goes too */
-    if (!dropCanvas(canvasId)) deleteStoredCanvas(canvasId)
+    /* one this server does not hold: what it stored goes too, on its actor included */
+    if (!dropCanvas(canvasId)) deleteStoredCanvas(canvasId, deleted.onActor)
   }
   for (const canvasId of await accessWrite(deleteMemberships(userId))) store.memberRemoved(canvasId, userId)
   for (const workspaceId of workspaceIdsFor(userId)) await leaveWorkspace(workspaceId, userId)
   await db.delete(liveActivities).where(eq(liveActivities.userId, userId))
   await db.delete(liveActivityStarters).where(eq(liveActivityStarters.userId, userId))
+  await db.delete(onboardingProfiles).where(eq(onboardingProfiles.userId, userId))
   await dropPersonalAgents(userId)
   await dropPersonalSkills(userId)
   return { deletedCanvases }

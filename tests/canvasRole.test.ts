@@ -134,7 +134,7 @@ describe('canvasRole', () => {
     const locked = canvas({ linkAccess: 'edit', workspaceId: 'ws-locked' })
     const open = canvas({ linkAccess: 'view' })
     const ids = [locked.id, open.id, 'no-such-canvas']
-    expect(store.getCanvas(open.id)).toBeUndefined()
+    expect(store.canvasIfLoaded(open.id)).toBeUndefined()
     expect(await canvasesAllowing('stranger', ids)).toEqual(new Set([open.id]))
     expect(await canvasesAllowing('stranger', ids, 'edit')).toEqual(new Set())
     /* a share link is never held for good */

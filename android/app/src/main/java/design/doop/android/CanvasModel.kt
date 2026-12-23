@@ -37,6 +37,74 @@ class CanvasModel(val id:String,val client:DoopClient,private val userName:Strin
     private val clientId="android-${UUID.randomUUID()}"
     private val pendingMoves=mutableMapOf<String,Pair<Float,Float>>()
     private val receiveMutex=Mutex()
+    private var paged = false
+    private var viewport: Viewport? = null
+    private var wanted = emptyList<String>()
+    private var viewJob: Job? = null
+    private var viewGeneration = 0
+
+    private fun cancelViews() {
+        viewGeneration++
+        viewJob?.cancel()
+        viewJob = null
+    }
+
+    internal fun showViewport(next: Viewport) {
+        if (next.page != activePage || next == viewport) return
+        viewport = next
+        refreshViews()
+    }
+
+    internal fun retryViews() {
+        if (!paged) return
+        board = board?.let { b ->
+            b.copy(frames = b.frames.map { if (it.content == FrameContent.Failed) it.withoutView() else it })
+        }
+        refreshViews(force = true)
+    }
+
+    private fun refreshViews(force: Boolean = false) {
+        if (!paged || !connected) return
+        val priority = viewPriority(pageFrames, selectedId, viewport?.takeIf { it.page == activePage })
+        if (!force && priority == wanted) return
+        wanted = priority
+        cancelViews()
+        val run = viewGeneration
+        viewJob = scope.launch {
+            // Coalesce a pinch, page change or burst of room notifications.
+            delay(60)
+            try {
+                var misses = 0
+                while (isActive && viewGeneration == run) {
+                    val initial = board ?: return@launch
+                    val window = viewWindow(initial.frames, priority)
+                    if (initial.frames != window.frames) board = initial.copy(frames = window.frames)
+                    if (window.pending.isEmpty()) return@launch
+                    val items = withContext(Dispatchers.IO) {
+                        readViews(client.json(viewPath(id, window.pending)), window.pending)
+                    }
+                    if (viewGeneration != run) return@launch
+                    val current = board ?: return@launch
+                    val next = current.frames.map { f -> items[f.id]?.let(f::withView) ?: f }
+                    if (next == current.frames) {
+                        // The actor can be ahead of the room. Wait briefly for metadata.
+                        if (++misses < 3) { delay(150); continue }
+                        throw IllegalStateException("Frame changed while loading")
+                    }
+                    misses = 0
+                    board = current.copy(frames = next)
+                    if (next.any { it.id in items && it.content == FrameContent.Failed })
+                        previewError = "Some frame previews are unavailable."
+                    reconcile()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (run == viewGeneration) previewError = "Couldn’t load frame previews."
+            }
+        }
+    }
+
     val pages get()=board?.pages ?: listOf(Page("$id:page1","Page 1"))
     val pageFrames get()=board?.let { b -> b.frames.filter { b.pageOf(it)==activePage } } ?: emptyList()
     val selected get()=pageFrames.find { it.id==selectedId }
@@ -54,6 +122,7 @@ class CanvasModel(val id:String,val client:DoopClient,private val userName:Strin
         action { modelAccount=client.json("/api/model-account") }
     }
     fun stop() {
+        cancelViews();paged=false;wanted=emptyList()
         active=false;generation++;reconnect?.cancel();reconnect=null
         socket?.cancel();socket=null;connected=false;connecting=false
     }
@@ -65,7 +134,8 @@ class CanvasModel(val id:String,val client:DoopClient,private val userName:Strin
             override fun onOpen(ws:WebSocket,response:Response) {
                 scope.launch {
                     if(current!=generation || !active) { ws.cancel();return@launch }
-                    ws.send(obj("type" to "join","canvasId" to id,"clientId" to clientId,"name" to userName,"kind" to "user").toString())
+                    ws.send(obj("type" to "join","canvasId" to id,"clientId" to clientId,"name" to userName,"kind" to "user",
+                        "frameViews" to obj("mode" to "composed","version" to 1,"ifEnabled" to true)).toString())
                 }
             }
             override fun onMessage(ws:WebSocket,text:String) { receive(current,ws,text) }
@@ -88,6 +158,7 @@ class CanvasModel(val id:String,val client:DoopClient,private val userName:Strin
     }
     private fun failed(current:Int,code:Int) { scope.launch {
         if(current!=generation || !active) return@launch
+        cancelViews()
         generation++;socket?.cancel();socket=null;connected=false
         val message=when(code) {
             4401->"Your session expired. Return to the library and sign in again."
@@ -109,7 +180,7 @@ class CanvasModel(val id:String,val client:DoopClient,private val userName:Strin
     }
     fun select(id:String?) {
         board?.frames?.find { it.id==id }?.let { activePage=board!!.pageOf(it) }
-        selectedId=id;element=null;send(obj("type" to "editing","frameId" to id))
+        selectedId=id;element=null;refreshViews();send(obj("type" to "editing","frameId" to id))
     }
     fun selectPage(id:String) {
         if(id==activePage || pages.none { it.id==id }) return
@@ -130,12 +201,20 @@ class CanvasModel(val id:String,val client:DoopClient,private val userName:Strin
     private fun apply(e:JSONObject) {
         when(e.getString("type")) {
             "init"->{
+                cancelViews()
+                paged = e.optJSONObject("frameViews")?.let { it.optInt("version")==1 && it.optString("mode") in setOf("composed","fallback") } == true
                 val next=Board.parse(e.getJSONObject("canvas"))
                 board=next.copy(frames=next.frames.map { f -> pendingMoves[f.id]?.let { f.copy(x=it.first,y=it.second) } ?: f })
                 tasks=e.objects("tasks");comments=e.objects("comments");presences=e.objects("presences");streams=emptyMap()
                 connected=true;connecting=false;connectionError=null
             }
-            "frame:created","frame:updated"->upsert(Frame.parse(e.getJSONObject("frame")))
+            "frame:created","frame:updated"->{
+                val incoming=Frame.parse(e.getJSONObject("frame"))
+                val old=board?.frames?.find { it.id==incoming.id }
+                if (old==null || incoming.updatedAt>old.updatedAt ||
+                    (incoming.updatedAt==old.updatedAt && incoming.rendered>=old.rendered)) upsert(incoming)
+            }
+            "views:invalidate" -> if (paged) board=board?.let { it.copy(frames=it.frames.map(Frame::withoutView)) }
             "frame:deleted"->{ val fid=e.getString("frameId");board=board?.copy(frames=board!!.frames.filter { it.id!=fid });streams=streams-fid }
             "frame:drag"->{
                 val fid=e.optString("frameId")
@@ -166,6 +245,16 @@ class CanvasModel(val id:String,val client:DoopClient,private val userName:Strin
             "frame:streaming"->{val fid=e.getString("frameId");streams=if(e.optBoolean("active")) streams+(fid to e.getJSONObject("actor")) else streams-fid}
         }
         reconcile()
+        when (e.getString("type")) {
+            "init", "views:invalidate", "canvas:pages" -> refreshViews(force = true)
+            "frame:created", "frame:updated" -> refreshViews(e.getJSONObject("frame").optString("id") in wanted)
+            "frame:deleted" -> refreshViews()
+            "frame:streaming" -> if (!e.optBoolean("active") && paged) {
+                val fid = e.getString("frameId")
+                board = board?.let { b -> b.copy(frames = b.frames.map { if(it.id == fid) it.withoutView() else it }) }
+                refreshViews(force = fid in wanted)
+            }
+        }
     }
     private suspend fun <T> edit(block:suspend ()->T):T {
         check(canEdit) { "Connect to the canvas and wait for the current edit to finish." }
@@ -179,6 +268,7 @@ class CanvasModel(val id:String,val client:DoopClient,private val userName:Strin
     suspend fun addFrame(source:Frame?=null) = edit {
         val page=activePage
         val right=pageFrames.maxOfOrNull { it.x+it.width } ?: -80f
+        source?.requireDocument()
         val body=source?.body()?.put("name",source.name+" copy")?.apply { remove("z") } ?: obj("name" to "Untitled frame","width" to 390,"height" to 844,
             "html" to "<!doctype html><html><body style='margin:0;background:white;display:grid;place-items:center;height:100vh;font-family:system-ui;color:#777'><p>What will you make?</p></body></html>")
         body.put("x",right+80).put("y",0).put("pageId",page)
@@ -188,6 +278,7 @@ class CanvasModel(val id:String,val client:DoopClient,private val userName:Strin
     suspend fun patchFrame(frame:Frame,patch:JSONObject) = edit {
         val current=board?.frames?.find { it.id==frame.id } ?: error("This frame was deleted.")
         check(!current.locked || patch.keys().asSequence().toList()==listOf("locked")) { "Unlock the frame before editing it." }
+        if(patch.has("html")) { frame.requireDocument();current.requireDocument() }
         if(patch.has("html")) check(current.html==frame.html) { "This design changed. Select it again before editing." }
         val inverse=JSONObject();val before=(if(frame.id in pendingMoves) frame else current).body()
         patch.keys().forEach { key -> inverse.put(key,before.opt(key) ?: JSONObject.NULL) }
@@ -199,12 +290,19 @@ class CanvasModel(val id:String,val client:DoopClient,private val userName:Strin
         if(!canEdit || frame.locked || !x.isFinite() || !y.isFinite() || kotlin.math.abs(x)>1_000_000 || kotlin.math.abs(y)>1_000_000) return@action
         pendingMoves[frame.id]=x to y;upsert(frame.copy(x=x,y=y))
         try { patchFrame(frame,obj("x" to x,"y" to y)) }
-        catch(e:Exception) { pendingMoves.remove(frame.id);runCatching { board=Board.parse(client.json("/api/canvases/$id"));reconcile() };throw e }
+        catch(e:Exception) {
+            pendingMoves.remove(frame.id)
+            if (paged) {
+                if (active) { stop();start() }
+            } else runCatching { board=Board.parse(client.json("/api/canvases/$id"));reconcile() }
+            throw e
+        }
         finally { pendingMoves.remove(frame.id) }
     }
     suspend fun deleteFrame(frame:Frame) = edit {
         val current=board?.frames?.find { it.id==frame.id } ?: error("This frame was deleted.")
         check(!current.locked) { "Unlock the frame before deleting it." }
+        frame.requireDocument();current.requireDocument()
         check(current.html==frame.html) { "This design changed. Select it again before deleting it." }
         client.data("/api/frames/${frame.id}","DELETE",obj("expectedUpdatedAt" to frame.updatedAt))
         record(Undo("delete",frame.id,current.body(),current.updatedAt))

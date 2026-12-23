@@ -3,10 +3,12 @@ import * as actions from './actions.ts'
 import type { SharedToolName, TOOL_SHAPES } from './agentToolShapes.ts'
 import { canvasOverview } from './canvasOverview.ts'
 import { runCanvasWrite } from './canvasWrites.ts'
+import * as persist from './db/persist.ts'
 import { captureFeature, captureTokenResults } from './featureEvents.ts'
-import type { Surface } from './inlineData.ts'
 import { addPage, pageList, savePages } from './pageTools.ts'
+import { PrototypeScanError } from './prototypeIndex.ts'
 import { prototypeReport, prototypeUrl, setPrototypeStart } from './prototypeTools.ts'
+import { tokenImpact } from './tokenImpact.ts'
 import { store } from './store.ts'
 import { agentKeyOf } from '../shared/agentIdentity.ts'
 import type { CanvasRole } from '../shared/canvasRole.ts'
@@ -18,7 +20,9 @@ import {
   tokensTailwind,
   type TokenResult,
 } from '../shared/designTokens.ts'
+import type { Surface } from '../shared/inlineData.ts'
 import { samePages } from '../shared/pages.ts'
+import { DECISION_CAPTURE_OFF } from '../shared/designDecisions.ts'
 import type { Actor, Canvas } from '../shared/types.ts'
 
 /**
@@ -67,6 +71,38 @@ export function tokenWritesIn(results: readonly TokenResult[]): number {
 /** A frame id given to clear: null, or the empty string the Doop Agent cleared with before it took null. */
 const frameIdOrNull = (given: string | null): string | null => given?.trim() || null
 
+export function listedGuidelines(canvasId: string) {
+  const guidelines = store.getGuidelines(canvasId).map((doc) => ({
+    name: doc.name,
+    title: actions.guidelineTitle(doc),
+    summary: actions.guidelineSummary(doc),
+    bytes: doc.markdown.length,
+    updatedAt: new Date(doc.updatedAt).toISOString(),
+    updatedBy: doc.updatedBy,
+  }))
+  return guidelines.length
+    ? { guidelines }
+    : {
+        guidelines,
+        note: 'No style guides on this canvas yet. Set one with set_guidelines when a human hands you brand or style rules.',
+      }
+}
+
+export function readGuideline(
+  canvasId: string,
+  name: string,
+): { ok: true; data: string } | { ok: false; error: string } {
+  const docs = store.getGuidelines(canvasId)
+  const doc = docs.find((entry) => entry.name === name.trim().toLowerCase())
+  if (doc) return { ok: true, data: doc.markdown }
+  return {
+    ok: false,
+    error: docs.length
+      ? `no style guide named “${name}” — this canvas has: ${docs.map((entry) => entry.name).join(', ')}`
+      : 'no style guides on this canvas yet',
+  }
+}
+
 const HANDLERS: { [Name in SharedToolName]?: SharedToolHandler<Name> } = {
   update_canvas: {
     access: 'edit',
@@ -96,16 +132,13 @@ const HANDLERS: { [Name in SharedToolName]?: SharedToolHandler<Name> } = {
   },
   get_prototype: {
     access: 'view',
-    run(_input, { canvas }) {
-      return { ok: true, data: prototypeReport(canvas) }
-    },
-  },
-  set_canvas_thumbnail: {
-    access: 'edit',
-    run({ frame_id }, { canvas, actor }) {
-      const saved = actions.setCanvasThumbnail(canvas.id, frameIdOrNull(frame_id), actor)
-      if (!saved) return { ok: false, error: `no frame ${frame_id} on canvas ${canvas.id}` }
-      return { ok: true, data: { ok: true, thumbnailFrameId: saved.thumbnailFrameId ?? null } }
+    async run(_input, { canvas }) {
+      try {
+        return { ok: true, data: await prototypeReport(canvas) }
+      } catch (error) {
+        if (error instanceof PrototypeScanError) return { ok: false, error: error.message }
+        throw error
+      }
     },
   },
   set_prototype_start: {
@@ -121,11 +154,31 @@ const HANDLERS: { [Name in SharedToolName]?: SharedToolHandler<Name> } = {
       }
     },
   },
+  set_canvas_thumbnail: {
+    access: 'edit',
+    run({ frame_id }, { canvas, actor }) {
+      const saved = actions.setCanvasThumbnail(canvas.id, frameIdOrNull(frame_id), actor)
+      if (!saved) return { ok: false, error: `no frame ${frame_id} on canvas ${canvas.id}` }
+      return { ok: true, data: { ok: true, thumbnailFrameId: saved.thumbnailFrameId ?? null } }
+    },
+  },
   set_status: {
     access: 'edit',
     async run({ status }, { canvas, actor }) {
       await actions.setAgentStatus(canvas.id, actor, status)
       return { ok: true, data: { ok: true, status: status.trim() || null } }
+    },
+  },
+  list_guidelines: {
+    access: 'view',
+    run(_input, { canvas }) {
+      return { ok: true, data: listedGuidelines(canvas.id) }
+    },
+  },
+  get_guidelines: {
+    access: 'view',
+    run({ name }, { canvas }) {
+      return readGuideline(canvas.id, name)
     },
   },
   set_guidelines: {
@@ -134,7 +187,7 @@ const HANDLERS: { [Name in SharedToolName]?: SharedToolHandler<Name> } = {
       try {
         const doc = actions.setGuideline(canvas.id, name, markdown, actor, undefined, title)
         if (doc === undefined) return { ok: false, error: `canvas ${canvas.id} not found` }
-        /* it wrote them, so it has read them: only MCP's nudge to read the guidelines first looks (server/mcp.ts) */
+        /* it wrote them, so it has read them: only MCP's nudge to read the guidelines first looks (server/mcp/responses.ts) */
         actions.markGuidelinesSeen(canvas.id, agentKeyOf(actor))
         return {
           ok: true,
@@ -156,7 +209,13 @@ const HANDLERS: { [Name in SharedToolName]?: SharedToolHandler<Name> } = {
   },
   get_tokens: {
     access: 'view',
-    run({ types, name_pattern, format }, { canvas }) {
+    run({ types, name_pattern, format, impact_of, impact_after }, { canvas }) {
+      if (impact_of !== undefined) {
+        if (types || name_pattern !== undefined || (format && format !== 'json'))
+          return { ok: false, error: 'Use impact_of alone with JSON output.' }
+        return tokenImpact(canvas.id, impact_of, impact_after)
+      }
+      if (impact_after !== undefined) return { ok: false, error: 'Supply impact_of with impact_after.' }
       let tokens = store.getTokens(canvas.id)
       const themes = store.getTokenThemes(canvas.id)
       if (types?.length) tokens = tokens.filter((t) => types.includes(t.type))
@@ -238,6 +297,7 @@ const HANDLERS: { [Name in SharedToolName]?: SharedToolHandler<Name> } = {
     run({ decision }, { canvas, actor }) {
       try {
         const saved = actions.recordChatDecision(canvas.id, decision, actor)
+        if (saved === 'disabled') return { ok: true, data: { ok: true, saved: false, note: DECISION_CAPTURE_OFF } }
         if (saved === undefined) return { ok: false, error: `no canvas with id ${canvas.id}` }
         return {
           ok: true,
@@ -250,6 +310,20 @@ const HANDLERS: { [Name in SharedToolName]?: SharedToolHandler<Name> } = {
       }
     },
   },
+}
+
+/** A frame's earlier states as list_frame_versions answers them on both surfaces: newest first, without the HTML. */
+export async function listedFrameVersions(frameId: string) {
+  const versions = await persist.listFrameVersions(frameId)
+  return versions.map((v) => ({
+    id: v.id,
+    savedBy: v.savedBy,
+    savedByKind: v.savedByKind,
+    savedAt: new Date(v.savedAt).toISOString(),
+    width: v.width,
+    height: v.height,
+    htmlBytes: v.htmlBytes,
+  }))
 }
 
 /** A handler with its input type erased: the surface checked the input against the tool's shape before calling. */

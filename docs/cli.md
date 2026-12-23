@@ -35,7 +35,7 @@ doop login
 ```
 
 This opens your browser. Sign in to Doop if you aren't, press **Connect the CLI**, and the terminal finishes by
-itself. The CLI is handed an agent key named after your machine (`doop CLI on Kevins-MacBook`), saved in
+itself. The CLI is handed an agent key named after your machine (`doop CLI on design-laptop`), saved in
 `~/.config/doop/credentials.json`. It shows up, and can be revoked, under **Settings → Agent keys**.
 
 `doop logout` deletes that key again.
@@ -71,7 +71,7 @@ doop link "Onboarding v2"           # or a canvas id or URL; --create "Name" mak
 doop pull                           # frames -> designs/*.html, components -> designs/components/
 # edit the files
 doop push                           # changed files -> the canvas, live for everyone watching
-doop screenshot designs/hero.html   # prints the path of a PNG
+doop screenshot designs/hero.html   # prints the path to the frame JPEG
 doop wait                           # blocks until a person leaves feedback or a comment
 ```
 
@@ -120,13 +120,17 @@ by path. In a frame, an instance is a `<doop-use component="Button" label="Save"
 in a browser does not show its components. To see the real page:
 
 ```bash
-doop screenshot designs/hero.html   # a PNG of the frame as it renders
-doop screenshot designs/hero.html --delay-ms 1500   # let an entrance animation finish
+doop screenshot designs/hero.html   # a JPEG of the rendered frame
+doop screenshot designs/hero.html --delay-ms 1500   # capture 1.5 seconds into playback
 doop expand designs/hero.html       # the frame with components and tokens written out, in .doop/expanded/
 ```
 
-Frame screenshots wait 120 ms after the frame and fonts load. Set `--delay-ms` to a whole number from
-0 to 10000 to replace that wait. Each screenshot starts a fresh render, so the delay is approximate.
+Frame screenshots use JPEG. By default, Doop waits 120 ms after the frame and fonts load and
+finishes one-shot animations before capture. To capture an animation in progress, set `--delay-ms`
+to a whole number from 0 to 10000. This replaces the default wait and lets animations play naturally.
+Each timed capture starts a fresh render, so the timing is approximate.
+
+Component previews use PNG and do not accept `--delay-ms`.
 
 The expanded file is for reading and for implementing a design as code. It is generated: `doop push` refuses
 it. `doop pull --ready --expand` fetches the frames a person marked ready for dev together with their expanded
@@ -142,7 +146,7 @@ form.
 | `guide [topic]`                 | How to design in Doop                                               |
 | `frames [--ready]`              | The frames on the canvas                                            |
 | `pull`, `push`, `diff`          | Frames and components to and from local files                       |
-| `screenshot`, `inspect`         | A PNG of a frame or component; layout problems as data              |
+| `screenshot`, `inspect`         | Frame JPEGs, component PNGs and layout diagnostics                  |
 | `expand`                        | A frame as it renders, in a file a browser opens                    |
 | `export`                        | Frames as PNG, JPG or one PDF                                       |
 | `wait`                          | Block until a person leaves feedback or a comment                   |

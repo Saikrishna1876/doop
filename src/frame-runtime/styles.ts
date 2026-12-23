@@ -17,7 +17,8 @@ import {
 } from './text'
 import { clearTimeout, setTimeout } from './timers'
 import type { StylePatch } from './types'
-import { paintShapes, takeVectorPaint, vectorShapes } from './vector'
+import { paintShapes, takeVectorPaint } from './vector'
+import { vectorShapes } from '../lib/vectorShapes'
 
 /* Inline styles the Design panel writes: a typed value or a slider lands at
    once and saves once it settles; a gesture (a drag, a scrub) previews in
@@ -52,6 +53,7 @@ export interface StyleEdit extends TextRunEdit {
 let styleTimer: number | null = null
 export let styleEdit: StyleEdit | null = null
 let panelSelection: string[] | null = null
+let previewOnly = false
 const panelEdits = new Map<unknown, StyleEdit>()
 
 function activeStyleEdits(): StyleEdit[] {
@@ -166,13 +168,14 @@ export function rebaseStyleEdits(): void {
   }
 }
 
-export function beginPanelEdit(selectors: string[]): void {
+export function beginPanelEdit(selectors: string[], preview = false): void {
   const editable = selectors.filter((selector) => {
     const el = styleTarget(selector)
     return el && !isLocked(el)
   })
   if (!editable.length || !beginStyleEdit(editable[editable.length - 1], [])) return
   panelSelection = selectors
+  previewOnly = preview
   for (const selector of editable.slice(0, -1)) {
     const el = styleTarget(selector)
     if (el) panelEdits.set(selector, newStyleEdit(selector, el))
@@ -183,6 +186,12 @@ export function panelEditFor(selectors: string[]): StyleEdit | null {
   return panelSelection?.length === selectors.length && selectors.every((s, i) => s === panelSelection?.[i])
     ? styleEdit
     : null
+}
+
+export function partPreview(selectors: string[]) {
+  if (!previewOnly || !panelEditFor(selectors)) return
+  const edits = activeStyleEdits()
+  if (selectors.every((selector, index) => edits[index]?.selector === selector)) return edits
 }
 
 export function beginStyleEdit(selector: unknown, followers: unknown): boolean {
@@ -202,6 +211,10 @@ export function beginStyleEdit(selector: unknown, followers: unknown): boolean {
 
 export function endStyleEdit(selector: unknown, cancel: boolean): boolean {
   if (!styleEdit || styleEdit.selector !== selector) return false
+  // A linked preview must never fall through to a whole-document save,
+  // even when another gesture interrupts it.
+  cancel ||= previewOnly
+  previewOnly = false
   const edits = activeStyleEdits()
   // A picked SVG and its picked child can both paint the same shape.
   if (cancel) edits.reverse()
@@ -331,7 +344,7 @@ function applyStyleNow(selector: unknown, styles: StylePatch, uniformText?: bool
     postTextState()
     return true
   }
-  if (textPatch) noteRuns(clearTextRuns(el, styles))
+  if (textPatch && !previewOnly) noteRuns(clearTextRuns(el, styles))
   else if (uniformText) noteRuns(clearTextRuns(el, layerTextPatch(styles)))
   if (gesture) {
     Object.assign(gesture.styles, styles)

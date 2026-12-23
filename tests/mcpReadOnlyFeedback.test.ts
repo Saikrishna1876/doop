@@ -12,6 +12,7 @@ import type { Canvas, Frame, TaskFeedback } from '../shared/types.ts'
 /* access reads from the server's memory: there is no database here */
 vi.mock('../server/accessReads.ts', () => import('./memoryAccess.ts'))
 vi.mock('../server/db/persist.ts', () => ({
+  readCanvas: async () => undefined,
   readTasks: async () => ({ tasks: [], feedback: [] }),
   refreshAssetRefs: () => {},
   saveFrame: () => {},
@@ -80,6 +81,8 @@ async function callText(client: Client, name: string, args: Record<string, unkno
 
 beforeEach(() => {
   vi.restoreAllMocks()
+  /* in memory, as the tool's entry point opens it */
+  store.init([CANVAS])
   vi.spyOn(store, 'getCanvas').mockImplementation((id: string) => (id === CANVAS.id ? CANVAS : undefined))
   vi.spyOn(store, 'getFrame').mockImplementation((id: string) => (id === FRAME.id ? FRAME : undefined))
   vi.spyOn(actions, 'heartbeatAgent').mockImplementation(() => {})

@@ -42,8 +42,10 @@ export function pruneCssInDocument(rawCss: string, deadlineMs: number): PrunedPa
   /* Pseudo-classes and pseudo-elements describe state, not structure. Strip
      them so `a:hover::before` keeps its rule when any `a` exists. Functional
      pseudos (:not, :is, :nth-child…) are stripped too, which only widens the
-     match — the conservative direction. */
-  const stripPseudos = (selector: string) => selector.replace(/::?[a-zA-Z-]+(?:\([^()]*(?:\([^()]*\)[^()]*)*\))?/g, '')
+     match — the conservative direction. Keep escape pairs intact ($1) so
+     the colon in .md\:flex stays part of the class name. */
+  const stripPseudos = (selector: string) =>
+    selector.replace(/(\\.)|::?[a-zA-Z-]+(?:\([^()]*(?:\([^()]*\)[^()]*)*\))?/g, '$1')
 
   const used = (selectorText: string): boolean => {
     const selector = stripPseudos(selectorText).trim()

@@ -16,6 +16,8 @@ describe('signupLanding', () => {
 
   it('sends every other signup to its first canvas', () => {
     expect(signupLanding('/', '')).toBe(FIRST_CANVAS_PATH)
+    expect(signupLanding('/', '?scope=mine')).toBe(FIRST_CANVAS_PATH)
+    expect(signupLanding('/', '?scope=ws%3Ateam%2Ffolder', 'google')).toBe(firstCanvasPathAfterSignup('google'))
     expect(signupLanding('/auth', '')).toBe(FIRST_CANVAS_PATH)
     expect(signupLanding('/c/', '')).toBe(FIRST_CANVAS_PATH)
     expect(signupLanding('/settings', '', 'apple')).toBe(firstCanvasPathAfterSignup('apple'))
