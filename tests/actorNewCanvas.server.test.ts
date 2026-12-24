@@ -17,11 +17,13 @@ const ACTORS = !!process.env.DURABLE_ACTORS_CONTROL_PLANE_URL
 describe.skipIf(!ACTORS)('a new actor canvas', { timeout: 120_000 }, () => {
   let server: Server
   let ada: Client
+  let source: Canvas
   let cookies: Map<string, string>
 
   beforeAll(async () => {
     server = await startServer()
     ada = await new Client(server).signUp('ada@example.com', 'Ada')
+    source = await json<Canvas>(ada.post('/api/canvases', { name: 'Before actors' }))
     cookies = new Map(ada.cookies)
     await restart(() =>
       runScript(path.join(ROOT, 'scripts', 'feature-flags.ts'), ['enable', 'canvas-actors', 'ada@example.com']),
@@ -29,6 +31,20 @@ describe.skipIf(!ACTORS)('a new actor canvas', { timeout: 120_000 }, () => {
   }, 120_000)
 
   afterAll(() => server?.stop())
+
+  it('copies a Hug frame to an actor with an editable height', async () => {
+    const frame = await json<Frame>(
+      ada.post(`/api/canvases/${source.id}/frames`, { name: 'Hero', html: '<main>Hero</main>', heightMode: 'hug' }),
+    )
+    expect(frame.heightMode).toBe('hug')
+    const copy = await json<Canvas>(ada.post(`/api/canvases/${source.id}/duplicate`, {}))
+    expect(copy.frameStore).toBe('actor')
+    const copied = copy.frames[0]!
+    expect(copied.heightMode).toBeUndefined()
+    const resized = await json<Frame>(ada.patch(`/api/frames/${copied.id}`, { height: 317 }))
+    expect(resized.height).toBe(317)
+    expect((await json<Canvas>(ada.get(`/api/canvases/${source.id}`))).frames[0]!.heightMode).toBe('hug')
+  })
 
   it('is born written by its actor, its content there from the start', async () => {
     const canvas = await json<Canvas>(ada.post('/api/canvases', { name: 'New' }))

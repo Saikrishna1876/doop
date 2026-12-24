@@ -1417,7 +1417,13 @@ class Store {
       ...(source.tokenThemes?.length ? { tokenThemes: [...source.tokenThemes] } : {}),
     }
     /* canvas-actors: by the copier's flag. Its actor is the one place its frames, components and tokens are kept */
-    placeCanvas(canvas)
+    if (placeCanvas(canvas)) {
+      // Actors keep the measured height but only support one-time fits.
+      for (const frame of frames) {
+        delete frame.heightMode
+        delete frame.heightFitFailed
+      }
+    }
     const seeded = await persist.saveCanvasCopy(canvas)
     this.canvases.set(canvas.id, canvas)
     /* durable already, and copies are never undone: its actor was seeded with the whole copy and
