@@ -233,10 +233,16 @@ export function directText(el: Element): string {
     .trim()
 }
 
+/* parse5 serializes an HTML template from its separate content fragment.
+   Read and replace a slot in the same container, leaving nested templates inert. */
+function childContainer(el: Element | Tree.Template) {
+  return el.tagName === 'template' && 'content' in el ? el.content : el
+}
+
 function setChildrenFromHtml(el: Element, markup: string) {
-  const fragment = fragmentIn(markup, el.tagName)
-  el.childNodes = fragment.childNodes
-  for (const child of el.childNodes) child.parentNode = el
+  const parent = childContainer(el)
+  parent.childNodes = fragmentIn(markup, el.tagName).childNodes
+  for (const child of parent.childNodes) child.parentNode = parent
 }
 
 /* A template is parsed once and kept: rendering an instance clones the kept tree, and
@@ -549,7 +555,7 @@ function renderPart(
     return
   }
   if (isSlot) {
-    if (options.shallow) el.childNodes = []
+    if (options.shallow) childContainer(el).childNodes = []
     else if (part?.slot !== undefined) setChildrenFromHtml(el, content(part.slot))
     else renderNode(el, def, overrides, options)
     return
@@ -901,7 +907,7 @@ function partsBelow(root: Element | undefined): Map<string, PartInfo> {
 /** A copy of what an element holds, in a fragment of its own. */
 function cloneContent(el: Element): Tree.DocumentFragment {
   const fragment = defaultTreeAdapter.createDocumentFragment()
-  fragment.childNodes = el.childNodes.map((child) => cloneNode(child, fragment))
+  fragment.childNodes = childContainer(el).childNodes.map((child) => cloneNode(child, fragment))
   return fragment
 }
 
@@ -1548,7 +1554,7 @@ function assignSlots(use: Element, def: Revision, parts: Record<string, PartOver
       if (slotName !== undefined) {
         const key = slotOf(slotName, attrOf(child, DOOP_ATTR.slotKey))
         if (key === undefined) continue
-        const content = child.tagName === 'template' ? templateInner(child) : serializeOuterWithoutSlot(child)
+        const content = child.tagName === 'template' ? serialize(child) : serializeOuterWithoutSlot(child)
         const existing = parts[key]?.slot
         parts[key] = { ...parts[key], slot: existing ? `${existing}${content}` : content }
         continue
@@ -1562,11 +1568,6 @@ function assignSlots(use: Element, def: Revision, parts: Record<string, PartOver
     const existing = parts[fallback]?.slot
     parts[fallback] = { ...parts[fallback], slot: `${existing ?? ''}${unnamed.join('')}` }
   }
-}
-
-function templateInner(el: Element): string {
-  const content = (el as Tree.Template).content
-  return content ? serialize(content) : serialize(el)
 }
 
 /* a copy without the attribute: the element may be a kept template's (a nested use's child) */
@@ -2203,17 +2204,46 @@ function compactKeepingParts(node: Element, ctx: EngineContext) {
   )
 }
 
-/** Carry the old keys onto a rewritten template, element by element where tag and
- *  place line up, so an agent resending a main does not orphan every override. */
+/** Slot fills live under part keys. Reserve explicit keys first, then the keys of
+ *  uniquely named slots, before a sibling at the slot's old position can take them. */
 export function alignParts(next: Element, previous: Element | undefined) {
+  if (!previous) return
+  const elements = templateElements(next)
   const written = new Set<string>()
-  const stack: Element[] = [next]
-  for (let el = stack.pop(); el; el = stack.pop()) {
+  for (const el of elements) {
     const key = attrOf(el, DOOP_ATTR.part)
     if (key) written.add(key)
-    stack.push(...elementKids(el))
+  }
+  const slots = uniqueSlots(elements)
+  if (slots.size) {
+    const oldSlots = uniqueSlots(templateElements(previous))
+    for (const [name, slot] of slots) {
+      const old = oldSlots.get(name)
+      if (slot && old) carryPartKey(slot, old, written)
+    }
   }
   alignWith(next, previous, written)
+}
+
+function isNestedInstance(el: Element) {
+  return el.tagName === USE_TAG || !!attrOf(el, DOOP_ATTR.instance)
+}
+
+function uniqueSlots(elements: Element[]) {
+  const slots = new Map<string, Element | undefined>()
+  for (const el of elements) {
+    const name = attrOf(el, DOOP_ATTR.slot)
+    if (name && !isNestedInstance(el)) slots.set(name, slots.has(name) ? undefined : el)
+  }
+  return slots
+}
+
+function carryPartKey(next: Element, previous: Element, written: Set<string>) {
+  if (attrOf(next, DOOP_ATTR.part)) return
+  const key = attrOf(previous, DOOP_ATTR.part)
+  if (!key || written.has(key)) return
+  setAttr(next, DOOP_ATTR.part, key)
+  written.add(key)
 }
 
 /**
@@ -2225,13 +2255,8 @@ export function alignParts(next: Element, previous: Element | undefined) {
  */
 function alignWith(next: Element, previous: Element | undefined, written: Set<string>) {
   if (!previous || next.tagName !== previous.tagName) return
-  if (!attrOf(next, DOOP_ATTR.part)) {
-    const key = attrOf(previous, DOOP_ATTR.part)
-    if (key && !written.has(key)) {
-      setAttr(next, DOOP_ATTR.part, key)
-      written.add(key)
-    }
-  }
+  carryPartKey(next, previous, written)
+  if (isNestedInstance(next) || isNestedInstance(previous)) return
   const oldKids = elementKids(previous)
   const oldByKey = new Map<string, Element>()
   for (const kid of oldKids) {
@@ -2261,7 +2286,7 @@ export function templateElements(root: Element): Element[] {
   const stack: Element[] = [root]
   for (let el = stack.pop(); el; el = stack.pop()) {
     order.push(el)
-    if (el.tagName !== USE_TAG && !attrOf(el, DOOP_ATTR.instance)) stack.push(...elementKids(el).reverse())
+    if (!isNestedInstance(el)) stack.push(...elementKids(el).reverse())
   }
   return order
 }

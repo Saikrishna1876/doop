@@ -48,7 +48,10 @@ export async function sendCanvas(res: express.Response, answer: Answer) {
   const { frames, components, ...fields } = answer
   // Components are replaced on save. Copy mutable metadata now, including
   // the viewer's access and the frame order, before the first worker turn.
-  const start = { ...structuredClone(fields), components }
+  const start = { ...structuredClone(fields), components: components?.slice() }
+  const resources = compose
+    ? { components: start.components ?? [], tokens: start.tokens ?? [], themes: start.tokenThemes ?? [] }
+    : undefined
   const capture = frameSnapshots()
   const rows = frames.map((frame) => ({
     meta: frameMeta(frame),
@@ -68,7 +71,7 @@ export async function sendCanvas(res: express.Response, answer: Answer) {
     await once(res, 'drain', { signal })
   }
   try {
-    const header = await send({ job, start, compose })
+    const header = await send({ job, start, resources })
     if (res.closed) return
     if (!header) throw new Error('Canvas download missing header')
     res.type('application/json; charset=utf-8')
@@ -77,7 +80,11 @@ export async function sendCanvas(res: express.Response, answer: Answer) {
     for (const batch of chunksBySize(rows, (row) => documentSize(row.document), readBatchChars)) {
       for (let at = 0; at < batch.length;) {
         if (res.closed) return
-        const chunk = await send({ job, rows: batch.slice(at), first })
+        const input = { job, canvasId: start.id, rows: batch.slice(at), first, compose }
+        let chunk = await send(input)
+        // A replacement worker has no cached styles. Send the original
+        // resources with just this unwritten batch. Never replay the header.
+        if (chunk === null && !res.closed) chunk = await send({ ...input, resources })
         if (!chunk?.count) throw new Error('Canvas download made no progress')
         await write(chunk.bytes)
         at += chunk.count
@@ -90,6 +97,7 @@ export async function sendCanvas(res: express.Response, answer: Answer) {
   } finally {
     res.off('close', stop)
     downloads.delete(job)
-    await send({ job, release: true }).catch((error) => console.error('[canvas] worker cleanup failed', error))
+    if (resources)
+      await send({ job, release: true }).catch((error) => console.error('[canvas] worker cleanup failed', error))
   }
 }

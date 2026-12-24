@@ -2,6 +2,7 @@ import express from 'express'
 import { reportError } from '../errorReports.ts'
 import * as ingest from '../ingest.ts'
 import { isImportWriteFailure } from '../canvasWrites.ts'
+import { CanvasLoadConflict } from '../canvasLifecycle.ts'
 import { WriteRefusedError } from '../writeRefusal.ts'
 import { requireCanvas, requireDurableCanvas } from '../middleware/canvasAccess.ts'
 import { undoRequestWrites } from '../middleware/errors.ts'
@@ -22,8 +23,9 @@ export function mountIngestRoutes(app: express.Express): void {
     res.status(204).end()
   })
 
-  app.post('/ingest/:key', express.json({ limit: '10mb', type: () => true }), (req, res) => {
+  app.post('/ingest/:key', express.json({ limit: '10mb', type: () => true }), (req, res, next) => {
     ingest.handleIngest(req, res).catch((err) => {
+      if (err instanceof CanvasLoadConflict) return next(err)
       /* a refused write undoes the request; a failure after the frame was written leaves it */
       if (isImportWriteFailure(err)) undoRequestWrites(res)
       if (err instanceof WriteRefusedError && !res.headersSent) return res.status(422).json({ error: err.message })

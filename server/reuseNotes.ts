@@ -5,6 +5,7 @@ import { resolveToken, type DesignToken } from '../shared/designTokens.ts'
 import type { Canvas, Frame } from '../shared/types.ts'
 import { findComponentCandidates } from './componentActions.ts'
 import { DOOP_ATTR } from '../shared/doopAttrs.ts'
+import { firstBlock, withoutBlock } from '../shared/htmlBlocks.ts'
 import { authoredCss, declarationsOnly, hexesIn, normalHex } from './authoredCss.ts'
 
 /**
@@ -52,7 +53,7 @@ const COLOR_VALUE = /^\s*(?:#[0-9a-fA-F]{3,8}|rgba?\(|hsla?\(|oklch\(|oklab\(|la
 function rootProperties(sheets: string[]): { name: string; color: boolean }[] {
   const found: { name: string; color: boolean }[] = []
   for (const sheet of sheets) {
-    for (const block of declarationsOnly(sheet).matchAll(/:root\s*\{([^}]*)\}/g)) {
+    for (const block of declarationsOnly(sheet).matchAll(/:root\s*\{([^}]*)\}?/g)) {
       for (const decl of (block[1] ?? '').matchAll(/(--[\w-]+)\s*:([^;]+)/g)) {
         found.push({ name: decl[1]!, color: COLOR_VALUE.test(decl[2] ?? '') })
       }
@@ -112,12 +113,14 @@ function tokenNotes(canvas: Canvas, frame: Frame): string[] {
 
 /** A screen worth composing from components: enough markup, and something a product UI is made of. */
 const SCREEN_ELEMENTS = 8
-const UI_ELEMENT = /<(?:button|input|select|textarea|nav|form)\b|<a\b[^>]*\bhref=/i
+const UI_ELEMENT = /<(?:button|input|select|textarea|nav|form)\b|<a\b[^<>]*\bhref=/i
 const NAMED_COMPONENTS = 6
 
 /** The markup a person sees: the body, without its styles and scripts. */
 function bodyMarkup(html: string): string {
-  const body = /<body\b[^>]*>([\s\S]*)/i.exec(html)?.[1] ?? html.replace(/<head\b[\s\S]*?<\/head>/i, '')
+  const tag = html.search(/<body\b/i)
+  const open = tag === -1 ? 0 : html.indexOf('>', tag) + 1
+  const body = open ? html.slice(open) : withoutBlock(html, firstBlock(html, 'head'))
   return body.replace(/<(style|script)\b[\s\S]*?(?:<\/\1>|$)/gi, '')
 }
 

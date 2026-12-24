@@ -1,3 +1,4 @@
+import { firstBlock, withoutBlock } from './htmlBlocks.ts'
 import { placeInHead } from './htmlSlots.ts'
 
 /**
@@ -56,7 +57,7 @@ export function fontStack(family: string): string {
   return `${cssString(family)}, sans-serif`
 }
 
-const BLOCK_RE = new RegExp(`<style\\b[^>]*\\b${DOOP_ATTR.fonts}\\b[^>]*>([\\s\\S]*?)</style>`, 'i')
+const FONT_BLOCK = new RegExp(`\\b${DOOP_ATTR.fonts}\\b`, 'i')
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -97,9 +98,9 @@ export function usesFamily(html: string, family: string): boolean {
 export function withFontFaces(html: string, library: readonly CustomFont[]): string {
   if (!library.length) return html
   const decoded = decodeQuotes(html)
-  const block = BLOCK_RE.exec(html)
+  const block = firstBlock(html, 'style', FONT_BLOCK)
   /* our own rules name every family; scan the design without them */
-  const design = block ? decoded.replace(BLOCK_RE, '') : decoded
+  const design = block ? withoutBlock(decoded, firstBlock(decoded, 'style', FONT_BLOCK)) : decoded
   const used = new Map<string, boolean>()
   const missing = library.filter((font) => {
     if (html.includes(font.url)) return false
@@ -110,8 +111,8 @@ export function withFontFaces(html: string, library: readonly CustomFont[]): str
   if (!missing.length) return html
   const rules = missing.map(fontFaceRule).join('\n')
   if (block) {
-    const end = block.index + block[0].length - '</style>'.length
-    return `${html.slice(0, end)}${block[1]?.endsWith('\n') ? '' : '\n'}${rules}\n${html.slice(end)}`
+    const end = block.end - '</style>'.length
+    return `${html.slice(0, end)}${block.body.endsWith('\n') ? '' : '\n'}${rules}\n${html.slice(end)}`
   }
   const tag = `<style ${DOOP_ATTR.fonts}>\n${rules}\n</style>`
   return placeInHead(html, tag)

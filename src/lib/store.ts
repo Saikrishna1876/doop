@@ -32,6 +32,7 @@ import { isDrawingTool, type Tool } from './tools'
 import { setOutlines } from './frameBridge'
 import { readViewOptions, writeViewOptions, type ViewOption, type ViewOptions } from './viewOptions'
 import { useCamera, type Viewport } from './camera'
+import { readCanvasLayout } from '../hooks/use-mobile'
 
 export type PanelTab = 'tasks' | 'comments' | 'activity' | 'memory'
 
@@ -151,6 +152,8 @@ export interface State {
   propertiesClosed: boolean
   /** the Layers rail is showing (desktop); the choice sticks across visits */
   layersOpen: boolean
+  /** the Agents panel is showing; each canvas opens with it in a wide window (CanvasPage) */
+  agentsOpen: boolean
   /** which face the Layers panel shows: the layer tree, or the design tokens */
   layersTab: 'layers' | 'components' | 'tokens'
   /** ⌘. — every panel and toolbar is off screen, leaving only the canvas.
@@ -172,6 +175,16 @@ export interface State {
   outlines: boolean
   /** ⌥L asks the Layers panel to fold every row; it watches the stamp */
   layersCollapseAt: number
+  /** Find is open in the Layers tab, in the place of the page list and the tree. Each ⌘F makes a new object, so one
+   *  pressed while it is open puts the keyboard back in the field; `replace` came from ⌥⌘F. */
+  find: {
+    mode: 'find' | 'replace'
+    /** the panel was collapsed, and is again after */ panelWasShut: boolean
+  } | null
+  /** what Find last looked for, so opening it again starts from there */
+  findQuery: string
+  /** the Edit menu's Find next / previous, until Find takes it */
+  findStep: 1 | -1 | null
   connected: boolean
   /** the join for the current canvasId was refused: no such canvas (deleted,
    *  or the id in the URL was never one) — CanvasPage shows a not-found
@@ -383,7 +396,14 @@ export interface State {
    *  opens and clicks open the slot again */
   openInspector(): void
   setLayersOpen(v: boolean): void
+  /** Layers as the window starts with it: closed in a narrow one, else as last chosen in a window with room */
+  resetLayersOpen(): void
+  setAgentsOpen(v: boolean): void
   setLayersTab(tab: 'layers' | 'components' | 'tokens'): void
+  openFind(mode: 'find' | 'replace'): void
+  closeFind(): void
+  setFindQuery(query: string): void
+  requestFindStep(dir: 1 | -1): void
   toggleUiHidden(): void
   setPrototypeMode(on: boolean): void
   setViewport(v: Viewport): void
@@ -422,6 +442,24 @@ function writeFlag(key: string, on: boolean): void {
   } catch {
     /* private mode: the choice just doesn't stick */
   }
+}
+
+/* whether Layers is open, as last chosen in a window with room for it: a narrow
+   one starts with it closed, and opening or closing it there is not remembered */
+let layersChoice = readFlag(LAYERS_OPEN_KEY, true)
+
+function layersOpenAtRest(): boolean {
+  return layersChoice && readCanvasLayout() !== 'narrow'
+}
+
+/* collapsing the panel ends the Find in it */
+const LAYERS_CLOSED = { layersOpen: false, find: null } satisfies Partial<State>
+
+/** What opening a side panel closes: a narrow window has room for one. The
+ *  properties are not closed but wait behind Layers and Agents (CanvasPage's
+ *  `propertiesFit`), so a pick made in Layers leaves Layers open. */
+function roomForPanel(): Partial<State> {
+  return readCanvasLayout() === 'narrow' ? { ...LAYERS_CLOSED, agentsOpen: false } : {}
 }
 
 /**
@@ -511,7 +549,8 @@ export const useStore = create<State>((set, get) => ({
   commentDrag: null,
   elementPanelOpen: false,
   propertiesClosed: readFlag(PROPERTIES_CLOSED_KEY, false),
-  layersOpen: readFlag(LAYERS_OPEN_KEY, true),
+  layersOpen: layersOpenAtRest(),
+  agentsOpen: false,
   layersTab: 'layers',
   uiHidden: false,
   prototypeMode: false,
@@ -521,6 +560,9 @@ export const useStore = create<State>((set, get) => ({
   selectedGuideId: null,
   outlines: false,
   layersCollapseAt: 0,
+  find: null,
+  findQuery: '',
+  findStep: null,
   connected: false,
   canvasNotFound: false,
   signInRequired: false,
@@ -549,7 +591,13 @@ export const useStore = create<State>((set, get) => ({
                     .map((f) => [f.id, true as const]),
                 )
               : {},
-        ...(canvas?.id !== s.canvas?.id && { commentReplyDrafts: {}, openCommentThreadId: null, flyTo: null }),
+        ...(canvas?.id !== s.canvas?.id && {
+          commentReplyDrafts: {},
+          openCommentThreadId: null,
+          flyTo: null,
+          find: null,
+          findQuery: '',
+        }),
         stalePages: !canvas
           ? {}
           : loadedPageIds
@@ -1004,7 +1052,9 @@ export const useStore = create<State>((set, get) => ({
     if (frame && state.canvas) state.setActivePage(framePageId(state.canvas, frame))
     set((s) => frameSelection(s, ids, opts))
   },
-  setTool: (tool) => set((s) => (toolAllowed(tool, roleOf(s)) ? { tool } : {})),
+  /* the Frame tool opens its templates in the properties slot */
+  setTool: (tool) =>
+    set((s) => (toolAllowed(tool, roleOf(s)) ? { ...(tool === 'frame' && roomForPanel()), tool } : {})),
   setRole: (role, approver) =>
     set((s) => {
       if (!s.canvas) return {}
@@ -1019,8 +1069,8 @@ export const useStore = create<State>((set, get) => ({
   setPanMode: (panMode) => set({ panMode }),
   setFileDragging: (fileDragging) => set({ fileDragging }),
   setInspectorOpen: (inspectorOpen) => set({ inspectorOpen }),
-  showInspector: () => set((s) => (s.propertiesClosed || s.inspectorOpen ? s : { inspectorOpen: true })),
-  setPagePanelOpen: (pagePanelOpen) => set({ pagePanelOpen }),
+  showInspector: () => set((s) => (s.propertiesClosed ? s : { ...roomForPanel(), inspectorOpen: true })),
+  setPagePanelOpen: (pagePanelOpen) => set({ ...(pagePanelOpen && roomForPanel()), pagePanelOpen }),
   openCtxMenu: (ctxMenu) => set({ ctxMenu }),
   closeCtxMenu: () => set({ ctxMenu: null }),
   setCommentDrag: (commentDrag) => set({ commentDrag }),
@@ -1088,17 +1138,36 @@ export const useStore = create<State>((set, get) => ({
   },
   openElementPanel: () => {
     writeFlag(PROPERTIES_CLOSED_KEY, false)
-    set({ elementPanelOpen: true, propertiesClosed: false })
+    set({ ...roomForPanel(), elementPanelOpen: true, propertiesClosed: false })
   },
   openInspector: () => {
     writeFlag(PROPERTIES_CLOSED_KEY, false)
-    set({ inspectorOpen: true, propertiesClosed: false })
+    set({ ...roomForPanel(), inspectorOpen: true, propertiesClosed: false })
   },
   setLayersOpen: (layersOpen) => {
-    writeFlag(LAYERS_OPEN_KEY, layersOpen)
-    set({ layersOpen })
+    if (readCanvasLayout() !== 'narrow') {
+      layersChoice = layersOpen
+      writeFlag(LAYERS_OPEN_KEY, layersOpen)
+    }
+    set(layersOpen ? { ...roomForPanel(), layersOpen } : LAYERS_CLOSED)
   },
+  resetLayersOpen: () => set(layersOpenAtRest() ? { layersOpen: true } : LAYERS_CLOSED),
+  setAgentsOpen: (agentsOpen) => set({ ...(agentsOpen && roomForPanel()), agentsOpen }),
   setLayersTab: (layersTab) => set({ layersTab }),
+  /* Find opens a collapsed panel for as long as it is open: that is not the person's choice of panel, so the saved
+     flag keeps theirs */
+  openFind: (mode) =>
+    set((s) => ({
+      ...roomForPanel(),
+      find: { mode, panelWasShut: s.find?.panelWasShut ?? !s.layersOpen },
+      findStep: null,
+      layersOpen: true,
+      layersTab: 'layers',
+    })),
+  closeFind: () => set((s) => (s.find ? (s.find.panelWasShut ? LAYERS_CLOSED : { find: null }) : s)),
+  setFindQuery: (findQuery) => set({ findQuery }),
+  /* Find steps from the Layers tab, so another tab gives way to it */
+  requestFindStep: (dir) => set({ findStep: dir, layersTab: 'layers' }),
   /* hidden guides cannot stay selected: Delete would remove one unseen */
   toggleUiHidden: () => set((s) => ({ uiHidden: !s.uiHidden, ...(s.uiHidden ? {} : { selectedGuideId: null }) })),
   setPrototypeMode: (prototypeMode) => set({ prototypeMode }),

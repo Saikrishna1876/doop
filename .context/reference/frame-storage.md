@@ -151,11 +151,13 @@ page: [INDEX.md](INDEX.md).
   `canvasActors.server.test.ts`.
 - Full-canvas REST reads (`GET /api/canvases/:id`, `server/canvasJson.ts`) stream one JSON object
   for large answers and canvases with compact residents. A worker expands, composes for clients
-  without `x-doop-composes-frames`, and encodes frames in order from a single snapshot. Batches
-  target 524,288 characters, with one larger frame allowed alone. Sending waits up to 30 seconds for
-  the socket to drain. Streamed answers omit the ETag and Content-Length. Above two concurrent streams
-  for one canvas or eight in all, the route answers 503 with Retry-After. Tests in `canvasJson.test.ts`
-  and `canvasJson.server.test.ts`.
+  without `x-doop-composes-frames`, and encodes frames in order from a single snapshot. Source batches
+  stand alone. For composed frames, the worker caches the snapshot's shared styles. If another
+  download times out and replaces the worker, the request resends those styles with the next
+  unwritten batch. Batches target 524,288 characters, with one larger frame allowed alone.
+  Sending waits up to 30 seconds for the socket to drain. Streamed answers omit the ETag and
+  Content-Length. Above two concurrent streams for one canvas or eight in all, the route answers
+  503 with Retry-After. Tests in `canvasJson.test.ts` and `canvasJson.server.test.ts`.
 - Editing the source as text (`shared/htmlSlots.ts`, `shared/htmlTokens.ts`): what goes into a frame's head or
   body (the token block, font faces and web-font links, component stylesheets and head tags, an import's marker,
   policy and `<base>`, the renderer's `<base>`) is inserted at an offset, so no other byte of the source moves:
@@ -195,7 +197,10 @@ page: [INDEX.md](INDEX.md).
   can carry over once per existing occurrence so legacy frames stay editable.
   Browser saves, imports and Design Sync move supported base64 images and fonts to hosted
   [assets](fonts-and-assets.md) before writing the document. Design Sync compares the rewritten
-  URLs on replay. Unsupported data URIs using base64 and new long blocks fail the write.
+  URLs on replay. What no asset can be made of (another type, a broken or oversized file, a new long
+  block) fails an import or a sync, and stays in the frame when a person's own create or save sends it
+  (`keep` in `frameAssets`, `keepInline` to an actor): undo sends back what a frame held before an edit
+  or a delete, which the server can't tell from new data.
   Browser streams check each chunk together with the previous tail. Component and instance
   edits refuse new inline data, including replacements that complete a URI.
   `LEAN_FRAMES` (MCP guide and resident prompt)
@@ -243,8 +248,13 @@ page: [INDEX.md](INDEX.md).
   asks whether it lives in another frame). What a read takes into memory is the frame rendered: stored
   component references are expanded and checked for lossless storage on two shared workers
   (`server/pageFrameWorker.ts`). Each load submits one frame at a time. Plain documents stay on the
-  request thread. A concurrent write wins, and a change to the definitions leaves the frame for the
-  next load pass. Verified views seed the bounded expansion cache. Tests in `tests/lazyFrameHtml.test.ts`.
+  request thread. A concurrent frame write wins. After a component edit, the server rechecks the
+  worker's lookups against both snapshots, including missing references, nested names and revision
+  checks. Changed answers leave the frame for the next pass. Beyond 64 distinct lookups or 128
+  characters per reference, any definition change requires another pass. Each load checks the
+  current scope after its last read. If three passes still leave frames asleep it throws
+  `CanvasLoadConflict` (HTTP 503 with `Retry-After`, or a tool error asking the agent to retry).
+  Verified views seed the bounded expansion cache. Tests in `tests/lazyFrameHtml.test.ts`.
   `evictIdle` drops a page after `CANVAS_IDLE_MS` (10 min) unused,
   never while a load is on its canvas, a `store.hold` keeps it (a hold names a scope: `'all'` for an agent run,
   a job or a whole-canvas route, else the pages and frames a write or a drawing reads, `framesScope` /

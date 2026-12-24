@@ -10,7 +10,7 @@ export function outlineColumns({ length, colors, fonts, syncMarker }: FrameOutli
     htmlLength: length,
     colors: [...colors],
     /* half a surrogate pair and a NUL: jsonb and text would refuse the whole row */
-    fonts: fonts.map((font) => font.replace(/\p{Surrogate}/gu, '')),
+    fonts: fonts.map((font) => font.replace(/\p{Surrogate}|\0/gu, '')),
     syncMarker: syncMarker?.includes('\0') ? null : (syncMarker ?? null),
   }
 }

@@ -131,7 +131,7 @@ export function SyncKeysSection({ canvasId, onBack }: { canvasId: string; onBack
           </div>
           <div className="relative">
             <Textarea
-              className="resize-none border-line-soft bg-ink/[0.04] py-2 pl-2.5 pr-24 font-mono text-caption/normal text-ink-faint focus:border-line focus:text-ink focus:ring-0 md:text-caption/normal [word-break:break-all]"
+              className="resize-none border-line-soft bg-ink/[0.04] py-2 pl-2.5 pr-24 font-mono text-caption/normal text-ink-faint focus:border-line focus:text-ink focus:ring-0 desktop:text-caption/normal [word-break:break-all]"
               readOnly
               rows={4}
               value={snippetFor(k.secret)}

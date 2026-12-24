@@ -7,11 +7,12 @@ import { RendererBusyError } from '../renderBrowser.ts'
 import { reportError } from '../errorReports.ts'
 import { CanvasMismatchError, FRAME_CHANGED, FrameVersionConflict } from '../canvasWrites.ts'
 import { WriteRefusedError } from '../writeRefusal.ts'
+import { CanvasLoadConflict } from '../canvasLifecycle.ts'
 
-/** A canvas write refused for what its caller asserted: the frame moved past the version the
- *  request edited (the same 409 and body `requireFrame` answers), or is on another canvas. */
-export const canvasWriteRefusal: express.ErrorRequestHandler = (error, _req, res, next) => {
+/** A load that could not catch up with edits or a refused canvas write. */
+export const canvasRefusal: express.ErrorRequestHandler = (error, _req, res, next) => {
   if (res.headersSent) return next(error)
+  if (error instanceof CanvasLoadConflict) return res.set('Retry-After', '1').status(503).json({ error: error.message })
   if (error instanceof WriteRefusedError) return res.status(422).json({ error: error.message })
   if (error instanceof FrameVersionConflict) return res.status(409).json({ error: FRAME_CHANGED, frame: error.frame })
   if (error instanceof PropertyCommitPending) return res.status(409).json({ error: error.message })
@@ -30,12 +31,12 @@ export const undoRequest: express.ErrorRequestHandler = (error, _req, res, next)
   next(error)
 }
 
-/** When an import handler undo the request before answering 400. A spent work budget
- *  goes to the shared rollback and 422 handlers. */
+/** Undo a failed import before answering 400. Budget and load errors go to
+ *  the shared rollback and refusal handlers. */
 export const importRefusal =
   (fallback: string): express.ErrorRequestHandler =>
   (error, _req, res, next) => {
-    if (res.headersSent || error instanceof WorkBudgetError) return next(error)
+    if (res.headersSent || error instanceof WorkBudgetError || error instanceof CanvasLoadConflict) return next(error)
     undoRequestWrites(res)
     res.status(400).json({ error: error instanceof Error ? error.message : fallback })
   }

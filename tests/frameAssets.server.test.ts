@@ -83,27 +83,48 @@ it('extracts every byte of wrapped CSS images inside HTML-encoded quotes', async
   expect(saved.html).toBe(html.replaceAll(wrapped, url))
 })
 
-it('refuses unsupported files and bare blocks without committing the rest of a create or save', async () => {
-  const html = '<p>Still here</p>'
-  const frame: Frame = await (await owner.post(frames(), { name: 'Original', html })).json()
-  const path = '/api/frames/' + frame.id
-  for (const data of [
-    'data:video/mp4;base64,QUJD',
-    'data:image/png;base64,AAAA',
-    image + '=',
-    image.replace('image/png', 'text/plain'),
-    'QUJD'.repeat(1024),
-  ]) {
-    const body = { name: 'Rejected', html: `<img src="${image}"><div>${data}</div>` }
-    expect((await owner.post(frames(), body)).status).toBe(422)
-    expect((await owner.patch(path, body)).status).toBe(422)
-  }
-  const current: Canvas = await (await owner.get('/api/canvases/' + canvas.id)).json()
-  expect(current.frames.some((frame) => frame.name === 'Rejected')).toBe(false)
-  expect(current.frames.find((entry) => entry.id === frame.id)).toMatchObject({
-    html: frame.html,
-    updatedAt: frame.updatedAt,
-  })
+/* Each was accepted once, so a stored frame can hold it: none is a file an asset can be made of. */
+const unsupported = {
+  'a video': 'data:video/mp4;base64,QUJD',
+  'a broken picture': 'data:image/png;base64,AAAA',
+  'an empty picture': 'data:image/gif;base64,',
+  'a favicon': 'data:image/x-icon;base64,AAABAAEAEBAAAAEAIABoBAAAFgAAAA==',
+  'bad padding': image + '=',
+  'a picture called text': image.replace('image/png', 'text/plain'),
+  'a long block of base64': 'QUJD'.repeat(1024),
+}
+
+it.each(Object.entries(unsupported))(
+  'brings back a frame, or an element cut from one, with %s',
+  async (_name, data) => {
+    const held = `<main><p>Kept</p><div title="${data}"></div></main>`
+    const made: Frame = await (await owner.post(frames(), { name: 'Held', html: held })).json()
+    expect(made.html).toBe(held)
+
+    /* undo of an edit saves the document as it was */
+    const cut = await owner.patch('/api/frames/' + made.id, { html: '<main><p>Kept</p></main>' })
+    expect(cut.status).toBe(200)
+    const undone = await owner.patch('/api/frames/' + made.id, { html: held })
+    expect(undone.status).toBe(200)
+    expect((await undone.json()).html).toBe(held)
+
+    /* undo of a delete makes the frame again: the server has nothing of it left to compare with */
+    expect((await owner.delete('/api/frames/' + made.id)).status).toBe(200)
+    const again = await owner.post(frames(), { name: 'Held', html: held })
+    expect(again.status).toBe(200)
+    expect((await again.json()).html).toBe(held)
+  },
+)
+
+it('still moves the files it can out of a document that also holds what it cannot', async () => {
+  const video = `<video src="${unsupported['a video']}"></video>`
+  /* the same picture again, run into text that is no part of it: no address can stand there */
+  const run = `<p title="${image}!"></p>`
+  const response = await owner.post(frames(), { html: `<img src="${image}">${video}${run}` })
+  expect(response.status).toBe(200)
+  const { html }: Frame = await response.json()
+  expect(html).toMatch(/^<img src="[^"]+\/a\/[\w-]+\.png">/)
+  expect(html.slice(html.indexOf('<video'))).toBe(video + run)
 })
 
 it('reuses a file within a canvas and gives other canvases their own URL', async () => {
@@ -121,14 +142,14 @@ it('reuses a file within a canvas and gives other canvases their own URL', async
   expect(await save(other.id)).not.toBe(first)
 })
 
-it('bounds the number of distinct files in a single write', async () => {
+it('stores none of a document with too many distinct files, and keeps it as it is', async () => {
   const html = Array.from({ length: 257 }, (_, i) => {
     const svg = Buffer.from(`<svg width="${i}"/>`).toString('base64')
     return `<img src="data:image/svg+xml;base64,${svg}">`
   }).join('')
   const response = await owner.post(frames(), { html })
-  expect(response.status).toBe(422)
-  expect((await response.json()).error).toContain('256')
+  expect(response.status).toBe(200)
+  expect((await response.json()).html).toBe(html)
 })
 
 it('blocks a split data URL on the browser append endpoint', async () => {

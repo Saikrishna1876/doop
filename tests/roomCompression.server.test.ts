@@ -1,7 +1,7 @@
 import { once } from 'node:events'
 import type { IncomingMessage } from 'node:http'
 import WebSocket from 'ws'
-import { afterAll, beforeAll, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { Client, sharedServer, type Server } from './harness.ts'
 
 let server: Server
@@ -12,12 +12,17 @@ let frame: { id: string; html: string }
 beforeAll(async () => {
   server = await sharedServer()
   owner = await new Client(server).signUp('room-compression@test.dev', 'Room Owner')
+}, 60_000)
+afterAll(() => server?.stop())
+
+/* A canvas of its own for each case: these read the next message in the room, and on a shared canvas that could be
+   the visitor of the case before, whose leaving the server announces some time after its socket closed. */
+beforeEach(async () => {
   const canvas = await (await owner.post('/api/canvases', { name: 'Compression' })).json()
   canvasId = canvas.id
   const html = '<main>' + '<p>A paragraph on the canvas.</p>'.repeat(1000) + '</main>'
   frame = await (await owner.post(`/api/canvases/${canvasId}/frames`, { name: 'Article', html })).json()
-}, 60_000)
-afterAll(() => server?.stop())
+})
 
 it.each([true, false])('sends legacy room HTML with perMessageDeflate=%s', async (perMessageDeflate) => {
   const ws = new WebSocket(`ws://localhost:${server.port}/ws`, {

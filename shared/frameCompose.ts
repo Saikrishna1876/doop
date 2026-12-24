@@ -1,6 +1,7 @@
 import type { ComposedHtml } from './frameHtml.ts'
 import { findComponent, isHollow, type ComponentDef } from './components.ts'
 import {
+  TOKEN_BLOCK,
   referencedTokens,
   tokenDependencyNames,
   tokensCss,
@@ -9,6 +10,7 @@ import {
   type DesignToken,
 } from './designTokens.ts'
 import { DOOP_ATTR } from './doopAttrs.ts'
+import { withoutBlocks } from './htmlBlocks.ts'
 import { headSlots } from './htmlSlots.ts'
 
 /**
@@ -102,20 +104,19 @@ export function componentsUsedBy<T extends SharedComponent>(html: string, defs: 
   return componentClosure(usedComponentIds(html), defs)
 }
 
+const COMPONENT_CSS = new RegExp(`\\b${DOOP_ATTR.componentCss}="([^"]*)"`, 'i')
+const COMPONENT_HEAD = new RegExp(`\\s${DOOP_ATTR.componentHead}(?=[\\s=/>])`, 'i')
+
 /** Everything a component put in the head: its stylesheet, and the links and scripts it brought.
  *  The stylesheets of the components in `keep` stay. */
 export function stripComponentHead(html: string, keep: ReadonlySet<string> = new Set()): string {
   if (!html.includes(DOOP_ATTR.componentCss) && !html.includes(DOOP_ATTR.componentHead)) return html
-  return html
-    .replace(
-      new RegExp(`<style[^>]*\\b${DOOP_ATTR.componentCss}="([^"]*)"[^>]*>[\\s\\S]*?</style>\\n?`, 'gi'),
-      (block, id: string) => (keep.has(id) ? block : ''),
-    )
-    .replace(
-      new RegExp(`<script[^>]*\\s${DOOP_ATTR.componentHead}(?:="[^"]*")?[\\s>][^>]*>[\\s\\S]*?</script>\\n?`, 'gi'),
-      '',
-    )
-    .replace(new RegExp(`<link[^>]*\\s${DOOP_ATTR.componentHead}(?:="[^"]*")?[\\s>/][^>]*>\\n?`, 'gi'), '')
+  const styled = withoutBlocks(html, 'style', COMPONENT_CSS, {
+    line: true,
+    drop: ({ tag }) => !keep.has(COMPONENT_CSS.exec(tag)?.[1] ?? ''),
+  })
+  const scripted = withoutBlocks(styled, 'script', COMPONENT_HEAD, { line: true })
+  return withoutBlocks(scripted, 'link', COMPONENT_HEAD, { line: true })
 }
 
 /** A head tag with the mark that says a component brought it, so `frameHeadTags` and the next
@@ -150,8 +151,6 @@ export function insertIntoHead(html: string, block: string): string {
   return insert(start, `${block}\n`)
 }
 
-const TOKEN_BLOCKS = new RegExp(`<style\\b[^>]*\\b${DOOP_ATTR.tokens}\\b[^>]*>[\\s\\S]*?</style>`, 'gi')
-
 /** The hollow components this document has instances of: their stylesheets are the
  *  only copy left, so they stay in the frame (shared/components.ts `isHollow`). */
 function hollowIdsIn(html: string, defs: readonly SharedComponent[]): Set<string> {
@@ -172,7 +171,7 @@ export function stripSharedBlocks(html: string, keep: ReadonlySet<string> = new 
 }
 
 function stripTokenBlocks(html: string): string {
-  return html.includes(DOOP_ATTR.tokens) ? html.replace(TOKEN_BLOCKS, '') : html
+  return html.includes(DOOP_ATTR.tokens) ? withoutBlocks(html, 'style', TOKEN_BLOCK) : html
 }
 
 /** The source of a document on a canvas with these components. */

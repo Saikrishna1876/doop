@@ -117,6 +117,8 @@ import { optional, runOperation, WorkBudgetError } from './workBudget.ts'
 /** A frame created on the canvas (actions.createFrame). */
 export type CreateFrameCommand = {
   type: 'create-frame'
+  /** A frame POST: a person's editor made it, or brought it back. */
+  browser?: true
   input: Parameters<typeof actions.createFrame>[1]
   actor: Actor
   uploaderId?: string
@@ -895,7 +897,7 @@ function prepareFrameWrite(canvasId: string, command: CreateFrameCommand | Write
     return Promise.resolve(saveBrowserFrame(canvasId, frame, command))
   const html = command.type === 'create-frame' ? command.input.html : command.patch.html
   if (!html || (command.type === 'write-frame' && !frame)) return
-  const assets = frameAssets(canvasId, html, () => (frame ? storedHtmlOf(frame) : ''))
+  const assets = frameAssets(canvasId, html, () => (frame ? storedHtmlOf(frame) : ''), { keep: command.browser })
   if (!assets) return
   const save = () => assets.save(command.actor.name, command.uploaderId)
   if (command.type === 'create-frame') {
@@ -966,7 +968,9 @@ function saveBrowserFrame(canvasId: string, frame: Frame, command: WriteFrameCom
     // stream or other writer that got there after it was submitted.
     const version = frame.updatedAt
     if (version !== submitted && version !== queue.lastSaved) throw new FrameVersionConflict(frame)
-    const assets = command.patch.html ? frameAssets(canvasId, command.patch.html, () => storedHtmlOf(frame)) : undefined
+    const assets = command.patch.html
+      ? frameAssets(canvasId, command.patch.html, () => storedHtmlOf(frame), { keep: true })
+      : undefined
     const patch = assets ? { ...command.patch, html: assets.html } : command.patch
     const save = () =>
       saveWithWorker(frame, { ...command, patch }, (preparedEdit) => {

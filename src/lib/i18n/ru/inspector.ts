@@ -282,6 +282,7 @@ export const inspector: Catalog['inspector'] = {
   pageBackground: 'Фон',
   pageBackgroundFailed: 'Не удалось сохранить фон страницы',
   deleteFailed: 'Не удалось удалить часть фреймов. Попробуйте снова.',
+  restoreFailed: 'Не удалось вернуть часть фреймов. Попробуйте снова.',
   frameSize: 'Шаблоны фреймов',
   frameSizePhone: 'Телефон',
   frameSizeTablet: 'Планшет',

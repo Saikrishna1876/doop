@@ -1,17 +1,15 @@
 import { referenceStyles } from '../shared/componentCommands.ts'
 import { DOOP_ATTR } from '../shared/doopAttrs.ts'
+import { htmlBlocks, withoutBlocks } from '../shared/htmlBlocks.ts'
 
 /* What the CSS an author wrote into a frame says: its colors and its fonts. */
 
-const DOOP_STYLE = new RegExp(
-  `<style\\b[^>]*\\b(?:${DOOP_ATTR.tokens}|${DOOP_ATTR.fonts}|${DOOP_ATTR.componentCss})\\b[^>]*>[\\s\\S]*?</style>`,
-  'gi',
-)
+const DOOP_STYLE = new RegExp(`\\b(?:${DOOP_ATTR.tokens}|${DOOP_ATTR.fonts}|${DOOP_ATTR.componentCss})\\b`, 'i')
 
 /** The CSS the author wrote: their <style> blocks and style attributes, without the blocks Doop writes. */
 export function authoredCss(html: string): { sheets: string[]; inline: string[] } {
-  const own = html.replace(DOOP_STYLE, '')
-  const sheets = [...own.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)].map((match) => match[1] ?? '')
+  const own = withoutBlocks(html, 'style', DOOP_STYLE)
+  const sheets = [...htmlBlocks(own, 'style')].map(({ body }) => body)
   /* a quoted font name stands in the attribute as &quot;, whose semicolon would end the declaration */
   const inline = [...own.matchAll(/\sstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)].map((match) =>
     (match[1] ?? match[2] ?? '').replace(/&quot;/g, '"'),
@@ -26,12 +24,16 @@ export function normalHex(hex: string): string | null {
   return body.length === 6 ? `#${body}` : null
 }
 
+/* An escape, a comment, an unquoted url(…) or a string, whichever starts first: a `/*` in a string
+   opens no comment, and the quote in `.a\"b` opens no string. One left open runs as far as CSS takes
+   it (a string to its line's end, the others to the end of the text), so every match succeeds and no
+   text is read twice. */
+const NOT_DECLARED =
+  /\\[\s\S]|\/\*[\s\S]*?(?:\*\/|$)|url\((?!\s*["'])[^)]*\)?|"(?:[^"\\\n]|\\[\s\S])*"?|'(?:[^'\\\n]|\\[\s\S])*'?/gi
+
 /** What CSS says once comments, strings and url(…) are gone: `#abc` in those is no color. */
 export function declarationsOnly(css: string): string {
-  return css
-    .replace(/\/\*[\s\S]*?\*\//g, ' ')
-    .replace(/url\([^)]*\)/gi, ' ')
-    .replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, ' ')
+  return css.replace(NOT_DECLARED, ' ')
 }
 
 /** Hex colors in declaration values: a sheet's rule bodies (never its selectors), or a style attribute. */

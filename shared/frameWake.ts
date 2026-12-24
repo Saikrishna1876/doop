@@ -31,9 +31,10 @@ export const RENDERED_ANSWER_CHARS = 3_500_000
 export const INSTANCE_MARK = new RegExp(`\\s${DOOP_ATTR.instance}="([^"]+)" ${DOOP_ATTR.rev}="(\\d+)"`, 'g')
 
 /** Does this document hold a written-out instance marked older than its component's markup? */
-function holdsInstancesBehind(html: string, defs: readonly ComponentDef[]): boolean {
-  if (!defs.length || !html.includes(DOOP_ATTR.instance)) return false
+function holdsInstancesBehind(html: string, defs: readonly ComponentDef[], lookup?: ReadOptions['lookup']): boolean {
+  if ((!defs.length && !lookup) || !html.includes(DOOP_ATTR.instance)) return false
   for (const match of html.matchAll(INSTANCE_MARK)) {
+    lookup?.(match[1]!)
     const def = defs.find((candidate) => candidate.id === match[1])
     if (def && !isDeleted(def) && !isHollow(def) && Number(match[2]) < renderRevOf(def)) return true
   }
@@ -117,12 +118,18 @@ function wakingContext(
   where: string,
   report: WakeReport,
   notify: WakeNotify,
+  lookup?: ReadOptions['lookup'],
 ): EngineContext {
   const base = contextOfDefs(() => defs)
   const revived = new Map<string, ComponentDef | undefined>()
   return {
-    ...base,
+    issues: base.issues,
+    atRev(id, rev) {
+      lookup?.(id)
+      return base.atRev(id, rev)
+    },
     find(ref) {
+      lookup?.(ref)
       const def = base.find(ref)
       if (!def || !isHollow(def)) return def
       if (!revived.has(def.id)) {
@@ -136,6 +143,7 @@ function wakingContext(
       return revived.get(def.id) ?? def
     },
     lost(use, ref, why) {
+      lookup?.(ref)
       report.lost++
       const def = base.find(ref)
       notify(where, { kind: 'lost', id: ref, name: def?.name ?? ref, why })
@@ -197,9 +205,8 @@ export function wakingHtml(
   return readingIds(options, () => wake(stored, defs, where, report, notify, options)) as ExpandedHtml
 }
 
-interface WakeOptions {
+interface WakeOptions extends Pick<ReadOptions, 'trace' | 'lookup'> {
   maxExpansionChars?: number
-  trace?: WakeTrace
 }
 
 function wake(
@@ -208,11 +215,11 @@ function wake(
   where: string,
   report: WakeReport,
   notify: WakeNotify,
-  { maxExpansionChars: maxChars, trace }: WakeOptions = {},
+  { maxExpansionChars: maxChars, trace, lookup }: WakeOptions = {},
 ) {
   const references = holdsReferences(stored)
-  if (!references && !holdsInstancesBehind(stored, defs)) return stored
-  const waking = wakingContext(defs, where, report, notify)
+  if (!references && !holdsInstancesBehind(stored, defs, lookup)) return stored
+  const waking = wakingContext(defs, where, report, notify, lookup)
   const ctx = trace ? tracing(waking, trace) : waking
   const onUse: Parameters<typeof expandUses>[4] = trace && {
     onUse: ({ start, end }, view) => trace.spans.push({ start, end, viewStart: view.start, viewEnd: view.end }),
@@ -221,7 +228,7 @@ function wake(
   /* not `final`: a reference a stream left half written stays as text, as it was in memory */
   const expanded = references ? expandUses(stored, ctx, [], 0, { maxChars, ...onUse }) : stored
   if (trace) trace.madeUp = idsMadeUp() !== before
-  if (!holdsInstancesBehind(expanded, defs)) return expanded
+  if (!holdsInstancesBehind(expanded, defs, lookup)) return expanded
   try {
     const current = prepareInstances(expanded, ctx, { keepUnknown: true })
     report.upgraded = current !== expanded
@@ -297,6 +304,9 @@ export interface ReadOptions {
   ownIds?: boolean
   /** noted as the frame renders; without meaning when the read says it `failed` or lost any */
   trace?: WakeTrace
+  /** Every component reference consulted during expansion or revision checks,
+   * including unresolved references. A worker uses these to validate its result. */
+  lookup?: (ref: string) => void
 }
 
 /** Rendering a stored frame threw, and reading it with its references as placeholders threw
@@ -322,9 +332,11 @@ export function readStored(
   stored: string,
   defs: readonly ComponentDef[],
   where: string,
-  { budget, limits, notify = logWake, strict = false, ownIds, trace }: ReadOptions = {},
+  { budget, limits, notify = logWake, strict = false, ownIds, trace, lookup }: ReadOptions = {},
 ): StoredRead {
-  if (!needsWaking(stored, defs)) return { html: stored }
+  // When tracking lookups, let wake check instance markers so it sees even
+  // the ones that are already current.
+  if (!lookup && !needsWaking(stored, defs)) return { html: stored }
   const run = <T>(work: () => T): T => readingIds({ ownIds }, () => (budget ? budget.run(work, limits) : work()))
   const refuses = (error: unknown) => error instanceof HostFault || (!!strict && error instanceof ParseBudgetError)
   /* the engine leaves instances it could not bring up to date as they were, and says why:
@@ -336,7 +348,7 @@ export function readStored(
   }
   const report: WakeReport = { lost: 0, revived: [] }
   try {
-    const html = run(() => wake(stored, defs, where, report, noting, { trace }))
+    const html = run(() => wake(stored, defs, where, report, noting, { trace, lookup }))
     if (strict && overBudget) throw overBudget
     return {
       html,

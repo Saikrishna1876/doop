@@ -34,6 +34,7 @@ export function mountFrameEditRoutes(app: express.Express): void {
     const frame = await runCanvasWrite(req.params.id, {
       type: 'create-frame',
       uploaderId: req.user!.id,
+      browser: true,
       input: {
         name: String(name || 'Frame'),
         pageId,

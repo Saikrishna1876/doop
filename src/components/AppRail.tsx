@@ -9,6 +9,7 @@ import { useRailDrawer } from '../lib/railDrawer'
 import { timeAgo } from '../lib/time'
 import { openCanvasTab } from '../lib/desktop'
 import { useT } from '../lib/i18n'
+import { MOBILE_QUERY } from '../hooks/use-mobile'
 import { cn } from '@/lib/utils'
 import { AgentTile } from './AgentIcon'
 import { AccountMenu } from './DashShell'
@@ -182,12 +183,12 @@ export function AppRail({
   /* widening past md hides the drawer panel but not its backdrop, so the
      drawer closes the moment the desktop rail takes over */
   useEffect(() => {
-    const desktop = window.matchMedia('(min-width: 56.25rem)')
+    const phone = window.matchMedia(MOBILE_QUERY)
     function onChange(e: MediaQueryListEvent) {
-      if (e.matches) setDrawer(false)
+      if (!e.matches) setDrawer(false)
     }
-    desktop.addEventListener('change', onChange)
-    return () => desktop.removeEventListener('change', onChange)
+    phone.addEventListener('change', onChange)
+    return () => phone.removeEventListener('change', onChange)
   }, [setDrawer])
   const [searching, setSearching] = useState(false)
   const [connecting, setConnecting] = useState(false)

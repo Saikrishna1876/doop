@@ -128,6 +128,7 @@ export function dryRunOf(command: CanvasWrite, before: Known): DryRunCommand | u
         input,
         by: by!,
         ...(command.inline ? { inline: command.inline } : {}),
+        ...(command.browser ? { keepInline: true } : {}),
       }
     }
     case 'write-frame': {
@@ -140,6 +141,7 @@ export function dryRunOf(command: CanvasWrite, before: Known): DryRunCommand | u
         ...(command.replace ? { replace: true } : {}),
         ...(command.ifUpdatedAt !== undefined ? { ifUpdatedAt: command.ifUpdatedAt } : {}),
         ...(command.inline ? { inline: command.inline } : {}),
+        ...(command.browser ? { keepInline: true } : {}),
       }
     }
     case 'edit-frame-html':

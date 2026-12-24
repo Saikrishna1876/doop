@@ -139,5 +139,10 @@ there; only its name goes in the list below.
 
 ## Breakpoints
 
-- `--breakpoint-xs`: `30rem`, `--breakpoint-md`: `56.25rem` - custom additions on top of
+- `--breakpoint-xs`: `30rem`, `--breakpoint-md`: `56.3125rem` (`MOBILE_QUERY` in JS) - custom additions on top of
   Tailwind's defaults.
+- `phone:` and `desktop:` - the canvas's two layouts ([reference/editor.md](reference/editor.md)), each the other's
+  opposite: style the canvas with them, never `md:`. A touch window up to 900px is a phone; one that size with a mouse
+  is not.
+- A text field anywhere takes its design size at `desktop:` (`text-base desktop:text-body`): on a phone, a field under
+  16px makes iOS zoom.

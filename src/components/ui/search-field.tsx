@@ -50,7 +50,7 @@ const SearchField = React.forwardRef<HTMLInputElement, SearchFieldProps>(functio
         type={type ?? 'text'}
         variant="bare"
         inputSize="auto"
-        className={cn('flex-1 md:text-body', inputClassName)}
+        className={cn('flex-1 desktop:text-body', inputClassName)}
         {...props}
       />
       {trailing}

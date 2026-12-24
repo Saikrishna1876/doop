@@ -5,34 +5,33 @@ import { documentOf } from './workerDocument.ts'
 
 type Row = { meta: WireFrame; document: FrameDocument; partial: boolean }
 type Task =
-  | { job: number; start: Omit<WireCanvas, 'frames'>; compose: boolean }
-  | { job: number; rows: Row[]; first: boolean }
+  | { job: number; start: Omit<WireCanvas, 'frames'>; resources?: FrameResources }
+  | { job: number; canvasId: string; rows: Row[]; first: boolean; compose: boolean; resources?: FrameResources }
   | { job: number; release: true }
 
-// Send the canvas resources once. Interleaved downloads have independent
-// snapshots, even if an edit lands between two batches of the same canvas.
-const jobs = new Map<number, { id: string; resources?: FrameResources }>()
+// Legacy clients need the same styles for every batch. Cache them here
+// while the worker lives. Source batches are entirely self-contained.
+const styles = new Map<number, FrameResources>()
 
 export default function encode(task: Task) {
   const { job } = task
   if ('release' in task) {
-    jobs.delete(job)
+    styles.delete(job)
     return
   }
+  if (task.resources) styles.set(job, task.resources)
   if ('start' in task) {
-    const { id, tokens = [], tokenThemes = [], components = [] } = task.start
     const header = JSON.stringify(task.start)
-    jobs.set(job, { id, resources: task.compose ? { components, tokens, themes: tokenThemes } : undefined })
     return { bytes: Buffer.from(header.slice(0, -1) + ',"frames":['), count: 0 }
   }
 
-  const state = jobs.get(job)
-  if (!state) throw new Error('Canvas download lost its worker snapshot')
+  const resources = task.compose ? styles.get(job) : undefined
+  if (task.compose && !resources) return null
   const parts: string[] = []
   let length = 0
   for (const { meta, document, partial } of task.rows) {
-    const source = documentOf(state.id, document)
-    const html = state.resources ? composeFrameHtml(source, state.resources, { partial }) : source
+    const source = documentOf(task.canvasId, document)
+    const html = resources ? composeFrameHtml(source, resources, { partial }) : source
     const json = JSON.stringify({ ...meta, html })
     parts.push(json)
     length += json.length

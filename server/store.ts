@@ -21,6 +21,7 @@ import { MAX_GUIDES } from '../shared/guides.ts'
 import { remapFrameTargets } from '../shared/prototype.ts'
 import { withoutImportIdentity } from './communityOrigins.ts'
 import {
+  findComponent,
   markRenderRev,
   MAX_COMPONENT_HISTORY,
   rendersSame,
@@ -787,8 +788,8 @@ class Store {
   }
 
   /** Publish the view and its verification together. A write wins while the
-   * worker runs. A component edit leaves the frame asleep for loadPages to
-   * read again against the new definitions. */
+   * worker runs. If a component it read changed, leave the frame asleep
+   * for loadPages to read again against the new definitions. */
   private async takeStoredHtml(frame: Frame, stored: string) {
     const { canvasId, id, updatedAt } = frame
     const defs = this.getComponents(canvasId)
@@ -799,20 +800,26 @@ class Store {
     }
 
     const snapshot = [...defs]
+    const withHistory = readsKeptRevisions(stored, snapshot)
     const prepared = await pageFramesPool.run(
       {
         canvasId,
         id,
         stored,
         limits: { maxChars: env.DOOP_WORK_BUDGET_PARSE_MB * 1024 * 1024, maxMs: env.DOOP_WORK_BUDGET_MS },
-        defs: readsKeptRevisions(stored, snapshot)
-          ? snapshot
-          : snapshot.map((def) => ({ ...wireComponent(def), history: [] })),
+        defs: withHistory ? snapshot : snapshot.map((def) => ({ ...wireComponent(def), history: [] })),
       },
       { signal: AbortSignal.timeout(TURN_TIMEOUT_MS) },
     )
     if (this.getFrame(id) !== frame || htmlLoaded(frame) || frame.updatedAt !== updatedAt) return
-    if (!sameDefinitions(this.getComponents(canvasId), snapshot)) return
+    const current = this.getComponents(canvasId)
+    if (!sameDefinitions(current, snapshot)) {
+      // A hollow definition can change whether the worker receives history.
+      if (!prepared.lookups || withHistory !== readsKeptRevisions(stored, current)) return
+      // Replay even missed and nested lookups. Exact id wins over name, so
+      // this also covers the id-only lookups for earlier revisions.
+      for (const ref of prepared.lookups) if (findComponent(current, ref) !== findComponent(snapshot, ref)) return
+    }
     for (const [reason, componentId] of prepared.notices) reportRender(canvasId, id, reason, componentId)
     setHtml(frame, prepared.view ?? stored)
     refsHtmlLoaded(frame)
