@@ -35,13 +35,7 @@ import type { PgTable } from 'drizzle-orm/pg-core'
 import { db, type Db } from './index.ts'
 import { pendingActorRevoke } from '../accessReads.ts'
 import { fileActorOutline } from '../actorBackend.ts'
-import {
-  actorCanvasOf,
-  loadActorFrameOneHtml,
-  noteActorCanvases,
-  openActorCanvas,
-  readActorFrames,
-} from '../actorFrames.ts'
+import { noteActorCanvases } from '../actorFrames.ts'
 import { backendNamed, backendOf } from '../canvasBackend.ts'
 import { frameRow } from './contentRows.ts'
 import * as t from './schema.ts'
@@ -54,7 +48,7 @@ import type { DesignToken, TokenType } from '../../shared/designTokens.ts'
 import { parseRunnerPick } from '../../shared/agentRunner.ts'
 import { byStack } from '../../shared/frameStack.ts'
 import { normalizeFrameFields } from '../../shared/frameFields.ts'
-import { htmlLoaded, unloadHtml } from '../frameHtml.ts'
+import { unloadHtml } from '../frameHtml.ts'
 import type { FrameMap } from '../../shared/frameMap.ts'
 import type {
   ActivityItem,
@@ -570,70 +564,6 @@ export function saveFramePage(frameId: string, pageId: string) {
 
 async function writeFramePage(frameId: string, pageId: string) {
   await db.update(t.frames).set({ pageId }).where(eq(t.frames.id, frameId))
-}
-
-/** canvas-actors: store.load of a canvas on an actor. Its frames as the actor
- *  holds them (the authority), the actor followed from now on, and the rows
- *  here brought in line with them (`aligned` false when that write failed).
- *  `known` is what the store held. */
-export async function openActorFrames(
-  canvasId: string,
-  known: readonly Frame[],
-  wanted: ReadonlySet<string>,
-  metadataOnly = false,
-): Promise<{ frames: Frame[]; held: string[]; aligned: boolean }> {
-  // A crash can separate a metadata-only row repair from its background
-  // asset read. Force those versions through reconciliation again on open.
-  const pending = await db
-    .select({ id: t.frames.id })
-    .from(t.frames)
-    .where(and(eq(t.frames.canvasId, canvasId), eq(t.frames.assetRefsPending, true)))
-  const versions = new Map(known.map((frame) => [frame.id, frame.updatedAt]))
-  for (const { id } of pending) versions.delete(id)
-  /* besides the frames asked for: any the rows lack or hold at another version,
-     so the store's metadata (page, box, name) is the actor's for every frame */
-  const { frames, held } = await openActorCanvas(
-    canvasId,
-    (entry) => wanted.has(entry.id) || versions.get(entry.id) !== entry.updatedAt,
-    metadataOnly,
-  )
-  const aligned = await alignActorFrameRows(
-    canvasId,
-    frames,
-    known.map((frame) => ({ id: frame.id, updatedAt: versions.get(frame.id) ?? -1 })),
-    held,
-  )
-  return { frames, held, aligned }
-}
-
-/** canvas-actors: a later page load of a canvas whose actor is open. */
-export function readActorFrameHtml(canvasId: string, frameIds: readonly string[]): Promise<Frame[]> {
-  return readActorFrames(canvasId, frameIds)
-}
-
-/** ids per query when frame html is read by id */
-const HTML_READ_BATCH = 200
-
-/** The html of these frames, for store.loadPages; a frame with no row is left out. */
-export async function loadFrameHtml(frameIds: readonly string[]): Promise<Map<string, string>> {
-  const html = new Map<string, string>()
-  for (let at = 0; at < frameIds.length; at += HTML_READ_BATCH) {
-    const ids = frameIds.slice(at, at + HTML_READ_BATCH)
-    const rows = await db
-      .select({ id: t.frames.id, html: t.frames.html })
-      .from(t.frames)
-      .where(inArray(t.frames.id, ids))
-    for (const row of rows) html.set(row.id, row.html)
-  }
-  return html
-}
-
-/** One frame's html, for a render of a frame whose canvas is not loaded. */
-export async function loadOneFrameHtml(frameId: string): Promise<string | undefined> {
-  const actorCanvas = actorCanvasOf(frameId)
-  if (actorCanvas) return loadActorFrameOneHtml(actorCanvas, frameId)
-  const [row] = await db.select({ html: t.frames.html }).from(t.frames).where(eq(t.frames.id, frameId))
-  return row?.html
 }
 
 const frameMetaColumns = {
@@ -1828,43 +1758,4 @@ export async function importLegacyJson(): Promise<Canvas[] | null> {
   fs.renameSync(file, `${file}.imported`)
   console.log(`[db] imported ${parsed.length} canvas(es) from legacy store.json`)
   return parsed
-}
-
-/** canvas-actors: make a canvas's frames rows match what its actor holds (the
- *  actor is the authority). A missing or older row is written, a row for a
- *  frame the actor does not hold is dropped. `frames` are the ones read whole,
- *  `heldIds` every frame the actor holds (by default the ones read). `rows` is
- *  what the rows said, as the store held them. Best effort: a failure is
- *  logged and returns false, and the next load tries again. */
-export async function alignActorFrameRows(
-  canvasId: string,
-  frames: readonly Frame[],
-  rows: readonly { id: string; updatedAt: number }[],
-  heldIds: readonly string[] = frames.map((frame) => frame.id),
-): Promise<boolean> {
-  const versions = new Map(rows.map((row) => [row.id, row.updatedAt]))
-  const stale = frames.filter((frame) => versions.get(frame.id) !== frame.updatedAt)
-  const held = new Set(heldIds)
-  const orphans = rows.filter((row) => !held.has(row.id)).map((row) => row.id)
-  if (!stale.length && !orphans.length) return true
-  try {
-    await db.transaction(async (tx) => {
-      for (const frame of stale) {
-        const loaded = htmlLoaded(frame)
-        const row = { ...frameRow(frame, ''), assetRefsPending: loaded ? null : true }
-        const { id: _id, createdAt: _createdAt, ...set } = row
-        await tx.insert(t.frames).values(row).onConflictDoUpdate({ target: t.frames.id, set })
-        if (loaded) await syncAssetRefs(frame, frame.html, tx)
-      }
-      if (orphans.length)
-        await tx.delete(t.frames).where(and(eq(t.frames.canvasId, canvasId), inArray(t.frames.id, orphans)))
-    })
-    // A metadata-only open queues the ordinary unloaded-frame refs repair once
-    // the store holds the reconciled membership (store.fillFromActor).
-    if (orphans.length) await db.delete(t.assetRefs).where(inArray(t.assetRefs.frameId, orphans))
-    return true
-  } catch (error) {
-    console.error('[canvas actors] could not align frame rows', canvasId, error)
-    return false
-  }
 }

@@ -29,6 +29,10 @@ demand (not auto-imported): open it before writing or debugging a server or brow
   server as a whole and never reboots it. A file that fails on a shared server and passes with
   `DOOP_TEST_OWN_SERVER=1` (a server of its own) was broken by a file before it; the run's end names
   those files.
+- A test of what is stored does not restart the server, which takes seconds: `server.sql()` asks the database while the
+  server runs (after `server.settleWrites()`), and `server.dropIdle(canvasId)` drops a canvas from memory, so the next
+  request reads it from storage. Restart only when the restart is what the test is about, such as sockets on the
+  actor runtime, which outlive the server that let them in.
 - Browser tests drive one shared Chromium and one fixture server (`tests/browser.ts`), which
   `tests/globalSetup.browser.ts` starts before any worker runs. The server hands out a production build:
   `tests/fixtures.vite.config.ts` is the app's own build with every `tests/fixtures/*.html` as an

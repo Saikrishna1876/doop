@@ -24,6 +24,7 @@ import { elementPath, readDocument, rootPartKey } from './layers'
 import { isLayerLocked, linkedLayers, replaceLayerHtml } from './layerEdits'
 import { canEditOpenCanvas, useStore } from './store'
 import { actorHtmlCurrent, noteRoomHtml } from './actorReads'
+import { whenFrameSaved } from './frameSaves'
 import { frameHtmlReady } from './pages'
 import { queueInstanceEdit } from './instanceEdits'
 import { editorSession } from './editorSession'
@@ -288,16 +289,30 @@ function refuseLocked(frame: Frame, selector: string): boolean {
   return true
 }
 
+/** An element picked in a frame is named by its place in the document on screen then. Waits until the server has that
+ *  document, and answers whether it is still the one on screen. Fails if the frame is saved with another one: code
+ *  typed in the Inspector is not on screen until the room has it back. */
+async function savedWithPick({ id, html }: Frame): Promise<() => boolean> {
+  const { htmlDrafts } = editorSession()
+  const typed = htmlDrafts.getState()[id]
+  const stands = () => useStore.getState().canvas?.frames.find((frame) => frame.id === id)?.html === html
+  await whenFrameSaved(id)
+  const typedSince = htmlDrafts.getState()[id]
+  if (!stands() || typed?.state === 'dirty' || (typedSince && typedSince !== typed))
+    throw new Error(t('actions.frameChanged'))
+  return stands
+}
+
 async function makeComponent(frame: Frame, selector: string, name: string) {
   if (refuseLocked(frame, selector) || linkedLayers(frame, [selector])) return null
   trackComponentInteraction('create')
   const framesBefore = useStore.getState().canvas?.frames ?? []
   try {
-    const { component, frames } = await api.createComponent(frame.canvasId, {
-      name,
-      frameId: frame.id,
-      element: selector,
-    })
+    const { component, frames } = await api.createComponent(
+      frame.canvasId,
+      { name, frameId: frame.id, element: selector },
+      await savedWithPick(frame),
+    )
     const items = frames.flatMap((after) => {
       const before = framesBefore.find((candidate) => candidate.id === after.id)
       useStore.getState().upsertFrame(after)
@@ -402,10 +417,13 @@ export async function placeComponent(def: WireComponentDef) {
         s.pushNotice(t('components.locked'))
         return
       }
-      const { frame: next } = await api.insertInstance(frame.id, {
-        component: def.id,
-        ...(target ? { target, position: 'after' } : {}),
-      })
+      const { frame: next } = target
+        ? await api.insertInstance(
+            frame.id,
+            { component: def.id, target, position: 'after' },
+            await savedWithPick(frame),
+          )
+        : await api.insertInstance(frame.id, { component: def.id })
       adopt(frame, next)
       return
     }

@@ -9,9 +9,6 @@ import {
   agentEditCount,
   exerciseAgentEdit,
 } from './support/agentPropertyEdit'
-import { spawnSync } from 'node:child_process'
-import { writeFileSync } from 'node:fs'
-import path from 'node:path'
 import sharp from 'sharp'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import WebSocket from 'ws'
@@ -29,13 +26,13 @@ import { until } from './support/until'
    straight to it, and the server folds them into the room, history and
    activity; everyone else's canvases are untouched. */
 
-const ROOT = process.cwd()
 const ACTORS = !!process.env.DURABLE_ACTORS_CONTROL_PLANE_URL
 /* the suite's server makes an actor the one place a canvas's components and tokens are kept,
    which is off by default; the case about the default starts one without it */
 
-/* several cases restart the server against a live actor runtime: a CI runner can
-   take longer than vitest's 5s default for one restart, so the suite gets a minute */
+/* Restarting the server takes seconds, so one group of cases does it, once: browsers' sockets are on
+   the actor runtime and outlive the server that let them in. To read what is stored, `cold` drops the
+   canvas from memory and `server.sql` asks the database while the server runs. */
 describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
   let server: Server
   let ada: Client
@@ -43,16 +40,39 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
   let canvas: Canvas
   let frame: Frame
 
+  /* The first three accounts get the flag. Ada may ban accounts, and the old instance command is
+     refused, as one case checks */
+  const SETTINGS = {
+    CANVAS_ACTORS_SIGNUP_CAP: '3',
+    ADMIN_EMAILS: 'ada@example.com',
+    DOOP_TEST_COMPONENT_CUTOVER: 'true',
+  }
+
   beforeAll(async () => {
-    server = await startServer()
+    server = await startServer(SETTINGS)
     ada = await new Client(server).signUp('ada@example.com', 'Ada')
-    bob = await new Client(server).signUp('bob@example.com', 'Bob')
-    await reboot(() => flags('enable', 'canvas-actors', 'ada@example.com'))
+    await new Client(server).signUp('eve@example.com', 'Eve')
   }, 120_000)
 
   afterAll(() => server?.stop())
 
+  it('gives the flag to new signups while fewer accounts than the cap have it, first canvas included', async () => {
+    const firstCanvas = async (client: Client) => {
+      const [listed] = await json<{ id: string }[]>(client.get('/api/canvases'))
+      return json<Canvas>(client.get(`/api/canvases/${listed!.id}`))
+    }
+    /* Ada and Eve have it, and two sign up at the same moment: the cap still lets exactly one in */
+    const [cleo, dan] = await Promise.all([
+      new Client(server).signUp('cleo@example.com', 'Cleo'),
+      new Client(server).signUp('dan@example.com', 'Dan'),
+    ])
+    const stores = [(await firstCanvas(cleo)).frameStore, (await firstCanvas(dan)).frameStore]
+    expect(stores.filter((store) => store === 'actor')).toHaveLength(1)
+    expect(stores.filter((store) => store === undefined)).toHaveLength(1)
+  })
+
   it('leaves an unflagged person’s canvas as it is, with no actor', async () => {
+    bob = await new Client(server).signUp('bob@example.com', 'Bob')
     const plain = await json<Canvas>(bob.post('/api/canvases', { name: 'Plain' }))
     expect(plain.frameStore).toBeUndefined()
     expect((await bob.get(`/api/canvases/${plain.id}/actor`)).status).toBe(404)
@@ -79,85 +99,77 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
     const stored = async () => (await actorSnapshot(own.id)).frames.find((f) => f.id === child.id)!
     const before = await stored()
     expect(before.html).toContain('<doop-use')
-    await reboot()
-    try {
-      const read = async () => (await json<Canvas>(ada.get(path))).frames
-      const loaded = await read()
-      const main = loaded.find((f) => f.html.includes('data-doop-component='))!
-      const view = async () =>
-        (
-          await json<{ views: { source?: string; rendered: number }[] }>(
-            ada.get(path + '/frame-views?frameId=' + child.id + '&mode=source&version=1'),
-          )
-        ).views[0]!
-      const initial = await view()
-      expect(initial.source).toBe(before.html)
-      await json(ada.patch('/api/frames/' + main.id, { html: main.html.replace('>First<', '>Second<') }))
-      await until(async () => (await view()).rendered > initial.rendered)
-      expect((await view()).source).toBe(before.html)
-      expect((await read()).find((f) => f.id === child.id)!.html).toContain('>Second<')
-      expect(await stored()).toMatchObject({ html: before.html, updatedAt: before.updatedAt })
-    } finally {
-      await reboot()
-    }
+    await cold(own.id)
+    const read = async () => (await json<Canvas>(ada.get(path))).frames
+    const loaded = await read()
+    const main = loaded.find((f) => f.html.includes('data-doop-component='))!
+    const view = async () =>
+      (
+        await json<{ views: { source?: string; rendered: number }[] }>(
+          ada.get(path + '/frame-views?frameId=' + child.id + '&mode=source&version=1'),
+        )
+      ).views[0]!
+    const initial = await view()
+    expect(initial.source).toBe(before.html)
+    await json(ada.patch('/api/frames/' + main.id, { html: main.html.replace('>First<', '>Second<') }))
+    await until(async () => (await view()).rendered > initial.rendered)
+    expect((await view()).source).toBe(before.html)
+    expect((await read()).find((f) => f.id === child.id)!.html).toContain('>Second<')
+    expect(await stored()).toMatchObject({ html: before.html, updatedAt: before.updatedAt })
   })
 
-  it('keeps an unfinished actor stream read-only on cold and open pages and unavailable to token previews after restart', async () => {
-    const own = await json<Canvas>(ada.post('/api/canvases', { name: 'Stream restart' }))
+  it('keeps an unfinished actor stream read-only on cold and open pages and unavailable to token previews', async () => {
+    const own = await json<Canvas>(ada.post('/api/canvases', { name: 'Unfinished stream' }))
     const created = await json<Frame>(
       ada.post('/api/canvases/' + own.id + '/frames', { name: 'In progress', html: '<p>Start</p>' }),
     )
     const { secret } = await json<{ secret: string }>(ada.post('/api/agent-keys', { name: 'preview' }))
     const actor = actors.CanvasActor.get(own.id)
-    await reboot(async () => {
-      await actor.run(
-        { type: 'append-frame-html', frameId: created.id, actor: { name: 'Ada' }, start: true, chunk: '<main>' },
-        { leanFrames: true, compactFrames: true, fonts: [], pages: own.pages?.map((page) => page.id) ?? [] },
-        { requestId: 'stream-for-impact' },
-      )
-      expect((await actor.frameStreams([created.id])).streaming).toEqual([created.id])
-    })
-    try {
-      const read = async (mode: 'source' | 'composed') => {
-        const url =
-          '/api/canvases/' + own.id + '/frame-views?frameId=' + created.id + '&mode=' + mode + '&renderer=worker'
-        const page = await json<{ views: unknown[] }>(ada.get(url))
-        expect(page.views[0]).toMatchObject({
-          frameId: created.id,
-          kind: 'fallback',
-          readOnly: true,
-          streaming: true,
-          html: expect.stringContaining('<main>'),
-        })
-        expect(page.views[0]).not.toHaveProperty('source')
-      }
-      await read('source')
-      const response = await fetch(server.base + '/mcp', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json, text/event-stream',
-          Authorization: 'Bearer ' + secret,
-        },
-        body: JSON.stringify({
-          jsonrpc: '2.0',
-          id: 1,
-          method: 'tools/call',
-          params: { name: 'get_tokens', arguments: { canvas_id: own.id, impact_of: '--ink' } },
-        }),
+    /* a stream this server knows nothing of, as one it started before it stopped would be */
+    await cold(own.id)
+    await actor.run(
+      { type: 'append-frame-html', frameId: created.id, actor: { name: 'Ada' }, start: true, chunk: '<main>' },
+      { leanFrames: true, compactFrames: true, fonts: [], pages: own.pages?.map((page) => page.id) ?? [] },
+      { requestId: 'stream-for-impact' },
+    )
+    expect((await actor.frameStreams([created.id])).streaming).toEqual([created.id])
+    const read = async (mode: 'source' | 'composed') => {
+      const url =
+        '/api/canvases/' + own.id + '/frame-views?frameId=' + created.id + '&mode=' + mode + '&renderer=worker'
+      const page = await json<{ views: unknown[] }>(ada.get(url))
+      expect(page.views[0]).toMatchObject({
+        frameId: created.id,
+        kind: 'fallback',
+        readOnly: true,
+        streaming: true,
+        html: expect.stringContaining('<main>'),
       })
-      const result = (await response.json()).result
-      expect(result.isError, result.content[0].text).toBeFalsy()
-      expect(JSON.parse(result.content[0].text).impact).toMatchObject({
-        coverage: 'partial',
-        checked: 0,
-        unavailable: [created.id],
-      })
-      await read('source')
-      await read('composed')
-    } finally {
-      await reboot()
+      expect(page.views[0]).not.toHaveProperty('source')
     }
+    await read('source')
+    const response = await fetch(server.base + '/mcp', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        Authorization: 'Bearer ' + secret,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'get_tokens', arguments: { canvas_id: own.id, impact_of: '--ink' } },
+      }),
+    })
+    const result = (await response.json()).result
+    expect(result.isError, result.content[0].text).toBeFalsy()
+    expect(JSON.parse(result.content[0].text).impact).toMatchObject({
+      coverage: 'partial',
+      checked: 0,
+      unavailable: [created.id],
+    })
+    await read('source')
+    await read('composed')
   })
 
   it('saves a guarded agent edit once through MCP on the owning actor', async () => {
@@ -195,19 +207,15 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
     const source = async () => (await actor.frames([created.id]))[0]!.html
     const before = await source()
     expect(before).toContain('>My note</b>')
-    await reboot(undefined, { DOOP_TEST_COMPONENT_CUTOVER: 'true' })
-    try {
-      const url = '/api/canvases/' + own.id + '/frame-views?frameId=' + created.id
-      expect((await bob.get(url)).status).toBe(403)
-      const cold = await actorStats()
-      await exerciseFrameViews(ada, own.id, created.id, before)
-      expect(await actorStats()).toMatchObject({ open: cold.open, htmlChars: cold.htmlChars })
-      await exerciseAgentEdit(server.base, secret, own.id, created.id, detachable.id, resettable.id)
-      expect(await actor.pendingPropertyVersion(created.id)).toBeNull()
-    } finally {
-      await reboot()
-    }
-    // After restart only the parent label and the two resets changed the source. Actors file each changed request once.
+    await cold(own.id)
+    const url = '/api/canvases/' + own.id + '/frame-views?frameId=' + created.id
+    expect((await bob.get(url)).status).toBe(403)
+    const held = await actorStats()
+    await exerciseFrameViews(ada, own.id, created.id, before)
+    expect(await actorStats()).toMatchObject({ open: held.open, htmlChars: held.htmlChars })
+    await exerciseAgentEdit(server.base, secret, own.id, created.id, detachable.id, resettable.id)
+    expect(await actor.pendingPropertyVersion(created.id)).toBeNull()
+    // Only the parent label and the two resets changed the source. Actors file each changed request once.
     const cutSource = (await actor.frames([detachable.id]))[0]!.html
     expect(cutSource).toContain('data-doop-detached-from=')
     expect(cutSource).toContain('>Keep this</b>')
@@ -229,13 +237,12 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
     /* its rows say what the frames use as the actor stores them, edits of frames out of memory
        among them, and still do once one is renamed from there */
     const stored = await actor.frames([created.id, detachable.id, resettable.id])
-    const uses = () => {
-      const rows = frameUses(own.id)
+    const uses = async () => {
+      const rows = await frameUses(own.id)
       for (const { id, html } of stored) expect(rows[id]).toMatchObject({ known: true, length: html.length })
       return rows
     }
-    let filed = {}
-    await reboot(() => void (filed = uses()))
+    const filed = await uses()
     /* this one has no overrides left: what it places is what its text names */
     const named = [...resetSource.matchAll(/<doop-use component="([^"]+)"/g)].map((match) => match[1]!)
     expect(named).toHaveLength(1)
@@ -246,7 +253,7 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
     await until(async () =>
       (await json<Canvas>(ada.get(`/api/canvases/${own.id}`))).frames.some((f) => f.name === 'Reset copy, renamed'),
     )
-    await reboot(() => expect(uses()).toEqual(filed))
+    expect(await uses()).toEqual(filed)
   }, 120_000)
 
   it('edits an actor instance stored written out and reopens the compact result', async () => {
@@ -269,7 +276,7 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
     const before = await stored()
     expect(before.html).toContain('data-doop-instance=')
     const instanceId = /data-doop-id="([a-z0-9]{6})"/.exec(before.html)![1]
-    await reboot()
+    await cold(canvas.id)
     const def = (await json<Canvas>(ada.get(path))).components!.find((d) => d.name === 'Badge')!
     expect((await stored()).html).toBe(before.html)
     const command = {
@@ -292,14 +299,14 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
       )
     expect((await send()).kind).toBe('committed')
     expect((await stored()).html).toContain('id="' + instanceId + '" label="New"')
-    await reboot()
+    await cold(canvas.id)
     expect((await send()).kind).toBe('repeated')
     const reopened = (await json<Canvas>(ada.get(path))).frames.find((f) => f.id === page.id)!
     expect(reopened.html).toContain('>New</b>')
     expect(reopened.html).toContain('<!-- keep -->')
   })
 
-  it('files a direct edit once, including an actor commit made while the server was down', async () => {
+  it('files a direct edit once, including an actor commit the server was not told about', async () => {
     const own = await json<Canvas>(ada.post('/api/canvases', { name: 'Direct properties' }))
     expect(own.frameStore).toBe('actor')
     await json(
@@ -337,7 +344,7 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
       expectedValue: 'Old',
       next: { kind: 'literal', value: 'New' },
     }
-    await reboot()
+    await cold(own.id)
     expect((await send({ ...edit, requestId: `server:${Date.now()}:wrong` })).status).toBe(409)
     const answer = await json<{ kind: string; version: number }>(send(edit))
     expect(answer.kind).toBe('committed')
@@ -365,30 +372,28 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
     expect((await stored()).html).toBe(source)
     expect(await versions()).toHaveLength(2)
 
-    // No room event or reply can reach this process. A cold history read
+    // The server is not following the actor, as when it is down. A cold history read
     // must recover from the actor's own durable version.
-    await reboot(async () => {
-      const again = { ...edit, requestId: `actor:${Date.now()}:offline` }
-      expect(
-        await actor.propertyEdit(page.id, 'actor-test', again, { name: 'Ada', kind: 'user', color: '#123' }),
-      ).toMatchObject({ kind: 'committed' })
-      expect(await actor.pendingPropertyVersion(page.id)).toMatchObject({ requestId: again.requestId, html: source })
-    })
+    await cold(own.id)
+    const again = { ...edit, requestId: `actor:${Date.now()}:offline` }
+    expect(
+      await actor.propertyEdit(page.id, 'actor-test', again, { name: 'Ada', kind: 'user', color: '#123' }),
+    ).toMatchObject({ kind: 'committed' })
+    expect(await actor.pendingPropertyVersion(page.id)).toMatchObject({ requestId: again.requestId, html: source })
     expect((await inMemory()).html).toContain('>New</b>')
     const recovered = await versions()
     expect(recovered).toHaveLength(3)
     expect(await actor.pendingPropertyVersion(page.id)).toBeNull()
     expect(await versions()).toEqual(recovered)
-    await reboot()
+    await cold(own.id)
     const restored = await json<{ frame: Frame }>(ada.post(path + '/versions/' + first[0]!.id + '/restore', {}))
     expect(restored.frame.html).toContain('>Old</b>')
     expect((await stored()).html).toBe(source)
-    await reboot()
+    await cold(own.id)
     expect((await inMemory()).html).toContain('>Old</b>')
     const fresh = { ...edit, requestId: 'actor:' + Date.now() + ':reopened', baseVersion: (await stored()).updatedAt }
     expect(await json(send(fresh))).toMatchObject({ kind: 'committed' })
     expect((await stored()).html).toBe(source.replace('label="Old"', 'label="New"'))
-    await reboot()
   }, 120_000)
 
   it('stores what ingest brings in, and an element comment’s stamp, in the actor', async () => {
@@ -487,49 +492,94 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
     unaffected.close()
   })
 
-  it('closes a workspace socket held across a restart when the workspace is deleted', async () => {
-    const { id } = await json<{ id: string }>(ada.post('/api/workspaces', { name: 'Temporary' }))
-    const path = '/api/workspaces/' + id
-    await json(ada.post(path + '/members', { email: 'bob@example.com' }))
-    const team = await json<Canvas>(ada.post('/api/canvases', { name: 'Team', workspaceId: id }))
-    const socket = await actorSocket(bob, team.id)
-    await reboot()
-    expect((await ada.delete(path)).status).toBe(200)
-    await socket.closed
-    expect((await bob.get(`/api/canvases/${team.id}/actor`)).status).toBe(403)
-  })
+  /* the server forgets the tickets it gave; the sockets, on the actor runtime, stay open */
+  describe('after a restart', () => {
+    let team: { canvasId: string; path: string; socket: ActorSocket }
+    let visit: { canvasId: string; other: string; version: number; userId: string; socket: ActorSocket }
+    let evesSocket: ActorSocket
+    const accessVersion = (id: string) => actors.CanvasActor.get(id).accessVersion()
 
-  it('revokes a link-only visitor after restart without affecting other shared actors', async () => {
-    const visitor = await new Client(server).signUp('viewer@example.com', 'Visitor')
-    const { id: userId } = await json<{ id: string }>(visitor.get('/api/me'))
-    const share = async (name: string) => {
-      const { id } = await json<Canvas>(ada.post('/api/canvases', { name }))
-      await json(ada.patch('/api/canvases/' + id, { linkAccess: 'edit' }))
-      await until(async () => (await actors.CanvasActor.get(id).accessVersion()) > 0)
-      return id
+    beforeAll(async () => {
+      const { id } = await json<{ id: string }>(ada.post('/api/workspaces', { name: 'Temporary' }))
+      const path = '/api/workspaces/' + id
+      await json(ada.post(path + '/members', { email: 'bob@example.com' }))
+      const { id: canvasId } = await json<Canvas>(ada.post('/api/canvases', { name: 'Team', workspaceId: id }))
+      team = { canvasId, path, socket: await actorSocket(bob, canvasId) }
+
+      const visitor = await new Client(server).signUp('viewer@example.com', 'Visitor')
+      const { id: userId } = await json<{ id: string }>(visitor.get('/api/me'))
+      const share = async (name: string) => {
+        const { id } = await json<Canvas>(ada.post('/api/canvases', { name }))
+        await json(ada.patch('/api/canvases/' + id, { linkAccess: 'edit' }))
+        await until(async () => (await accessVersion(id)) > 0)
+        return id
+      }
+      const visited = await share('Visited')
+      const other = await share('Other shared canvas')
+      const socket = await actorSocket(visitor, visited)
+      visit = { canvasId: visited, other, version: await accessVersion(other), userId, socket }
+
+      /* shared with Ada, so deleting Eve leaves the canvas in place */
+      const eve = await signInEve()
+      const shared = await json<Canvas>(eve.post('/api/canvases', { name: 'Eve’s' }))
+      expect(shared.frameStore).toBe('actor')
+      await json(eve.post(`/api/canvases/${shared.id}/members`, { email: 'ada@example.com' }))
+      evesSocket = await actorSocket(eve, shared.id)
+
+      const { dataDir } = server
+      const cookies = [new Map(ada.cookies), new Map(bob.cookies)] as const
+      await server.stop({ keepData: true })
+      server = await startServer(SETTINGS, dataDir)
+      ada = new Client(server)
+      ada.cookies = cookies[0]
+      bob = new Client(server)
+      bob.cookies = cookies[1]
+    }, 120_000)
+
+    it('loads a canvas’s frames from its actor when it is opened', async () => {
+      const loaded = await loadedCanvases()
+      const read = await json<Canvas>(ada.get(`/api/canvases/${canvas.id}`))
+      expect(read.frameStore).toBe('actor')
+      expect(read.frames.find((f) => f.id === frame.id)?.html).toBe('<p>typed in the browser</p>')
+      expect(await loadedCanvases()).toBe(loaded + 1)
+    })
+
+    it('closes a workspace socket when the workspace is deleted', async () => {
+      expect((await ada.delete(team.path)).status).toBe(200)
+      await team.socket.closed
+      expect((await bob.get(`/api/canvases/${team.canvasId}/actor`)).status).toBe(403)
+    })
+
+    it('revokes a link-only visitor without affecting other shared actors', async () => {
+      expect((await ada.post('/api/auth/admin/ban-user', { userId: visit.userId })).status).toBe(200)
+      await visit.socket.closed
+      expect(await accessVersion(visit.other)).toBe(visit.version)
+      await ada.delete('/api/canvases/' + visit.canvasId)
+      await ada.delete('/api/canvases/' + visit.other)
+    })
+
+    it('closes a deleted owner’s actor socket on a canvas they shared', async () => {
+      const eve = await signInEve()
+      expect((await eve.post('/api/auth/delete-user', { password: 'password12345' })).status).toBe(200)
+      await evesSocket.closed
+    })
+
+    async function signInEve() {
+      const client = new Client(server)
+      expect(
+        (await client.post('/api/auth/sign-in/email', { email: 'eve@example.com', password: 'password12345' })).status,
+      ).toBe(200)
+      return client
     }
-    const visited = await share('Visited')
-    const other = await share('Other shared canvas')
-    const socket = await actorSocket(visitor, visited)
-    const version = () => actors.CanvasActor.get(other).accessVersion()
-    const previous = await version()
-    await reboot(undefined, { ADMIN_EMAILS: 'ada@example.com' })
-    expect((await ada.post('/api/auth/admin/ban-user', { userId })).status).toBe(200)
-    await socket.closed
-    expect(await version()).toBe(previous)
-    await ada.delete('/api/canvases/' + visited)
-    await ada.delete('/api/canvases/' + other)
   })
 
   it('closes a banned account’s actor socket after the canvas was dropped from memory', async () => {
-    await reboot(undefined, { CANVAS_IDLE_MS: '1500', ADMIN_EMAILS: 'ada@example.com' })
     await json(ada.post(`/api/canvases/${canvas.id}/members`, { email: 'bob@example.com' }))
     const members = await json<{ userId: string; name: string }[]>(ada.get(`/api/canvases/${canvas.id}/members`))
     const bobId = members.find((member) => member.name === 'Bob')!.userId
-    /* a socket with no room open: the canvas goes idle and is dropped while it stays open */
+    /* a socket with no room open: the canvas is dropped while it stays open */
     const socket = await actorSocket(bob)
-    const loaded = await loadedCanvases()
-    await until(async () => (await loadedCanvases()) < loaded)
+    await cold(canvas.id)
     /* a ban touches no canvas route, so nothing loads the canvas again first */
     expect((await ada.post('/api/auth/admin/ban-user', { userId: bobId })).status).toBe(200)
     await socket.closed
@@ -629,18 +679,12 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
 
     /* a version of it is stored at rest too */
     await until(async () => (await json<FrameVersionInfo[]>(ada.get(`/api/frames/${page.id}/versions`))).length > 0)
-    await reboot()
-    const stored = JSON.parse(
-      dbScript(`
-        const rows = await db.select().from(t.frameVersions).where(eq(t.frameVersions.frameId, ${JSON.stringify(page.id)}))
-        console.log(JSON.stringify(rows.map((row) => row.html)))
-      `),
-    ) as string[]
-    await reboot()
+    const stored = await rows<{ html: string }>(`select html from frame_versions where frame_id = '${page.id}'`)
     expect(stored.length).toBeGreaterThan(0)
-    for (const html of stored) expect(html).not.toContain('data-doop-instance')
+    for (const { html } of stored) expect(html).not.toContain('data-doop-instance')
 
-    /* after a restart the frame is read from the actor and rendered from its component */
+    /* out of memory, the frame is read from the actor and rendered from its component */
+    await cold(canvas.id)
     const reread = await inMemory()
     expect(reread.html).toContain('data-doop-instance')
     expect(reread.html).toContain('badge fresh')
@@ -734,9 +778,7 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
     expect(content.tokens.some((token) => token.name === '--color-ink')).toBe(true)
     expect(content.settings.tokenThemes).toEqual(['dark'])
     /* and none of its content in Postgres */
-    let rows: ContentRows | undefined
-    await reboot(() => (rows = contentRows(copy.id)))
-    expect(rows).toEqual({ components: 0, revisions: 0, tokens: 0, frameStore: 'actor' })
+    expect(await contentRows(copy.id)).toEqual({ components: 0, revisions: 0, tokens: 0, frameStore: 'actor' })
     /* and a deleted canvas leaves nothing behind in its actor */
     expect((await ada.delete(`/api/canvases/${copy.id}`)).status).toBe(200)
     await until(async () => (await copied.content()).components.length === 0)
@@ -772,11 +814,10 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
     const page = before.frames.find((f) => f.name === 'Uses a badge')!
 
     /* and none of it is left in Postgres */
-    let rows: ContentRows | undefined
-    await reboot(() => (rows = contentRows(canvas.id)))
-    expect(rows).toEqual({ components: 0, revisions: 0, tokens: 0, frameStore: 'actor' })
+    expect(await contentRows(canvas.id)).toEqual({ components: 0, revisions: 0, tokens: 0, frameStore: 'actor' })
 
-    /* after a restart it is read from the actor: by a route that reads no frame first */
+    await cold(canvas.id)
+    /* out of memory, it is read from the actor: by a route that reads no frame first */
     expect(await revisions(badge.id)).toEqual(history)
     const after = await read()
     expect(after.frameStore).toBe('actor')
@@ -804,8 +845,8 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
     const changed = await read()
     expect(changed.components!.find((def) => def.id === badge.id)!.rev).toBe(badge.rev + 1)
 
-    await reboot(() => (rows = contentRows(canvas.id)))
-    expect(rows).toEqual({ components: 0, revisions: 0, tokens: 0, frameStore: 'actor' })
+    expect(await contentRows(canvas.id)).toEqual({ components: 0, revisions: 0, tokens: 0, frameStore: 'actor' })
+    await cold(canvas.id)
     const kept = await read()
     expect(byName(kept.components)).toEqual(byName(changed.components))
     expect(kept.components!.find((def) => def.id === pill.id)).toMatchObject({ status: 'deleted' })
@@ -839,8 +880,8 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
         return !!held?.html.includes('<doop-use') && !held.html.includes('data-doop-instance')
       })
       await until(() => contentAgrees(canvas.id))
-      await reboot()
-      /* nothing has opened the canvas: the render reads the one frame, and the components first */
+      await cold(canvas.id)
+      /* nothing has opened the canvas again: the render reads the one frame, and the components first */
       const response = await fetch(`${server.base}/i/${page.id}.png?scale=1`)
       expect(response.status).toBe(200)
       const { data, info } = await sharp(Buffer.from(await response.arrayBuffer()))
@@ -880,7 +921,7 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
     }
 
     /* only the consumer is opened: its library's components are read with its own */
-    await reboot()
+    await Promise.all([cold(library.id), cold(consumer.id)])
     const status = await json<{ updates: { name: string }[] }>(ada.get(`/api/canvases/${consumer.id}/library`))
     expect(status.updates.map((update) => update.name)).toEqual(['Button'])
     expect((await read(consumer.id)).frames.find((f) => f.id === hero.id)!.html).toContain('>Start</span>')
@@ -892,12 +933,12 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
     expect(importable.find((entry) => entry.id === library.id)?.components.map((def) => def.name)).toEqual(['Button'])
 
     /* only the library is opened: asked which canvases use it, it reads theirs */
-    await reboot()
+    await Promise.all([cold(library.id), cold(consumer.id)])
     const asLibrary = await json<{ behind?: { id: string }[] }>(ada.get(`/api/canvases/${library.id}/library`))
     expect(asLibrary.behind?.map((entry) => entry.id)).toEqual([consumer.id])
 
     /* and neither: the workspace's own page lists its libraries and who uses them */
-    await reboot()
+    await Promise.all([cold(library.id), cold(consumer.id)])
     const libraries = await json<{ id: string; usedBy: number; behind: number }[]>(
       ada.get(`/api/workspaces/${workspaceId}/libraries`),
     )
@@ -965,9 +1006,8 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
     await json(ada.post(`/api/canvases/${plain.id}/tokens`, { name: '--color-ink', type: 'color', value: '#111111' }))
     const actor = actors.CanvasActor.get(plain.id)
     expect((await actor.content()).tokens.map((token) => token.name)).toEqual(['--color-ink'])
-    let rows: ContentRows | undefined
-    await reboot(() => (rows = contentRows(plain.id)))
-    expect(rows).toEqual({ components: 0, revisions: 0, tokens: 0, frameStore: 'actor' })
+    expect(await contentRows(plain.id)).toEqual({ components: 0, revisions: 0, tokens: 0, frameStore: 'actor' })
+    await cold(plain.id)
     const tokens = await json<{ name: string }[]>(ada.get(`/api/canvases/${plain.id}/tokens`))
     expect(tokens.map((token) => token.name)).toEqual(['--color-ink'])
   })
@@ -1085,15 +1125,12 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
       (await json<Canvas>(ada.get(`/api/canvases/${canvas.id}`))).frames.some((f) => f.name === 'Kept, renamed'),
     )
     expect((await ada.delete(`/api/frames/${gone.id}`)).status).toBe(200)
-    /* the row write's debounce, and the delete */
-    await server.settleWrites()
-    await reboot(() => {
-      const rows = frameRows(canvas.id)
-      expect(rows.find((row) => row.id === kept.id)).toMatchObject({ name: 'Kept, renamed', x: 321, html: '' })
-      expect(rows.some((row) => row.id === gone.id)).toBe(false)
-      expect(rows.every((row) => row.html === '')).toBe(true)
-      expect(assetRefs(kept.id)).toEqual(['row'])
-    })
+    const stored = await frameRows(canvas.id)
+    expect(stored.find((row) => row.id === kept.id)).toMatchObject({ name: 'Kept, renamed', x: 321, html: '' })
+    expect(stored.some((row) => row.id === gone.id)).toBe(false)
+    expect(stored.every((row) => row.html === '')).toBe(true)
+    expect(await assetRefs(kept.id)).toEqual(['row'])
+    await cold(canvas.id)
     /* the HTML still comes from the actor */
     const read = await json<Canvas>(ada.get(`/api/canvases/${canvas.id}`))
     expect(read.frames.find((f) => f.id === kept.id)?.html).toContain('/a/row.png')
@@ -1103,13 +1140,12 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
     const copy = await json<Canvas>(ada.post(`/api/canvases/${canvas.id}/duplicate`, {}))
     expect(copy.frameStore).toBe('actor')
     const pictured = copy.frames.find((f) => f.name === 'Kept, renamed')!
-    await reboot(() => {
-      const rows = frameRows(copy.id)
-      expect(rows.map((row) => row.name).sort()).toEqual(copy.frames.map((f) => f.name).sort())
-      expect(rows.every((row) => row.html === '')).toBe(true)
-      /* the asset its copied frame shows stays in use */
-      expect(assetRefs(pictured.id)).toEqual(['row'])
-    })
+    const stored = await frameRows(copy.id)
+    expect(stored.map((row) => row.name).sort()).toEqual(copy.frames.map((f) => f.name).sort())
+    expect(stored.every((row) => row.html === '')).toBe(true)
+    /* the asset its copied frame shows stays in use */
+    expect(await assetRefs(pictured.id)).toEqual(['row'])
+    await cold(copy.id)
     const read = await json<Canvas>(ada.get(`/api/canvases/${copy.id}`))
     expect(read.frames.find((f) => f.name === 'Kept, renamed')?.html).toContain('/a/row.png')
   }, 60_000)
@@ -1121,15 +1157,11 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
     const other = await json<Frame>(
       ada.post(path + '/frames', { name: 'Remote', x: 356, html: '<img src="/a/missed.png">' }),
     )
-    await reboot(() =>
-      dbScript(`
-      await db.delete(t.frames).where(eq(t.frames.id, ${JSON.stringify(first.id)}))
-      await db.update(t.frames).set({name:'Behind', updatedAt: 2}).where(eq(t.frames.id, ${JSON.stringify(other.id)}))
-      await db.delete(t.assetRefs).where(eq(t.assetRefs.frameId, ${JSON.stringify(other.id)}))
-      await db.insert(t.frames).values({id:'extra', canvasId: ${JSON.stringify(own.id)}, name:'Gone',
-        x:0,y:0,width:10,height:10,html:'',createdAt:1,updatedAt:1,updatedBy:'test'})
-    `),
-    )
+    await cold()
+    await server.sql(`delete from frames where id = '${first.id}'`)
+    await server.sql(`update frames set name = 'Behind', updated_at = 2 where id = '${other.id}'`)
+    await server.sql(`delete from asset_refs where frame_id = '${other.id}'`)
+    await addFrameRow(own.id, 'extra')
     const room = await joinRoom(ada, own.id, { frameViews: { mode: 'composed', version: 1, ifEnabled: true } })
     try {
       const init = room.messages.find((m) => m.type === 'init')!
@@ -1149,19 +1181,12 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
     } finally {
       room.close()
     }
-    await reboot(() => {
-      expect(
-        frameRows(own.id)
-          .map((row) => row.name)
-          .sort(),
-      ).toEqual(['First', 'Remote'])
-      expect(assetRefs(other.id)).toEqual(['missed'])
-      // Simulate a crash after the metadata transaction, before asset repair.
-      dbScript(`
-        await db.update(t.frames).set({assetRefsPending:true}).where(eq(t.frames.id, ${JSON.stringify(other.id)}))
-        await db.delete(t.assetRefs).where(eq(t.assetRefs.frameId, ${JSON.stringify(other.id)}))
-      `)
-    })
+    expect((await frameRows(own.id)).map((row) => row.name).sort()).toEqual(['First', 'Remote'])
+    expect(await assetRefs(other.id)).toEqual(['missed'])
+    // Simulate a crash after the metadata transaction, before asset repair.
+    await cold()
+    await server.sql(`update frames set asset_refs_pending = true where id = '${other.id}'`)
+    await server.sql(`delete from asset_refs where frame_id = '${other.id}'`)
     const resumed = await joinRoom(ada, own.id, { frameViews: { mode: 'composed', version: 1, ifEnabled: true } })
     try {
       expect(await actorStats()).toMatchObject({ open: 1, htmlChars: 0 })
@@ -1169,37 +1194,24 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
     } finally {
       resumed.close()
     }
-    await reboot(() => {
-      expect(assetRefs(other.id)).toEqual(['missed'])
-      dbScript(`
-        const [row] = await db.select().from(t.frames).where(eq(t.frames.id, ${JSON.stringify(other.id)}))
-        if(row.assetRefsPending)throw new Error('pending repair not cleared')
-      `)
-    })
+    expect(await assetRefs(other.id)).toEqual(['missed'])
+    expect(
+      await rows(`select coalesce(asset_refs_pending, false) as pending from frames where id = '${other.id}'`),
+    ).toEqual([{ pending: false }])
   }, 120_000)
 
   it('aligns an actor canvas’s rows with its actor when it loads: missing ones written, stray ones dropped', async () => {
     const ids = (await json<Canvas>(ada.get(`/api/canvases/${canvas.id}`))).frames.map((f) => f.id).sort()
     /* as a canvas made before actor frames had rows, plus a row for a frame the actor never got */
-    await reboot(() =>
-      dbScript(`
-        await db.delete(t.frames).where(eq(t.frames.canvasId, ${JSON.stringify(canvas.id)}))
-        await db.insert(t.frames).values({ id: 'strayframe', canvasId: ${JSON.stringify(canvas.id)}, name: 'Stray',
-          x: 0, y: 0, width: 10, height: 10, html: '', createdAt: 1, updatedAt: 1, updatedBy: 'test' })
-      `),
-    )
-    /* boot read no actor: the canvas loads, from its actor, only when something opens it */
+    await cold(canvas.id)
+    await server.sql(`delete from frames where canvas_id = '${canvas.id}'`)
+    await addFrameRow(canvas.id, 'strayframe')
+    /* the canvas loads, from its actor, only when something opens it */
     const loaded = await loadedCanvases()
     const read = await json<Canvas>(ada.get(`/api/canvases/${canvas.id}`))
     expect(await loadedCanvases()).toBe(loaded + 1)
     expect(read.frames.map((f) => f.id).sort()).toEqual(ids)
-    await reboot(() =>
-      expect(
-        frameRows(canvas.id)
-          .map((row) => row.id)
-          .sort(),
-      ).toEqual(ids),
-    )
+    expect((await frameRows(canvas.id)).map((row) => row.id).sort()).toEqual(ids)
   }, 60_000)
 
   it('drops a deleted canvas’s asset refs', async () => {
@@ -1207,8 +1219,7 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
     const pictured = await json<Frame>(
       ada.post(`/api/canvases/${doomed.id}/frames`, { name: 'Pictured', html: '<img src="/a/kept.png">' }),
     )
-    await server.settleWrites()
-    await reboot(() => expect(assetRefs(pictured.id)).toEqual(['kept']))
+    expect(await assetRefs(pictured.id)).toEqual(['kept'])
     /* a browser edit leaves its refs to be written after a debounce; the canvas goes first */
     const socket = await actorSocket(ada, doomed.id)
     await socket.edit(pictured.id, { html: '<img src="/a/pending.png">' })
@@ -1217,17 +1228,13 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
       (await json<Canvas>(ada.get(`/api/canvases/${doomed.id}`))).frames.some((f) => f.html.includes('pending')),
     )
     expect((await ada.delete(`/api/canvases/${doomed.id}`)).status).toBe(200)
-    await server.settleWrites()
-    await reboot(() => expect(assetRefs(pictured.id)).toEqual([]))
+    expect(await assetRefs(pictured.id)).toEqual([])
   }, 60_000)
 
   it('keeps a frame’s rotation on the actor, and drops an idle actor canvas until it is used again', async () => {
     await json(ada.patch(`/api/frames/${frame.id}`, { rotation: 15 }))
     await until(async () => (await actorSnapshot()).frames.find((f) => f.id === frame.id)?.rotation === 15)
-    /* a short idle time: the sweep drops idle canvases' HTML within seconds, actor canvases' too */
-    await reboot(undefined, { CANVAS_IDLE_MS: '1500' })
-    await json<Canvas>(ada.get(`/api/canvases/${canvas.id}`))
-    await new Promise((resolve) => setTimeout(resolve, 4000))
+    await cold(canvas.id)
     const idle = await loadedCanvases()
     const read = await json<Canvas>(ada.get(`/api/canvases/${canvas.id}`))
     expect(await loadedCanvases()).toBe(idle + 1)
@@ -1240,7 +1247,7 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
        so the edit is taken in as a design change and history files the state it replaced */
     const versions = async () => (await json<FrameVersionInfo[]>(ada.get(`/api/frames/${frame.id}/versions`))).length
     const before = await versions()
-    await new Promise((resolve) => setTimeout(resolve, 3000))
+    await cold(canvas.id)
     const room = await joinRoom(ada)
     const socket = await actorSocket(ada)
     await socket.edit(frame.id, { html: '<p>edited while idle</p>' })
@@ -1273,12 +1280,13 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
         html: '<main><doop-use component="Tag"></doop-use></main>',
       }),
     )
-    /* boot reads no actor canvas; one opened and left alone leaves memory whole */
-    await reboot(undefined, { CANVAS_IDLE_MS: '1500' })
+    /* one opened and left alone leaves memory whole */
+    await cold()
     expect((await actorStats()).canvases).toBe(0)
     await json<Canvas>(ada.get(`/api/canvases/${left.id}`))
     expect((await actorStats()).canvases).toBe(1)
-    await until(async () => (await actorStats()).canvases === 0)
+    await cold()
+    expect((await actorStats()).canvases).toBe(0)
     /* a change to the font library it designs with skips it while it is out of memory (its
        settings are sent again when it opens) */
     const font = await ada.req('/api/fonts', {
@@ -1304,22 +1312,12 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
   }, 60_000)
 
   it('closes a banned account’s actor socket', async () => {
-    await reboot(undefined, { ADMIN_EMAILS: 'ada@example.com' })
     await json(ada.post(`/api/canvases/${canvas.id}/members`, { email: 'bob@example.com' }))
     const socket = await actorSocket(bob)
     const members = await json<{ userId: string; name: string }[]>(ada.get(`/api/canvases/${canvas.id}/members`))
     const bobId = members.find((member) => member.name === 'Bob')!.userId
     expect((await ada.post('/api/auth/admin/ban-user', { userId: bobId })).status).toBe(200)
     await socket.closed
-  })
-
-  it('loads the canvas’s frames from its actor after a restart, when it is opened', async () => {
-    await reboot()
-    const loaded = await loadedCanvases()
-    const read = await json<Canvas>(ada.get(`/api/canvases/${canvas.id}`))
-    expect(read.frameStore).toBe('actor')
-    expect(read.frames.find((f) => f.id === frame.id)?.html).toBe('<p>typed in the browser</p>')
-    expect(await loadedCanvases()).toBe(loaded + 1)
   })
 
   it('stores only hosted URLs after a browser edit falls back to the API and refuses inline chunks', async () => {
@@ -1355,7 +1353,7 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
     expect(index.frames.map((entry) => entry.id).sort()).toEqual(made.map((f) => f.id).sort())
     expect(index.frames.every((entry) => entry.htmlLength > 1_800_000)).toBe(true)
 
-    await reboot()
+    await cold(big.id)
     const read = await json<Canvas>(ada.get(`/api/canvases/${big.id}`))
     for (const frame of made) {
       expect(read.frames.find((f) => f.id === frame.id)?.html.length).toBe(frame.html.length)
@@ -1387,7 +1385,7 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
     )
     await until(async () => (await actors.CanvasActor.get(paged.id).index()).frames.length === 2)
 
-    await reboot()
+    await cold()
     const room = await joinRoom(ada, paged.id, { pagesOnDemand: true, pageId: other.id })
     const init = room.messages.find((m) => m.type === 'init') as Extract<ServerMessage, { type: 'init' }>
     expect(init.loadedPageIds).toEqual([other.id])
@@ -1428,7 +1426,7 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
       ada.post(`/api/canvases/${paged.id}/frames`, { name: 'Other', pageId: other.id, html: '<p>o</p>' }),
     )
 
-    await reboot(undefined, { CANVAS_IDLE_MS: '1500' })
+    await cold(paged.id)
     const room = await joinRoom(ada, paged.id, { pagesOnDemand: true, pageId: home.id })
     room.send({ type: 'page:load', pageId: other.id })
     await until(() => room.messages.some((m) => m.type === 'page:frames' && m.pageId === other.id))
@@ -1437,7 +1435,10 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
 
     /* the browser shows the first page only: the second goes idle and leaves memory, and it is told */
     room.send({ type: 'pages:shown', pageIds: [home.id] })
-    await until(() => room.messages.some((m) => m.type === 'page:dropped' && m.pageId === other.id))
+    await until(async () => {
+      await server.dropIdle()
+      return room.messages.some((m) => m.type === 'page:dropped' && m.pageId === other.id)
+    })
 
     /* an edit there before the browser read the page again is taken in as any
        edit: the room, activity, and the server's passes over its HTML */
@@ -1462,7 +1463,6 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
     expect(html).toContain('data-doop-tokens')
     socket.close()
     room.close()
-    await reboot()
   }, 60_000)
 
   it('takes in an edit made on a page out of memory while the server was not following the actor', async () => {
@@ -1478,11 +1478,14 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
     const members = await json<{ userId: string; name: string }[]>(ada.get(`/api/canvases/${paged.id}/members`))
     const bobId = members.find((member) => member.name === 'Bob')!.userId
 
-    await reboot(undefined, { CANVAS_IDLE_MS: '1500', ADMIN_EMAILS: 'ada@example.com' })
+    await cold(paged.id)
     const room = await joinRoom(ada, paged.id, { pagesOnDemand: true, pageId: home.id })
     room.send({ type: 'page:load', pageId: other.id })
     await until(() => room.messages.some((m) => m.type === 'page:frames' && m.pageId === other.id))
-    await until(() => room.messages.some((m) => m.type === 'page:dropped' && m.pageId === other.id))
+    await until(async () => {
+      await server.dropIdle()
+      return room.messages.some((m) => m.type === 'page:dropped' && m.pageId === other.id)
+    })
 
     /* an access change closes every socket on the actor, the server's too (a ban
        touches no canvas route, so nothing reads the page back first); the server
@@ -1521,7 +1524,6 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
     expect(
       (await bob.post('/api/auth/sign-in/email', { email: 'bob@example.com', password: 'password12345' })).status,
     ).toBe(200)
-    await reboot()
   }, 60_000)
 
   it('opens every socket on the index', async () => {
@@ -1546,146 +1548,39 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
     socket.close()
   })
 
-  it('closes a join whose canvas cannot be read, so the browser retries instead of showing it empty', async () => {
-    /* an actor service that refuses every connection */
-    await reboot(undefined, { DURABLE_ACTORS_CONTROL_PLANE_URL: 'http://127.0.0.1:9/v1/projects/local/actors' })
-    const socket = new WebSocket(`ws://localhost:${server.port}/ws`, { headers: { Cookie: ada.header() } })
-    const messages: ServerMessage[] = []
-    socket.on('message', (data) => messages.push(JSON.parse(String(data)) as ServerMessage))
-    socket.on('error', () => {})
-    const closed = new Promise<number>((resolve) => socket.once('close', (code) => resolve(code)))
-    await new Promise<void>((resolve) => socket.once('open', () => resolve()))
-    socket.send(JSON.stringify({ type: 'join', canvasId: canvas.id, clientId: 'room', name: 'Room', kind: 'user' }))
-    expect(await closed).toBe(1011)
-    expect(messages.some((m) => m.type === 'init')).toBe(false)
-    await reboot()
-  }, 60_000)
-
-  it('moves the canvas back to Postgres with `flags move-back`', async () => {
-    const before = await json<Canvas>(ada.get(`/api/canvases/${canvas.id}`))
-    expect(before.frameStore).toBe('actor')
-    const tokens = () => json<unknown>(ada.get(`/api/canvases/${canvas.id}/tokens`))
-    const tokensBefore = await tokens()
-    await until(() => contentAgrees(canvas.id))
-    let rows: ContentRows | undefined
-    await reboot(() => {
-      flags('move-back', 'ada@example.com')
-      rows = contentRows(canvas.id)
-    })
-    /* its components, their revisions and its tokens are rows again, and the mark is gone */
-    expect(rows).toMatchObject({ components: before.components!.length, frameStore: null })
-    expect(rows!.revisions).toBeGreaterThan(0)
-    expect(rows!.tokens).toBeGreaterThan(0)
-    const read = await json<Canvas>(ada.get(`/api/canvases/${canvas.id}`))
-    expect(read.frameStore).toBeUndefined()
-    expect(byName(read.components)).toEqual(byName(before.components))
-    expect(await tokens()).toEqual(tokensBefore)
-    /* a frame that was stored as references still renders from them */
-    const page = read.frames.find((f) => f.name === 'Uses a badge')!
-    expect(page.html).toContain('data-doop-instance')
-    expect(page.html).toContain('badge fresher')
-    expect(read.frames.find((f) => f.id === frame.id)?.html).toBe('<p>typed in the browser</p>')
-    /* and what Ada makes now is an ordinary canvas */
-    expect((await json<Canvas>(ada.post('/api/canvases', { name: 'After' }))).frameStore).toBeUndefined()
-  })
-
-  it('keeps first canvases in Postgres until an administrator opts in', async () => {
-    const cleo = await new Client(server).signUp('plain-first@example.com', 'Cleo')
-    const [listed] = await json<{ id: string }[]>(cleo.get('/api/canvases'))
-    const first = await json<Canvas>(cleo.get('/api/canvases/' + listed!.id))
-    expect(first.frameStore).toBeUndefined()
-  })
-
-  it('gives the flag to new signups while fewer accounts than the cap have it, first canvas included', async () => {
-    /* move-back took Ada off, so nobody has it: room for one */
-    await reboot(undefined, { CANVAS_ACTORS_SIGNUP_CAP: '1' })
-    const firstCanvas = async (client: Client) => {
-      const [listed] = await json<{ id: string }[]>(client.get('/api/canvases'))
-      return json<Canvas>(client.get(`/api/canvases/${listed!.id}`))
-    }
-    /* at the same moment: the cap still lets exactly one in */
-    const [cleo, dan] = await Promise.all([
-      new Client(server).signUp('cleo@example.com', 'Cleo'),
-      new Client(server).signUp('dan@example.com', 'Dan'),
-    ])
-    const stores = [(await firstCanvas(cleo)).frameStore, (await firstCanvas(dan)).frameStore]
-    expect(stores.filter((store) => store === 'actor')).toHaveLength(1)
-    expect(stores.filter((store) => store === undefined)).toHaveLength(1)
-  })
-
-  it('closes a deleted owner’s actor socket on a canvas they shared, from before a restart', async () => {
-    await new Client(server).signUp('eve@example.com', 'Eve')
-    await reboot(() => flags('enable', 'canvas-actors', 'eve@example.com'))
-    const signIn = async () => {
-      const client = new Client(server)
-      expect(
-        (await client.post('/api/auth/sign-in/email', { email: 'eve@example.com', password: 'password12345' })).status,
-      ).toBe(200)
-      return client
-    }
-    let owner = await signIn()
-    const shared = await json<Canvas>(owner.post('/api/canvases', { name: 'Eve’s' }))
-    expect(shared.frameStore).toBe('actor')
-    /* shared with Ada, so deleting Eve leaves the canvas in place */
-    await json(owner.post(`/api/canvases/${shared.id}/members`, { email: 'ada@example.com' }))
-    const socket = await actorSocket(owner, shared.id)
-    /* a restart forgets the tickets it gave; the socket, on the actor runtime, stays open */
-    await reboot()
-    owner = await signIn()
-    expect((await owner.post('/api/auth/delete-user', { password: 'password12345' })).status).toBe(200)
-    await socket.closed
-  }, 60_000)
-
-  /** Stop the server, run `between` against its database, start it again on the same one. */
-  async function reboot(between?: () => unknown, env: Record<string, string> = {}) {
-    const { dataDir } = server
-    const cookies = [new Map(ada.cookies), new Map(bob.cookies)] as const
-    await server.stop({ keepData: true })
-    await between?.()
-    server = await startServer(env, dataDir)
-    ada = new Client(server)
-    ada.cookies = cookies[0]
-    bob = new Client(server)
-    bob.cookies = cookies[1]
+  /** Drop a canvas (every canvas, when none is named) from the server's memory, its writes stored first:
+   *  what reads it next reads it from its actor and Postgres. */
+  function cold(canvasId?: string) {
+    return until(() => server.dropIdle(canvasId), { interval: 100, what: 'the canvas to leave memory' })
   }
 
-  /** `bun run flags …` against the stopped server's PGlite. */
-  function flags(...args: string[]) {
-    runScript(path.join(ROOT, 'scripts', 'feature-flags.ts'), args)
+  /** What the database answers once everything the server has waiting is stored. */
+  async function rows<Row>(statement: string): Promise<Row[]> {
+    await server.settleWrites()
+    return (await server.sql(statement)) as Row[]
   }
 
-  /** The assets asset_refs ties to a frame, read from the stopped server's PGlite. */
-  function assetRefs(frameId: string): string[] {
-    const script = path.join(server.dataDir, 'asset-refs.mts')
-    writeFileSync(
-      script,
-      [
-        `import { db, initDb } from ${JSON.stringify(path.join(ROOT, 'server', 'db', 'index.ts'))}`,
-        `import { assetRefs } from ${JSON.stringify(path.join(ROOT, 'server', 'db', 'schema.ts'))}`,
-        'await initDb()',
-        'const rows = await db.select().from(assetRefs)',
-        `const ids = rows.filter((row) => row.frameId === ${JSON.stringify(frameId)}).map((row) => row.assetId)`,
-        'console.log(JSON.stringify(ids))',
-        'process.exit()',
-      ].join('\n'),
+  /** The assets asset_refs ties to a frame. */
+  async function assetRefs(frameId: string): Promise<string[]> {
+    const refs = await rows<{ id: string }>(`select asset_id as id from asset_refs where frame_id = '${frameId}'`)
+    return refs.map((ref) => ref.id)
+  }
+
+  /** What the rows of a canvas's frames say of them: is it true of the frame's version, its length,
+   *  and the components it places. */
+  async function frameUses(canvasId: string) {
+    const uses: Record<string, { known: boolean; length: number | null; placed: Record<string, number> }> = {}
+    const frames = await rows<{ id: string; known: boolean; length: number | null }>(
+      `select id, coalesce(outline_at = updated_at, false) as known, html_length as length
+       from frames where canvas_id = '${canvasId}'`,
     )
-    return JSON.parse(runScript(script).trim().split('\n').at(-1)!) as string[]
-  }
-
-  /** What the rows of a canvas's frames say of them, read from the stopped server's PGlite: is it
-   *  true of the frame's version, its length, and the components it places. */
-  function frameUses(canvasId: string) {
-    return JSON.parse(
-      dbScript(`
-        const uses = {}
-        for (const row of await db.select().from(t.frames).where(eq(t.frames.canvasId, ${JSON.stringify(canvasId)}))) {
-          const refs = await db.select().from(t.componentRefs).where(eq(t.componentRefs.frameId, row.id))
-          const placed = Object.fromEntries(refs.map((ref) => [ref.componentId, ref.placed]))
-          uses[row.id] = { known: row.outlineAt === row.updatedAt, length: row.htmlLength, placed }
-        }
-        console.log(JSON.stringify(uses))
-      `),
-    ) as Record<string, { known: boolean; length: number | null; placed: Record<string, number> }>
+    for (const { id, known, length } of frames) uses[id] = { known, length, placed: {} }
+    const refs = await rows<{ frame: string; component: string; placed: number }>(
+      `select frame_id as frame, component_id as component, placed
+       from component_refs where frame_id in (select id from frames where canvas_id = '${canvasId}')`,
+    )
+    for (const ref of refs) uses[ref.frame]!.placed[ref.component] = ref.placed
+    return uses
   }
 
   /** The canvas's components, as the server holds them in memory. */
@@ -1707,62 +1602,30 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
   }
 
   /** How many rows Postgres keeps of a canvas's components, their revisions and its tokens,
-   *  and where it says they live, read from the stopped server's PGlite. */
-  function contentRows(canvasId: string): ContentRows {
-    const id = JSON.stringify(canvasId)
-    return JSON.parse(
-      dbScript(`
-        const [canvas] = await db.select().from(t.canvases).where(eq(t.canvases.id, ${id}))
-        const components = await db.select().from(t.components).where(eq(t.components.canvasId, ${id}))
-        const revisions = await db.select().from(t.componentRevisions).where(eq(t.componentRevisions.canvasId, ${id}))
-        const tokens = await db.select().from(t.designTokens).where(eq(t.designTokens.canvasId, ${id}))
-        console.log(JSON.stringify({
-          components: components.length,
-          revisions: revisions.length,
-          tokens: tokens.length,
-          frameStore: canvas?.frameStore ?? null,
-        }))
-      `),
-    ) as ContentRows
-  }
-
-  /** The frames rows of a canvas, read from the stopped server's PGlite. */
-  function frameRows(canvasId: string): { id: string; name: string; x: number; html: string }[] {
-    return JSON.parse(
-      dbScript(`
-        const rows = await db.select().from(t.frames).where(eq(t.frames.canvasId, ${JSON.stringify(canvasId)}))
-        console.log(JSON.stringify(rows))
-      `),
-    ) as { id: string; name: string; x: number; html: string }[]
-  }
-
-  /** Run `body` against the stopped server's PGlite, with `db`, `t` (the schema) and
-   *  drizzle's `eq` in scope; returns the last line it prints. */
-  function dbScript(body: string): string {
-    const script = path.join(server.dataDir, 'db-script.mts')
-    writeFileSync(
-      script,
-      [
-        /* by path: the script runs from the data directory, outside the repo's node_modules */
-        `import { eq } from ${JSON.stringify(path.join(ROOT, 'node_modules', 'drizzle-orm', 'index.js'))}`,
-        `import { db, initDb } from ${JSON.stringify(path.join(ROOT, 'server', 'db', 'index.ts'))}`,
-        `import * as t from ${JSON.stringify(path.join(ROOT, 'server', 'db', 'schema.ts'))}`,
-        'await initDb()',
-        body,
-        'process.exit()',
-      ].join('\n'),
+   *  and where it says they live. */
+  async function contentRows(canvasId: string) {
+    const count = (table: string) => `(select count(*)::int from ${table} where canvas_id = '${canvasId}')`
+    const [stored] = await rows<{ components: number; revisions: number; tokens: number; frameStore: string | null }>(
+      `select ${count('components')} as components, ${count('component_revisions')} as revisions,
+         ${count('design_tokens')} as tokens, frame_store as "frameStore"
+       from canvases where id = '${canvasId}'`,
     )
-    return runScript(script).trim().split('\n').at(-1) ?? ''
+    return stored!
   }
 
-  function runScript(script: string, args: string[] = []): string {
-    const run = spawnSync(process.execPath, [script, ...args], {
-      cwd: server.dataDir,
-      env: { ...process.env, DATABASE_URL: '' },
-      encoding: 'utf8',
-    })
-    if (run.status !== 0) throw new Error(`${path.basename(script)} ${args.join(' ')} failed: ${run.stderr}`)
-    return run.stdout
+  /** The frames rows of a canvas. */
+  function frameRows(canvasId: string) {
+    return rows<{ id: string; name: string; x: number; html: string }>(
+      `select id, name, x, html from frames where canvas_id = '${canvasId}'`,
+    )
+  }
+
+  /** A row for a frame the canvas's actor never got. */
+  function addFrameRow(canvasId: string, id: string) {
+    return server.sql(
+      `insert into frames (id, canvas_id, name, x, y, width, height, html, created_at, updated_at, updated_by)
+       values ('${id}', '${canvasId}', 'Stray', 0, 0, 10, 10, '', 1, 1, 'test')`,
+    )
   }
 
   /** A browser's socket on the canvas's actor; `frameId` is the frame its first edit is for. */
@@ -1773,7 +1636,7 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
   }
 
   /** A socket on a canvas's actor from a ticket, with `edit` answered as a browser's is. */
-  async function openActorSocket(websocketUrl: string) {
+  async function openActorSocket(websocketUrl: string): Promise<ActorSocket> {
     const socket = new WebSocket(websocketUrl)
     const messages: unknown[] = []
     socket.on('message', (data) => messages.push(JSON.parse(String(data))))
@@ -1857,7 +1720,12 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
   }
 })
 
-type ContentRows = { components: number; revisions: number; tokens: number; frameStore: string | null }
+interface ActorSocket {
+  messages: unknown[]
+  closed: Promise<void>
+  edit(frameId: string, patch: Partial<ActorFrame>): Promise<ActorFrame>
+  close(): void
+}
 
 /** Components in one order: a canvas read from its actor lists them by name. */
 function byName<Def extends { name: string }>(defs: readonly Def[] | undefined): Def[] {

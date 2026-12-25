@@ -1042,11 +1042,20 @@ export const api = {
     req<{ id: string; name: string; components: number; publishedAt: number; usedBy: number; behind?: number }[]>(
       `/api/workspaces/${workspaceId}/libraries`,
     ),
-  createComponent: (canvasId: string, body: { name: string; frameId: string; element: string; description?: string }) =>
-    req<{ component: WireComponentDef; frames: Frame[] }>(`/api/canvases/${canvasId}/components`, {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
+  /** `stands`: is the element still where `element` says? */
+  createComponent: (
+    canvasId: string,
+    body: { name: string; frameId: string; element: string; description?: string },
+    stands: () => boolean,
+  ) =>
+    sendWhileBusy(
+      () =>
+        req<{ component: WireComponentDef; frames: Frame[] }>(`/api/canvases/${canvasId}/components`, {
+          method: 'POST',
+          body: JSON.stringify(body),
+        }),
+      stands,
+    ),
   updateComponent: (
     canvasId: string,
     componentId: string,
@@ -1069,9 +1078,11 @@ export const api = {
     ),
   /** bring a deleted component back (`restoreComponent` below puts one back to an earlier revision) */
   undeleteComponent: (canvasId: string, componentId: string) =>
-    req<{ component: WireComponentDef; main: 'kept' | 'written' | 'none' }>(
-      `/api/canvases/${canvasId}/components/${componentId}/undelete`,
-      { method: 'POST' },
+    sendWhileBusy(() =>
+      req<{ component: WireComponentDef; main: 'kept' | 'written' | 'none' }>(
+        `/api/canvases/${canvasId}/components/${componentId}/undelete`,
+        { method: 'POST' },
+      ),
     ),
   restoreComponent: (canvasId: string, componentId: string, rev: number) =>
     req<ComponentImpact>(`/api/canvases/${canvasId}/components/${componentId}/restore`, {
@@ -1095,12 +1106,16 @@ export const api = {
   insertInstance: (
     frameId: string,
     body: { component: string; props?: Record<string, string>; target?: string; position?: string },
+    /** is the target still where `target` says? */
+    stands?: () => boolean,
   ) =>
-    sendWhileBusy(() =>
-      req<{ frame: Frame; instanceId: string }>(`/api/frames/${frameId}/instances`, {
-        method: 'POST',
-        body: JSON.stringify(body),
-      }),
+    sendWhileBusy(
+      () =>
+        req<{ frame: Frame; instanceId: string }>(`/api/frames/${frameId}/instances`, {
+          method: 'POST',
+          body: JSON.stringify(body),
+        }),
+      stands,
     ),
   editProperty: (command: PropertyCommand, fullFrame = false) =>
     req<{

@@ -2,6 +2,7 @@ import { parse, parseFragment, type DefaultTreeAdapterTypes as Tree } from 'pars
 import { USE_TAG } from '../shared/components.ts'
 import { DOOP_ATTR, FIGMA_COMPONENT_ATTR } from '../shared/doopAttrs.ts'
 import { escapeAttr, kidsOf } from '../shared/componentEngine.ts'
+import { pushAll } from '../shared/pushAll.ts'
 
 const marker = new RegExp(FIGMA_COMPONENT_ATTR, 'i')
 
@@ -13,7 +14,7 @@ export function withoutImportIdentity(html: string): string {
   const stack = kidsOf(read(html, { sourceCodeLocationInfo: true }))
   const edits: { start: number; end: number; value: string }[] = []
   for (let el = stack.pop(); el; el = stack.pop()) {
-    stack.push(...kidsOf('content' in el ? (el as Tree.Template).content : el))
+    pushAll(stack, kidsOf('content' in el ? (el as Tree.Template).content : el))
     for (const { name, value } of el.attrs) {
       const location = el.sourceCodeLocation?.attrs?.[name]
       if (!location) continue

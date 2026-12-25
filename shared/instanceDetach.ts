@@ -9,6 +9,7 @@ import { restingHtml } from './frameRest.ts'
 import { wakingHtml } from './frameWake.ts'
 import { headSlots } from './htmlSlots.ts'
 import { sameStored } from './slotKeys.ts'
+import { pushAll } from './pushAll.ts'
 
 // Only a scoped writer receipt carries source to restore. A redo also
 // checks the original reference so it cannot detach a newly edited copy.
@@ -64,7 +65,7 @@ function forward(snapshot: PropertySnapshot, target: Target, saved?: Detach) {
       continue
     }
     setAttr(node, DOOP_ATTR.slot, null)
-    stack.push(...kidsOf(node))
+    pushAll(stack, kidsOf(node))
   }
   const plain = detachedMarkup(root.el, def)
   const compact = restingHtml(plain, components)

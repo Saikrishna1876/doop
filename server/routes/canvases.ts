@@ -44,6 +44,7 @@ import { activeAgentTasks } from '../../shared/agentActivity.ts'
 import { ACTIVITY_SHOWN, colorFor, type Frame } from '../../shared/types.ts'
 import { recordActorVisitor } from '../accessReads.ts'
 import { readActorStreams, actorFrameGrant, isActorCanvas, noteActorTicket } from '../actorFrames.ts'
+import { actorCanvasReady } from '../actorLoad.ts'
 import * as userEvents from '../userEvents.ts'
 import { userActor, requireCanvas, ROLE_DENIED } from '../middleware/canvasAccess.ts'
 import { agentsInRoom } from '../realtime/presence.ts'
@@ -276,7 +277,7 @@ export function mountCanvasRoutes(app: express.Express): void {
     if (!isActorCanvas(canvas.id)) return res.status(404).json({ error: 'this canvas has no actor' })
     /* a browser writes to the actor once a new canvas's seed is in, and its edit settings were sent */
     try {
-      await store.actorCanvasReady(canvas.id)
+      await actorCanvasReady(canvas.id)
     } catch (error) {
       console.error('[canvas actors] could not ready the canvas for a ticket', canvas.id, error)
       return res.status(503).set('Retry-After', '5').json({ error: 'canvas actor unavailable' })

@@ -335,7 +335,7 @@ page: [INDEX.md](INDEX.md).
   pending, and that no canvas still in use takes components from. A canvas kept on an actor also waits until its
   actor's feeder has nothing left to apply (`actorFeeding`: commits waiting, a re-read on its way or due again);
   dropping it closes its
-  actor socket (`closeActorCanvas`), and it stays known as an actor canvas (`isActorCanvas`), so a write after it
+  actor socket (`CanvasBackend.close`), and it stays known as an actor canvas (`isActorCanvas`), so a write after it
   opens again goes to its actor before any page is read. Its frame index,
   revisions and filed-revision notes go with it (its style versions stay, since kept thumbnails and previews are
   stamped with them), and what every canvas reaches is worked out again.

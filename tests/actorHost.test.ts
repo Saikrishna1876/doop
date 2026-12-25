@@ -40,12 +40,6 @@ vi.mock('../server/db/persist.ts', () => ({
   deleteToken: (canvasId: string, name: string) => void rows.push({ canvasId, row: `token - ${name}` }),
   saveLibraryComponent: () => {},
   deleteLibraryComponent: () => {},
-  /* an actor canvas's frames are in memory already: opening it reads nothing more */
-  openActorFrames: async (_canvasId: string, known: { id: string }[]) => ({
-    frames: [],
-    held: known.map((frame) => frame.id),
-    aligned: true,
-  }),
   getFrameVersion: async (frameId: string, id: string) =>
     versions.find((version) => version.frameId === frameId && version.id === id),
   listFrameVersions: async (frameId: string) =>
@@ -53,6 +47,14 @@ vi.mock('../server/db/persist.ts', () => ({
       .filter((version) => version.frameId === frameId)
       .reverse()
       .map(({ html, ...info }) => ({ ...info, htmlBytes: html.length })),
+}))
+/* an actor canvas's frames are in memory already: opening it reads nothing more */
+vi.mock('../server/db/writes/actorFrameRows.ts', () => ({
+  openActorFrames: async (_canvasId: string, known: { id: string }[]) => ({
+    frames: [],
+    held: known.map((frame) => frame.id),
+    aligned: true,
+  }),
 }))
 vi.mock('../server/fonts.ts', () => ({ fontsForCanvas: () => [] }))
 /* a workspace is its id here, on a plan with a library */

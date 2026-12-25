@@ -178,10 +178,10 @@ page: [INDEX.md](INDEX.md).
 - Every canvas with `frame_store = 'actor'` is written by its actor from its birth; nothing switches a canvas. A
   new canvas (`store.createCanvas`) is opened from the start (it has nothing to read), and once its row is committed
   its actor is seeded with nothing in the background (`seedNewActorCanvas` in `server/actorCanvases.ts`, wired as
-  `store.onActorMade`), its baseline the seed's revision (`noteAppliedBaseline`) and its browser-edit settings sent
+  `onActorMade`, `server/actorLoad.ts`), its baseline the seed's revision (`noteAppliedBaseline`) and its browser-edit settings sent
   once the seed is in. While the seed is on its way (`pendingSeed`) the canvas's writes wait for it
   (`runCanvasWrite`, before it sends a command), as do a ticket to its actor and its open (both through
-  `store.actorCanvasReady`, which runs `store.onActorOpened`'s hooks; `store.loadPages` → `fillFromActor` before
+  `actorCanvasReady`, which runs `onActorOpened`'s hooks; `store.loadPages` → `openActor` before
   the frames are read), and a room join reads frames' HTML from the room. A seed that fails is not tried again: the
   canvas is written all the same, and an actor never seeded runs commands on an empty canvas.
 - A copied canvas (`store.duplicateCanvas` → `persist.saveCanvasCopy` → `saveCopy` in `server/actorBackend.ts` →

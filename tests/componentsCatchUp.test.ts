@@ -18,6 +18,8 @@ vi.mock('../server/db/persist.ts', () => ({
   frameWritePending: () => false,
   componentWritePending: () => false,
   readComponentRevisions: async () => new Map(),
+}))
+vi.mock('../server/db/frameHtmlRows.ts', () => ({
   loadFrameHtml: async (ids: readonly string[]) =>
     new Map(ids.flatMap((id) => (rows.frames.has(id) ? [[id, rows.frames.get(id)!] as const] : []))),
 }))

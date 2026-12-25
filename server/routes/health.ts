@@ -37,6 +37,18 @@ export function mountHealthRoutes(app: express.Express): void {
       await persist.settleWrites((id) => store.getFrame(id))
       res.json({ ok: true })
     })
+    /* what the idle sweep does once CANVAS_IDLE_MS has passed, now: drops what nobody is using from
+       memory, its writes stored first, so a test reads stored state without a restart. Answers
+       whether the canvas named (every canvas, when none is) has left memory. */
+    app.post('/test/drop-idle', async (req, res) => {
+      await persist.settleWrites((id) => store.getFrame(id))
+      store.evictIdle(0)
+      actions.evictIdleComments(0)
+      const { canvasId } = req.query
+      res.json({
+        dropped: typeof canvasId === 'string' ? !store.canvasIfLoaded(canvasId) : store.stats().canvases === 0,
+      })
+    })
     /* the 30 s access re-check, now, so a test need not wait for it */
     app.post('/test/recheck-access', async (_req, res) => {
       await recheckOpenAccess()

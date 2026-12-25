@@ -20,12 +20,14 @@ vi.mock('../server/db/persist.ts', () => ({
   saveTask: () => {},
   saveComponent: () => {},
   deleteComponent: () => {},
+  savePageCopy: async () => {},
+}))
+vi.mock('../server/db/writes/actorFrameRows.ts', () => ({
   openActorFrames: async (_canvasId: string, known: { id: string }[]) => ({
     frames: [],
     held: known.map((frame) => frame.id),
     aligned: true,
   }),
-  savePageCopy: async () => {},
 }))
 vi.mock('../server/fonts.ts', () => ({ fontsForCanvas: () => [] }))
 

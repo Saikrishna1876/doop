@@ -25,7 +25,9 @@ function visitor() {
   const socket = {
     readyState: Number(WebSocket.OPEN),
     send: (data: string) => messages.push(JSON.parse(data) as ServerMessage),
-    close: () => {
+    closed: undefined as number | undefined,
+    close: (code?: number) => {
+      socket.closed = code
       socket.readyState = WebSocket.CLOSED
       leaveConnection(ws)
     },
@@ -34,7 +36,7 @@ function visitor() {
   const session = Promise.resolve({ user: { id: 'ada', name: 'Ada' }, session: {} }) as Parameters<typeof joinRoom>[2]
   const join = () =>
     joinRoom(ws, { type: 'join', canvasId, clientId: 'a', name: 'Ada', kind: 'user', composesFrames: true }, session)
-  return { canvasId, ws, join, messages }
+  return { canvasId, ws, join, messages, closed: () => socket.closed }
 }
 
 it('sends init before any room updates when a broadcast lands during the feedback read', async () => {
@@ -62,5 +64,14 @@ it('never registers a socket that closes while its tasks are loading', async () 
   await join()
   expect(registered).toBe(false)
   expect(connectionFor(ws)).toBeUndefined()
+  expect(messages).toEqual([])
+})
+
+it('closes a join whose canvas cannot be read, so the browser retries instead of showing it empty', async () => {
+  const { join, messages, closed } = visitor()
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  vi.spyOn(store, 'load').mockRejectedValueOnce(new Error('the canvas actor cannot be reached'))
+  await join()
+  expect(closed()).toBe(1011)
   expect(messages).toEqual([])
 })

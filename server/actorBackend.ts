@@ -1,8 +1,25 @@
 import { eq } from 'drizzle-orm'
 import type { Frame } from '../shared/types.ts'
 import { noteCanvasSaved } from './actorEditSettings.ts'
-import { destroyActorCanvas, resumeActorCleanups as resumeActorDestroys, seedActorCanvas } from './actorFrames.ts'
+import { loadActorContent } from './actorContent.ts'
+import {
+  destroyActorCanvas,
+  loadActorFrameOneHtml,
+  resumeActorCleanups as resumeActorDestroys,
+  seedActorCanvas,
+} from './actorFrames.ts'
+import {
+  actorRowsAligned,
+  beginActorCanvas,
+  beginActorCopy,
+  closeActor,
+  isActorOpen,
+  openActor,
+  readActorPage,
+  readUnopenedActor,
+} from './actorLoad.ts'
 import type { CanvasBackend } from './canvasBackend.ts'
+import { unloadContent } from './canvasContent.ts'
 import { frameRow } from './db/contentRows.ts'
 import { db } from './db/index.ts'
 import * as t from './db/schema.ts'
@@ -24,6 +41,21 @@ const allStored = () => true
  *  the actor has committed the change. Components and tokens are nowhere else; of a frame Postgres
  *  keeps the row, without its HTML, and what lists ask of it. */
 export const actorBackend: CanvasBackend = {
+  begin: (canvasId, copied) => (copied ? beginActorCopy(canvasId, copied.revision) : beginActorCanvas(canvasId)),
+  contentLeftOut(canvas) {
+    unloadContent(canvas)
+    return () => loadActorContent(canvas.id)
+  },
+  isOpen: isActorOpen,
+  open: openActor,
+  close: closeActor,
+  readHtml: readActorPage,
+  readFrameHtml: loadActorFrameOneHtml,
+  readUnopened: (canvasId, frameIds) => (isActorOpen(canvasId) ? undefined : readUnopenedActor(canvasId, frameIds)),
+  rowsCurrent: actorRowsAligned,
+  /* they come with the components from the actor, whose copy is compared with memory's whole history */
+  revisionsStored: () => false,
+
   writeFrameRow,
   versionAtRest: (version, map, standing) => restingVersion(version, allStored, map, standing),
 
@@ -41,6 +73,11 @@ export const actorBackend: CanvasBackend = {
    *  actor from then on. A failure of either step destroys it again, unless the actor refused the
    *  seed, which wrote nothing. */
   async saveCopy(canvas) {
+    // Actors keep the measured height but only support one-time fits.
+    for (const frame of canvas.frames) {
+      delete frame.heightMode
+      delete frame.heightFitFailed
+    }
     const seeded = await seedActorCanvas(canvas).catch((error: unknown) => {
       destroyActorCanvas(canvas.id)
       throw error
@@ -59,6 +96,7 @@ export const actorBackend: CanvasBackend = {
     writer.insert(t.actorCleanups).values({ canvasId, createdAt: Date.now() }).onConflictDoNothing(),
 
   deleteDesign(canvasId) {
+    closeActor(canvasId)
     /* noted first, so a restart before the actor confirms still finishes the job */
     const noted = actorBackend
       .noteDeletion(db, canvasId)

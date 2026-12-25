@@ -5,10 +5,11 @@ import type { Canvas, Frame } from '../shared/types.ts'
 import { isActorCanvas } from './actorCanvasRegistry.ts'
 import type { CanvasBackend } from './canvasBackend.ts'
 import { frameRow, tokenRow } from './db/contentRows.ts'
+import { loadFrameHtml } from './db/frameHtmlRows.ts'
 import { db } from './db/index.ts'
 import * as t from './db/schema.ts'
 import { insertCopyRows } from './db/writes/canvasRow.ts'
-import { pendingComponentWrites } from './db/writes/componentQueue.ts'
+import { componentWritePending, pendingComponentWrites } from './db/writes/componentQueue.ts'
 import {
   deleteComponent,
   insertCopiedComponents,
@@ -28,6 +29,33 @@ import { writtenFrames, type WrittenFrames } from './writeOut.ts'
 /** A canvas kept in Postgres whole: its frames' HTML in their rows, with each component instance a
  *  reference, its components and its tokens in tables of their own. */
 export const postgresBackend: CanvasBackend = {
+  /* its rows are all there is to it: nothing to open, follow or keep in line */
+  begin() {},
+  contentLeftOut: () => undefined,
+  isOpen: () => true,
+  open: () => Promise.resolve(),
+  close() {},
+  readUnopened: () => undefined,
+  rowsCurrent: () => true,
+
+  async readHtml(canvasId, frameIds, memory) {
+    const stored = await loadFrameHtml(frameIds)
+    await memory.readRevisionsFor(canvasId, stored.values())
+    for (const id of frameIds) {
+      const frame = memory.frame(id)
+      /* gone, or written while the read was in flight: that html is newer */
+      if (!frame || htmlLoaded(frame)) continue
+      const html = stored.get(id)
+      if (html === undefined) console.error('[store] frame has no stored html', id)
+      await memory.takeHtml(frame, html ?? '', true)
+    }
+  },
+
+  readFrameHtml: async (_canvasId, frameId) => (await loadFrameHtml([frameId])).get(frameId),
+
+  /* not while a save of one of its components has not landed: memory alone holds that revision */
+  revisionsStored: (canvasId) => !componentWritePending(canvasId),
+
   writeFrameRow,
 
   async versionAtRest(version, map, standing) {

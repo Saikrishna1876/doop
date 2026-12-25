@@ -23,6 +23,7 @@ import { withoutImportIdentity } from './communityOrigins.ts'
 import type { Canvas } from '../shared/types.ts'
 import { importedCss, withCarriedFaces } from './componentActions.ts'
 import { newComponentId } from './components.ts'
+import { pushAll } from '../shared/pushAll.ts'
 
 /* Read and rewrite the same references, including uses in slot content. Never let a
    name in a published template resolve against the recipient's private libraries. */
@@ -53,7 +54,7 @@ function template(def: ComponentDef, resolve: (ref: string, use?: Tree.Element) 
         setAttr(el, 'overrides', JSON.stringify(parts))
       }
     }
-    stack.push(...kidsOf('content' in el ? (el as Tree.Template).content : el))
+    pushAll(stack, kidsOf('content' in el ? (el as Tree.Template).content : el))
   }
   return root
 }

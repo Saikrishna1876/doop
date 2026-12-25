@@ -13,6 +13,7 @@ import type { PreparedEdit } from './actions/frames.ts'
 import { isActorCanvas, onCommittedWrites, whenBehind } from './actorFrames.ts'
 import { noteActorCanvasOpened, pendingSeed, seedNewActorCanvas } from './actorCanvases.ts'
 import { actorFeeding, applyCommittedWrite, catchUpTo, runOnActor } from './actorHost.ts'
+import { onActorMade, onActorOpened } from './actorLoad.ts'
 import { wireEditSettings } from './actorEditSettings.ts'
 import { deliverBrowserCommit, editPropertyThroughActor } from './actorBrowserEdits.ts'
 import { browserEditSettingsFor } from './actorDryRun.ts'
@@ -25,14 +26,9 @@ import {
   syncComponent,
   waitingLibraryUpdates,
   touchedFrames,
-  createComponentFromElement,
-  createComponentFromHtml,
   createComponents,
   deleteComponent,
   editFrameHtml,
-  restoreComponent,
-  restoreComponentVersion,
-  updateComponent,
   unbalancedEdit,
   type CommandIds,
   type Unbalanced,
@@ -46,10 +42,19 @@ import {
 } from './componentActions.ts'
 import { canvasPages } from '../shared/pages.ts'
 import { createWithWorker, editWithWorker, saveWithWorker, type SavedFrame } from './frameEdit.ts'
+import {
+  createFromElementWithWorker,
+  createFromHtmlWithWorker,
+  mainFrameOf,
+  restoreRevisionWithWorker,
+  undeleteComponentWithWorker,
+  updateComponentWithWorker,
+} from './frameComponents.ts'
 import { changeWithWorker, detachWithWorker, insertWithWorker } from './frameInstances.ts'
 import { restoreWithWorker } from './frameRestore.ts'
 import { appendWithWorker, settleWithWorker, type InlineChunk } from './frameStream.ts'
 import { inOrder, writesAhead } from './frameChange/order.ts'
+import { onlyInPlace } from './frameChange/place.ts'
 import { frameAssets, INLINE_REFUSAL } from './frameAssets.ts'
 import { WriteRefusedError } from './writeRefusal.ts'
 import { componentReuseNotes } from './reuseNotes.ts'
@@ -673,21 +678,19 @@ const local = {
     const { from, actor } = command
     if (from.kind === 'html') {
       const { kind: _kind, ...input } = from
-      const created = createComponentFromHtml(canvasId, input, actor, seeded(command.ids))
-      return {
+      return whenWritten(createFromHtmlWithWorker(canvasId, input, actor, seeded(command.ids)), (created) => ({
         ...created,
         changed: [] as Frame[],
         ...viewIf(command.view, canvasId, created.component),
-      }
+      }))
     }
     const { kind: _kind, ...input } = from
-    const created = createComponentFromElement(canvasId, input, actor, seeded(command.ids))
-    return {
+    return whenWritten(createFromElementWithWorker(canvasId, input, actor, seeded(command.ids)), (created) => ({
       ...created,
       /* the frame the element was in, as this write left it: what an editor needs to undo it */
       changed: store.getFrame(input.frameId) ? [store.getFrame(input.frameId)!] : [],
       ...viewIf(command.view, canvasId, created.component, [input.frameId]),
-    }
+    }))
   },
   'insert-instance': (canvasId, command) => insertWithWorker(canvasId, { ...command, ids: seeded(command.ids) }),
   'change-instances': (canvasId, command) => changeWithWorker(canvasId, { ...command, ids: seeded(command.ids) }),
@@ -702,18 +705,27 @@ const local = {
   },
   'create-components': (canvasId, command) => createComponentsLocally(canvasId, command),
   'update-component': (canvasId, command) => {
-    const result = updateComponent(canvasId, command.component, command.input, command.actor, seeded(command.ids))
-    return { ...result, ...viewIf(command.view, canvasId, result.component) }
+    const { component, input, actor, ids, view } = command
+    return whenWritten(updateComponentWithWorker(canvasId, component, input, actor, seeded(ids)), (result) => ({
+      ...result,
+      ...viewIf(view, canvasId, result.component),
+    }))
   },
   'delete-component': (canvasId, command) =>
     deleteComponent(canvasId, command.component, command.actor, seeded(command.ids)),
   'restore-component': (canvasId, command) => {
-    const restored = restoreComponent(canvasId, command.component, command.actor, seeded(command.ids))
-    return { ...restored, ...viewIf(command.view, canvasId, restored.component) }
+    const { component, actor, ids, view } = command
+    return whenWritten(undeleteComponentWithWorker(canvasId, component, actor, seeded(ids)), (restored) => ({
+      ...restored,
+      ...viewIf(view, canvasId, restored.component),
+    }))
   },
   'restore-component-version': (canvasId, command) => {
-    const result = restoreComponentVersion(canvasId, command.component, command.rev, command.actor, seeded(command.ids))
-    return { ...result, ...viewIf(command.view, canvasId, result.component) }
+    const { component, rev, actor, ids, view } = command
+    return whenWritten(restoreRevisionWithWorker(canvasId, component, rev, actor, seeded(ids)), (result) => ({
+      ...result,
+      ...viewIf(view, canvasId, result.component),
+    }))
   },
   'create-frame': (canvasId, command): SavedFrame | Promise<SavedFrame> => {
     const inline = command.inline && inlineDataRefusal(command.input.html, '', command.inline)
@@ -859,7 +871,7 @@ export function runCanvasWrite<const C extends CanvasWrite>(
        handler against its command, and `CanvasWriteResults` is read off the handlers, so what
        is asserted here is only that `local[command.type]` is the handler of `command.type` */
     const handler = local[command.type] as (canvasId: string, command: CanvasWrite) => unknown
-    const frame = frameWritten(command)
+    const frame = frameWritten(canvasId, command)
     const result = frame
       ? takeTurn(canvasId, frame, command, () => handler(canvasId, command))
       : handler(canvasId, command)
@@ -883,16 +895,35 @@ const WRITES_HTML: ReadonlySet<CanvasWrite['type']> = new Set([
   'stamp-element-ids',
 ])
 
-function frameWritten(command: CanvasWrite): Frame | undefined {
+/** The same for the frame a component's main is in. */
+const WRITES_MAIN: ReadonlySet<CanvasWrite['type']> = new Set([
+  'update-component',
+  'restore-component',
+  'restore-component-version',
+])
+
+function frameWritten(canvasId: string, command: CanvasWrite): Frame | undefined {
   if (command.type === 'insert-instance') return store.getFrame(command.input.frameId)
+  if (command.type === 'create-component')
+    return command.from.kind === 'element' ? store.getFrame(command.from.frameId) : undefined
+  if (WRITES_MAIN.has(command.type) && 'component' in command) return mainFrameOf(canvasId, String(command.component))
   return 'frameId' in command && WRITES_HTML.has(command.type) ? store.getFrame(command.frameId) : undefined
+}
+
+/** The element a command names in the frame it changes. */
+function elementNamed(command: CanvasWrite): string | undefined {
+  if (command.type === 'insert-instance') return command.input.target
+  if (command.type === 'create-component' && command.from.kind === 'element') return command.from.element
+  return undefined
 }
 
 function takeTurn(canvasId: string, frame: Frame, command: CanvasWrite, write: () => unknown) {
   if (!writesAhead(frame)) return inOrder(frame, write)
+  const checkPlace = onlyInPlace(frame, elementNamed(command))
   return inOrder(frame, () => {
     /* what was so when it was submitted may not be so any more */
     checkCommand(canvasId, command)
+    checkPlace?.()
     if (isActorCanvas(canvasId)) throw new Error('Canvas moved to an actor during frame save')
     return write()
   })
@@ -1061,6 +1092,11 @@ function viewIf(
   const canvas = store.getCanvas(canvasId)
   if (!canvas) return {}
   return { view: { entry: catalogEntry(canvas, def), frames: touchedFrames(canvas, def, extra) } }
+}
+
+/** Go on from what a write answered: at once, unless a worker has it. */
+function whenWritten<Written, Answer>(written: Written | Promise<Written>, answer: (written: Written) => Answer) {
+  return written instanceof Promise ? written.then(answer) : answer(written)
 }
 
 /** A component command's ids, with the seed of its element ids and part keys minted here when
@@ -1304,8 +1340,8 @@ export function wireCanvasWrites() {
   actions.carryAdoptedTokensWith(carryAdoptedTokens)
   /* an actor canvas's opening sends its browser-edit settings, and a new one's actor is seeded
      (server/actorCanvases.ts) */
-  store.onActorOpened(noteActorCanvasOpened)
-  store.onActorMade(seedNewActorCanvas)
+  onActorOpened(noteActorCanvasOpened)
+  onActorMade(seedNewActorCanvas)
   /* an actor canvas leaves memory only once its feeder has nothing left to apply */
   store.keepActorCanvasWhile(actorFeeding)
   /* commits made while an actor canvas's follower was reconnecting are read from its actor,

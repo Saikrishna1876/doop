@@ -246,6 +246,40 @@ it('instances placed in it, changed and cut loose', async () => {
   expect((await frameNow(id)).html).toMatch(/<span[^>]*>D<[\s\S]*<span[^>]*>C</)
 })
 
+it('an element of it made a component, which is changed, put back, deleted and brought back', async () => {
+  const hero = '<header class="hero" data-doop-id="hero01"><h2>Hello</h2></header>'
+  const { id } = await made(plain('Hero').replace('</h1>', `</h1>${hero}`))
+  const path = `/api/canvases/${canvas.id}/components`
+  const answered = async (response: Promise<Response>) => {
+    const answer = await response
+    const text = await answer.text()
+    expect(answer.status, text).toBe(200)
+    return JSON.parse(text) as { component: ComponentDef; frames?: Frame[] }
+  }
+  const { component, frames } = await answered(owner.post(path, { name: 'Hero', frameId: id, element: 'hero01' }))
+  expect(component).toMatchObject({ name: 'Hero', mainFrameId: id, rev: 1 })
+  expect(frames![0]!.html).toContain(`data-doop-component="${component.id}"`)
+  const heading = async () => /<h2[^>]*>([^<]*)</.exec((await frameNow(id)).html)?.[1]
+  const own = `${path}/${component.id}`
+  await answered(owner.patch(own, { html: '<header class="hero"><h2>Changed</h2></header>' }))
+  expect(await heading()).toBe('Changed')
+  await answered(owner.post(`${own}/restore`, { rev: 1 }))
+  expect(await heading()).toBe('Hello')
+  expect((await owner.delete(own)).status).toBe(200)
+  await answered(owner.post(`${own}/undelete`))
+  const named = { canvas_id: canvas.id, component: 'Hero' }
+  await tool('update_component', { ...named, find: 'Hello', replace: 'By an agent' })
+  expect(await heading()).toBe('By an agent')
+  await tool('restore_component_version', { ...named, rev: 1 })
+  expect(await heading()).toBe('Hello')
+  await tool('delete_component', named)
+  await tool('restore_component', named)
+  const card = await owner.post(`/api/frames/${id}/element-id`, { selector: 'body > div:nth-of-type(1)' })
+  const { elementId } = (await card.json()) as { elementId: string }
+  await tool('create_component', { canvas_id: canvas.id, name: 'Card', frame_id: id, element: elementId })
+  expect((await read()).components!.find(({ name }) => name === 'Card')).toMatchObject({ mainFrameId: id })
+}, 60_000)
+
 it('every instance of a component cut loose, in every frame', async () => {
   await component('Stamp', '<em class="stamp">Paid</em>')
   const stamp = (await read()).components!.find((def) => def.name === 'Stamp')!

@@ -1,9 +1,11 @@
 import type { ComponentDef } from '../shared/components.ts'
 import type { DesignToken } from '../shared/designTokens.ts'
 import type { FrameMap } from '../shared/frameMap.ts'
-import type { Canvas, FrameVersion } from '../shared/types.ts'
+import type { Canvas, Frame, FrameVersion } from '../shared/types.ts'
 import { actorBackend } from './actorBackend.ts'
 import { isActorCanvas } from './actorCanvasRegistry.ts'
+import { placeCanvas as placeOnActor } from './actorFrames.ts'
+import type { LoadedContent } from './canvasContent.ts'
 import type { Db } from './db/index.ts'
 import type { FrameWriter } from './db/writes/frameQueue.ts'
 import { postgresBackend } from './postgresBackend.ts'
@@ -17,11 +19,45 @@ import { postgresBackend } from './postgresBackend.ts'
  * same for both stays with the caller: the canvas's row, a frame's other fields, its versions,
  * pages, comments and history are in Postgres for every canvas (server/db/persist.ts).
  *
- * It covers saving, copying and deleting. Loading, closing and the write commands still look at the
- * kind of canvas themselves (server/store.ts, server/canvasWrites.ts). persist.ts calls the backends
- * and the store calls persist.ts, so a backend imports neither.
+ * It covers making, loading, saving, copying, closing and deleting a canvas. The write commands still
+ * look at the kind of canvas themselves (server/canvasWrites.ts). The store and persist.ts call the
+ * backends, so a backend imports neither: it reads a canvas into the memory it is handed
+ * (`CanvasMemory`).
  */
 export interface CanvasBackend {
+  /** The operation now running made a canvas for this backend (`placeCanvas`), which is open from the
+   *  start. `copied`: it is a copy, stored already and in memory (`saveCopy`'s answer). */
+  begin(canvasId: string, copied?: { revision: number }): void
+  /** The canvas was read from its rows. Undefined when its components and tokens came with them; else
+   *  they are marked as left out (server/canvasContent.ts), and this is how they are read. */
+  contentLeftOut(canvas: Canvas): (() => Promise<LoadedContent>) | undefined
+
+  /** Can the canvas's frames be read by page (`readHtml`), and does memory hear of every change? */
+  isOpen(canvasId: string): boolean
+  /** Open a canvas that is not: which frames there are is settled, and the HTML of the ones `asked` for
+   *  is read. `asked` is undefined for a load that names no page or frame. Rejects when the frames
+   *  cannot be read: never an empty canvas. */
+  open(canvas: Canvas, asked: readonly Frame[] | undefined, memory: CanvasMemory): Promise<void>
+  /** The canvas has no page in memory any more, or leaves it. Harmless on one that is not open. */
+  close(canvasId: string): void
+  /** Read these frames of an open canvas into memory. One written or deleted meanwhile is left as it is. */
+  readHtml(canvasId: string, frameIds: readonly string[], memory: CanvasMemory): Promise<void>
+  /** One frame's stored HTML, its canvas open or not, for a render that takes nothing into memory. */
+  readFrameHtml(canvasId: string, frameId: string): Promise<string | undefined>
+  /** These frames as stored, and the revision they are at, when that is cheaper than opening the
+   *  canvas for them. Undefined for an open one, whose frames are read into memory. */
+  readUnopened(
+    canvasId: string,
+    frameIds: readonly string[],
+  ): Promise<{ rows: readonly Frame[]; revision: number }> | undefined
+
+  /** Do the canvas's frame rows say what this backend holds? What is stored about its frames in
+   *  Postgres (the canvas's preview) waits until they do. */
+  rowsCurrent(canvasId: string): boolean
+  /** Is every earlier revision of the canvas's components stored where `store.loadRevisions` reads them,
+   *  so that memory can let them go? */
+  revisionsStored(canvasId: string): boolean
+
   /** Write a frame's row and what is filed with it (the components it uses, the assets it shows),
    *  once what the row refers to is stored. */
   writeFrameRow: FrameWriter
@@ -51,6 +87,26 @@ export interface CanvasBackend {
   deleteDesign(canvasId: string): readonly string[]
 }
 
+/** The canvases in memory, as a backend reads one in: the store's side of `open` and `readHtml`. */
+export interface CanvasMemory {
+  canvas(canvasId: string): Canvas | undefined
+  frame(frameId: string): Frame | undefined
+  /** These are the canvas's frames now. `unread`: the ones that changed and whose HTML was not read with
+   *  them, so what is filed of it is worked out again. */
+  setFrames(canvas: Canvas, frames: readonly Frame[], unread: readonly Frame[]): void
+  /** Take a frame's stored HTML into memory, as it renders. `keepUpgrade`: store the frame again when
+   *  that brought an instance stored written out up to its component. */
+  takeHtml(frame: Frame, stored: string, keepUpgrade?: boolean): Promise<void>
+  /** Read the canvas's components' earlier revisions first, if any of this stored HTML looks at them. */
+  readRevisionsFor(canvasId: string, stored: Iterable<string>): Promise<void>
+}
+
+/** Choose where a new canvas's design is kept, and mark the canvas with it. */
+export function placeCanvas(canvas: Canvas): CanvasBackend {
+  placeOnActor(canvas)
+  return backendNamed(canvas.frameStore)
+}
+
 /**
  * The backend that takes this canvas's writes now.
  *
@@ -63,8 +119,9 @@ export function backendOf(canvasId: string): CanvasBackend {
   return isActorCanvas(canvasId) ? actorBackend : postgresBackend
 }
 
-/** The backend a canvas is made for, by the `frame_store` of the canvas or its row: for one
- *  `backendOf` cannot know, a copy not stored yet or a canvas this process never read. */
+/** The backend a canvas is made for, by the `frame_store` of the canvas or its row: what a canvas is
+ *  loaded from and closed by (a new one is open there before the operation that makes it commits), and
+ *  for one `backendOf` cannot know, a copy not stored yet or a canvas this process never read. */
 export function backendNamed(frameStore: string | null | undefined): CanvasBackend {
   return frameStore === 'actor' ? actorBackend : postgresBackend
 }

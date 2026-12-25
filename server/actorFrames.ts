@@ -141,7 +141,7 @@ function readFrames(state: Followed, ids: string[]): Promise<ActorFrame[]> {
   return withTimeout(stub(state.canvasId).frames(ids), LOAD_TIMEOUT_MS)
 }
 
-/** store.evictIdle dropped the canvas: stop following its actor. Its frames are still known as
+/** The canvas has no page in memory any more: stop following its actor. Its frames are still known as
  *  the actor's, and the next `openActorCanvas` reads them again. */
 export function closeActorCanvas(canvasId: string) {
   const state = followed.get(canvasId)

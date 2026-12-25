@@ -60,6 +60,7 @@ import { blankComponent, bumpRevision, contextFor, withinRevision, type FrameWri
 import type { Frame } from './types.ts'
 import { DOOP_ATTR } from './doopAttrs.ts'
 import { slotsAsEdited } from './slotKeys.ts'
+import { pushAll } from './pushAll.ts'
 
 /**
  * The component commands of the canvas write entry (server/canvasWrites.ts: `create-component`,
@@ -582,7 +583,7 @@ function findElement(doc: Tree.Document, element: string): Element | undefined {
   for (let node = stack.pop(); node; node = stack.pop()) {
     if (!isElement(node)) continue
     if (attrOf(node, DOOP_ATTR.id) === element) return node
-    stack.push(...node.childNodes)
+    pushAll(stack, node.childNodes)
   }
   return resolveElement(doc, element)
 }
@@ -890,7 +891,8 @@ export interface UpdateResult {
   propagation?: Propagation
 }
 
-function propagationOf(store: ComponentCommandStore, before: ComponentDef, impact: UpdateResult['impact']) {
+/** How an update reaches the instances, asked of the host it was written on; `before`: the definition until then. */
+export function propagationOf(store: ComponentCommandStore, before: ComponentDef, impact: UpdateResult['impact']) {
   const after = requireComponent(store, before.id)
   const frames = impact.frames.filter((frame) => frame.id !== after.mainFrameId).length
   if (store.propagationPending(before.id)) return { status: 'queued' as const, frames }

@@ -148,6 +148,15 @@ function resolve(doc: Tree.Document, selector: string): Element | undefined {
 /** The element a selector names in a parsed document, for callers that hold the tree. */
 export const resolveElement = resolve
 
+/** Does this selector say which element it means by the element's place in the document (`body > p:nth-of-type(2)`,
+ *  and `p`, which is the first one)? Another one may be there once the document has changed, where an id goes on naming
+ *  the one it is on. */
+export function namesByPlace(selector: string): boolean {
+  const trimmed = selector.trim()
+  const steps = splitPath(trimmed)
+  return !elementIdOf(trimmed) && !(steps.length === 1 && trimmed.startsWith('#'))
+}
+
 function parseDocument(html: string, parsers: StampParsers = PARSE5): Tree.Document {
   return parsers.parse(html, { sourceCodeLocationInfo: true })
 }

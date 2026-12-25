@@ -13,6 +13,7 @@ vi.mock('../server/db/index.ts', async () => {
 })
 
 const persist = await import('../server/db/persist.ts')
+const frameHtmlRows = await import('../server/db/frameHtmlRows.ts')
 const { store } = await import('../server/store.ts')
 const { CanvasLoadConflict } = await import('../server/canvasLifecycle.ts')
 const { FrameHtmlNotLoadedError, htmlLoaded } = await import('../server/frameHtml.ts')
@@ -399,9 +400,26 @@ it('previews a canvas by a thumbnail picked on a page it has not read, and reads
   await expect.poll(() => store.getCanvas(canvasId)!.previewFrameId).toBe(onHome.id)
 })
 
+it('keeps html written while the row of its frame was being read', async () => {
+  const { canvasId, firstId, secondId } = await bootedCanvas('Write during the read')
+  const { loadFrameHtml } = frameHtmlRows
+  const read = vi.spyOn(frameHtmlRows, 'loadFrameHtml').mockImplementationOnce(async (ids) => {
+    const stored = await loadFrameHtml(ids)
+    store.getFrame(firstId)!.html = '<p>newer</p>'
+    return stored
+  })
+  try {
+    await store.load(canvasId)
+    expect(store.getFrame(firstId)!.html).toBe('<p>newer</p>')
+    expect(store.getFrame(secondId)!.html).toBe('<p>second</p>')
+  } finally {
+    read.mockRestore()
+  }
+})
+
 it('shares a failed page read and releases both load holds so the next read can retry', async () => {
   const { canvasId, firstId } = await bootedCanvas('Read retry')
-  const read = vi.spyOn(persist, 'loadFrameHtml').mockRejectedValueOnce(new Error('read interrupted'))
+  const read = vi.spyOn(frameHtmlRows, 'loadFrameHtml').mockRejectedValueOnce(new Error('read interrupted'))
   try {
     const results = await Promise.allSettled([store.load(canvasId), store.load(canvasId)])
     expect(results.map((result) => result.status)).toEqual(['rejected', 'rejected'])
@@ -442,7 +460,7 @@ it('discards cold worker results after a component replacement or a direct frame
   const defs = [def]
   store.getCanvas(canvasId)!.components = defs
   const source = '<doop-use component="cbutton001" id="abc123"></doop-use>'
-  const load = vi.spyOn(persist, 'loadFrameHtml').mockResolvedValue(
+  const load = vi.spyOn(frameHtmlRows, 'loadFrameHtml').mockResolvedValue(
     new Map([
       [firstId, source],
       [secondId, source],
@@ -485,7 +503,7 @@ it('keeps verified references resident across metadata, eviction, definition rep
   store.getCanvas(canvasId)!.components = defs
   const source = '<p data-note="🦀">Before</p><doop-use component="cbutton001" id="abc123"></doop-use>'
   const legacy = source + '<div data-doop-component="cbutton001">Main</div>'
-  const load = vi.spyOn(persist, 'loadFrameHtml').mockResolvedValue(
+  const load = vi.spyOn(frameHtmlRows, 'loadFrameHtml').mockResolvedValue(
     new Map([
       [firstId, source],
       [secondId, legacy],
@@ -628,7 +646,7 @@ describe('component edits during a cold load', () => {
     const other = { ...button, id: 'cother0001', name: 'Cancel', template: button.template.replace('Save', 'Cancel') }
     const defs = [button, other]
     store.getCanvas(canvasId)!.components = defs
-    const load = vi.spyOn(persist, 'loadFrameHtml').mockResolvedValue(new Map([[firstId, stored]]))
+    const load = vi.spyOn(frameHtmlRows, 'loadFrameHtml').mockResolvedValue(new Map([[firstId, stored]]))
     return { button, other, defs, load, canvasId, firstId, read: () => store.loadPages(canvasId, [], [firstId]) }
   }
 

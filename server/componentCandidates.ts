@@ -3,6 +3,7 @@ import { DOOP_ATTR } from '../shared/doopAttrs.ts'
 import type { Frame } from '../shared/types.ts'
 import { attrOf, isElement, kidsOf, measureTree } from './componentEngine.ts'
 import { parse } from './workBudget.ts'
+import { pushAll } from '../shared/pushAll.ts'
 
 /* Finding what should be a component: structures a canvas repeats by hand. It reads the frames it is given and
    nothing else, so it runs on a worker as well (server/frameChange/reviewFrame.ts). */
@@ -49,7 +50,7 @@ function collectShapes(frames: readonly CandidateFrame[]): {
       if (attrOf(node, DOOP_ATTR.instance) !== undefined || attrOf(node, DOOP_ATTR.component) !== undefined) continue
       if (node.tagName === 'svg' || node.tagName === 'head' || node.tagName === 'style' || node.tagName === 'script')
         continue
-      stack.push(...node.childNodes)
+      pushAll(stack, node.childNodes)
       if (NOT_CANDIDATES.has(node.tagName)) continue
       const info = measured.get(node)
       /* something worth naming: styled, or more than a lone tag */
@@ -133,7 +134,7 @@ function markCovered(el: Element, covered: Set<Element>) {
   const stack = [el]
   for (let next = stack.pop(); next; next = stack.pop()) {
     covered.add(next)
-    stack.push(...kidsOf(next))
+    pushAll(stack, kidsOf(next))
   }
 }
 

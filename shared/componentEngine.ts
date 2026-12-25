@@ -40,6 +40,7 @@ import {
 import { isElementId, newElementId, randomId, randomBytes } from './elementId.ts'
 import { DOOP_ATTR } from './doopAttrs.ts'
 import { withoutSlotKeys } from './slotKeys.ts'
+import { pushAll } from './pushAll.ts'
 
 /* Every parse the engine makes goes through these two. The server puts its work budget in
    front of them (server/componentEngine.ts, server/workBudget.ts) and a canvas actor its own
@@ -899,7 +900,7 @@ function partsBelow(root: Element | undefined): Map<string, PartInfo> {
       }
       parts.set(key, info)
     }
-    stack.push(...elementKids(el))
+    pushAll(stack, elementKids(el))
   }
   return parts
 }
@@ -972,7 +973,7 @@ export function readInstance(el: Element, def: Revision | undefined, ctx: Engine
       readSlot(key, child, info.el)
       continue
     }
-    stack.push(...elementKids(child))
+    pushAll(stack, elementKids(child))
   }
   return { ...state, overrides: clean({ ...state.overrides, parts: merged }) }
 }
@@ -1956,7 +1957,7 @@ export function findAllMarked(html: string, attribute: string): Located[] {
     const location = node.sourceCodeLocation
     if (attrOf(node, attribute) !== undefined && location)
       found.push({ el: node, start: location.startOffset, end: location.endOffset })
-    stack.push(...node.childNodes)
+    pushAll(stack, node.childNodes)
   }
   return found
 }
@@ -1974,7 +1975,10 @@ export function detachedMarkup(el: Element, def: Pick<ComponentDef, 'id' | 'rev'
   const stack: Element[] = [el]
   for (let node = stack.pop(); node; node = stack.pop()) {
     setAttr(node, DOOP_ATTR.part, null)
-    stack.push(...elementKids(node).filter((kid) => !attrOf(kid, DOOP_ATTR.instance)))
+    pushAll(
+      stack,
+      elementKids(node).filter((kid) => !attrOf(kid, DOOP_ATTR.instance)),
+    )
   }
   return serializeOuter(el)
 }
@@ -2131,7 +2135,7 @@ export function holdsHollow(el: Element, ctx: EngineContext): boolean {
   for (let node = stack.pop(); node; node = stack.pop()) {
     const id = attrOf(node, DOOP_ATTR.instance)
     if (id !== undefined && isHollow(ctx.find(id))) return true
-    stack.push(...elementKids(node))
+    pushAll(stack, elementKids(node))
   }
   return false
 }
@@ -2286,7 +2290,7 @@ export function templateElements(root: Element): Element[] {
   const stack: Element[] = [root]
   for (let el = stack.pop(); el; el = stack.pop()) {
     order.push(el)
-    if (!isNestedInstance(el)) stack.push(...elementKids(el).reverse())
+    if (!isNestedInstance(el)) pushAll(stack, elementKids(el).reverse())
   }
   return order
 }
@@ -2359,7 +2363,7 @@ export function derivePropsAndSlots(
   const order: Element[] = []
   for (let el = stack.pop(); el; el = stack.pop()) {
     order.push(el)
-    stack.push(...elementKids(el).reverse())
+    pushAll(stack, elementKids(el).reverse())
   }
   for (const el of order) {
     for (const { target, prop } of parseBindings(attrOf(el, DOOP_ATTR.prop) ?? '', el.tagName)) {
@@ -2466,7 +2470,7 @@ export function inferBindings(root: Element, limit = 12): string[] {
     /* a nested component, written out or still `<doop-use>`: its content is its own */
     if (attrOf(el, DOOP_ATTR.instance) || el.tagName === USE_TAG) continue
     order.push(el)
-    stack.push(...elementKids(el).reverse())
+    pushAll(stack, elementKids(el).reverse())
   }
   for (const el of order) {
     if (count >= limit || attrOf(el, DOOP_ATTR.prop) !== undefined || attrOf(el, DOOP_ATTR.slot) !== undefined) continue
@@ -2510,7 +2514,7 @@ export function measureTree(root: ParentNode): Map<Element, Measured> {
   if (isElement(root as ChildNode)) stack.push(root as Element)
   for (let el = stack.pop(); el; el = stack.pop()) {
     order.push(el)
-    stack.push(...elementKids(el))
+    pushAll(stack, elementKids(el))
   }
   for (let i = order.length - 1; i >= 0; i--) {
     const el = order[i]!

@@ -7,6 +7,7 @@ import { changeInstances, detachInFrame, insertInstance, instancesIn } from './c
 import { answered } from './frameChange/answers.ts'
 import { CanvasBusyError, changeFrames, type Basis } from './frameChange/change.ts'
 import type { InstancesInput } from './frameChange/changeInstances.ts'
+import { onlyInPlace } from './frameChange/place.ts'
 import { laneOf } from './frameChange/run.ts'
 import { isLarge } from './frameChange/size.ts'
 import { frameMeta } from './frameHtml.ts'
@@ -37,6 +38,7 @@ export function insertWithWorker(canvasId: string, command: InsertInstanceComman
     input: (basis) => ({ ...inputOf(basis, frame, actor, ids?.seed), placed }),
     complete: ({ needs }, input) => needs && answered(input, needs),
     commit: ({ changed }) => written(frame, actor, changed),
+    overtaken: onlyInPlace(frame, placed.target),
     gone: () => gone(frameId),
   })
 }

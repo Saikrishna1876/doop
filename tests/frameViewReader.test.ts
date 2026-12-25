@@ -27,7 +27,6 @@ beforeEach(() => {
   const def = blankComponent(() => 'ctext00001', { name: 'Text', by: 'ada', now: 1 })
   canvas.components = [{ ...def, rev: 1, template: `<p>${'.'.repeat(100_000)}</p>` }]
   canvas.frameStore = 'actor'
-  vi.spyOn(store, 'actorCanvasReady').mockResolvedValue()
   rows = ids.map((id) => ({
     id,
     canvasId: canvas.id,

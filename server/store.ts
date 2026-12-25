@@ -5,16 +5,9 @@ import type { PrintColor } from '../shared/printColors.ts'
 import { nanoid } from 'nanoid'
 import { canvasPages, copyPageName, framePageId, pageFrames } from '../shared/pages.ts'
 import * as persist from './db/persist.ts'
-import {
-  closeActorCanvas,
-  followActorCanvas,
-  isActorCanvas,
-  placeCanvas,
-  revokeActorAccess,
-  readActorViews,
-} from './actorFrames.ts'
-import { loadActorContent } from './actorContent.ts'
-import { contentLoaded, setContent, setContentMissHandler, unloadContent } from './canvasContent.ts'
+import { revokeActorAccess } from './actorFrames.ts'
+import { backendNamed, placeCanvas, type CanvasBackend, type CanvasMemory } from './canvasBackend.ts'
+import { contentLoaded, setContent, setContentMissHandler, type LoadedContent } from './canvasContent.ts'
 import { pickPreviewFrame, preferredPreview } from '../shared/canvasPreview.ts'
 import type { CanvasRole, LinkAccess } from '../shared/canvasRole.ts'
 import { MAX_GUIDES } from '../shared/guides.ts'
@@ -57,8 +50,7 @@ import {
 } from './frameHtml.ts'
 import { afterCommit, inTransaction, recordUndo, requireBoundary } from './journal.ts'
 import { accessWrite } from './accessReads.ts'
-import { appliedRevision, noteAppliedBaseline, requireFeeder } from './actorWriters.ts'
-import { noteEditSettings } from './actorEditSettings.ts'
+import { appliedRevision, requireFeeder } from './actorWriters.ts'
 import { retainCompactRead, type ResidentRefresh } from './compactResident.ts'
 import { unpackMap } from '../shared/frameMap.ts'
 import { keepFrameMap } from './frameMaps.ts'
@@ -96,14 +88,6 @@ const NOTHING_MISSED: Promise<ReadonlySet<string>> = Promise.resolve(new Set<str
 export class PageLimitError extends Error {
   constructor() {
     super(`A canvas holds at most ${MAX_PAGES} pages.`)
-  }
-}
-
-/** A page copy was sent to the server's own store for a canvas its actor writes. */
-class PageCopyHostError extends Error {
-  constructor(canvasId: string) {
-    super(`canvas ${canvasId} is written by its actor: its pages are copied there`)
-    this.name = 'PageCopyHostError'
   }
 }
 
@@ -159,6 +143,10 @@ export function setHeightFitScheduler(schedule: NonNullable<typeof scheduleHeigh
 export function requestHeightFit(frame: Frame) {
   if (frame.heightMode === 'hug') afterCommit(() => scheduleHeightFit?.(frame.id))
 }
+
+/** Where a canvas in memory keeps its design. By what the canvas says and not by who takes its writes
+ *  (`backendOf`): a new one is loaded and open there before the operation that makes it commits. */
+const backendFor = (canvas: Canvas): CanvasBackend => backendNamed(canvas.frameStore)
 
 /** A frame as it stands, to put back if the write about to change it is undone. Its html
  *  is read only when loaded: an unloaded frame goes back to unloaded. */
@@ -230,12 +218,9 @@ class Store {
   private frameIndex = new Map<string, string>() // frameId -> canvasId
   /** the page copy in flight per canvas, so the next one waits for it */
   private pageCopies = new Map<string, Promise<unknown>>()
-  /** canvas-actors: canvases whose actor is open (read and followed), and the opens in flight */
-  private actorsOpen = new Set<string>()
-  private actorsOpening = new Map<string, Promise<void>>()
-  /** canvas-actors: canvases whose components and tokens live in their actor and have not
-   *  been read into memory yet (server/canvasContent.ts), and the reads in flight */
-  private contentAsleep = new Set<string>()
+  /** canvases whose components and tokens did not come with their rows and are not in memory yet
+   *  (server/canvasContent.ts) -> how they are read; and the reads in flight */
+  private contentAsleep = new Map<string, () => Promise<LoadedContent>>()
   private contentReading = new Map<string, Promise<void>>()
   /** the other canvases reading this one's components reaches into (wired by index.ts: its
    *  libraries and the canvases its linked components come from) */
@@ -244,27 +229,28 @@ class Store {
    *  canvas's workspace libraries), before it is asked; wired with it. Answers the ones it could
    *  not read */
   private openReach: (canvas: Canvas) => Promise<ReadonlySet<string>> = () => NOTHING_MISSED
-  /* canvas-actors: what runs when a canvas kept in an actor opens, before its frames are read
-     (a new one's seed waited for), and when one is made (its actor seeded):
-     server/actorCanvases.ts, wired by server/canvasWrites.ts */
-  private actorOpenedHooks: ((canvasId: string) => Promise<void>)[] = []
-  private actorMade: (canvasId: string) => Promise<void> = async () => {}
-  /* canvas-actors: is an actor canvas's feeder still at work (commits waiting, a re-read on its
-     way or due again)? Then it stays in memory. Wired by server/canvasWrites.ts */
+  /* canvas-actors: is a canvas's feeder still at work (commits waiting, a re-read on its way or
+     due again)? Then it stays in memory. Wired by server/canvasWrites.ts */
   private actorFeeding: (canvasId: string) => boolean = () => false
   /** canvases whose reach is in memory with them: nothing to work out for these (`loadContent`) */
   private reachLoaded = new Set<string>()
-  /** canvases whose components' earlier revisions are in memory (`loadRevisions`) -> when
-   *  something last asked for them; and the reads in flight */
+  /** canvases whose components' earlier revisions are in memory (`loadRevisions`), or come with
+   *  their components -> when something last asked for them; and the reads in flight */
   private revisionsUsed = new Map<string, number>()
   private revisionsReading = new Map<string, Promise<void>>()
   /** what other modules keep per open canvas (`keepPerCanvas`) */
   private keptPerCanvas: KeptPerCanvas[] = []
-  /** canvas-actors: loaded canvases whose rows here could not be brought in line
-   *  with their actor; their preview is not stored until a load succeeds */
-  private unaligned = new Set<string>()
   /** canvases whose preview is worked out even if that reads frames (the thumbnail changed) */
   private previewWanted = new Set<string>()
+
+  /** What a canvas's backend reads it into. */
+  private readonly memory: CanvasMemory = {
+    canvas: (id) => this.canvases.get(id),
+    frame: (id) => this.getFrame(id),
+    setFrames: (canvas, frames, unread) => this.setFrames(canvas, frames, unread),
+    takeHtml: (frame, stored, keepUpgrade) => this.takeStoredHtml(frame, stored, keepUpgrade),
+    readRevisionsFor: (canvasId, stored) => this.revisionsToRead(canvasId, stored),
+  }
 
   private readonly lifecycle = new CanvasLifecycle({
     canvas: (id) => this.canvases.get(id),
@@ -272,18 +258,20 @@ class Store {
     adopt: (canvas) => this.adopt(canvas),
     open: (id) => this.open(id),
     loadContent: (id) => this.loadContent(id),
-    openActor: (id, pages, frames) => {
-      if (this.canvases.get(id)?.frameStore !== 'actor' || this.actorsOpen.has(id)) return
-      // Opening compares the actor's components with their entire history.
-      return this.loadRevisions(id).then(() => this.openActor(id, pages, frames))
+    openDesign: (id, pages, frames) => {
+      const canvas = this.canvases.get(id)
+      if (!canvas || backendFor(canvas).isOpen(id)) return
+      const asked = pages.length || frames.length ? framesOf(canvas, pages, frames) : undefined
+      return backendFor(canvas).open(canvas, asked, this.memory)
     },
-    fetchHtml: (id, frames) => this.fetchHtml(id, frames),
+    fetchHtml: (id, frames) => {
+      const canvas = this.canvases.get(id)
+      return canvas ? backendFor(canvas).readHtml(id, frames, this.memory) : DONE
+    },
     loaded: (canvas, read) => {
       if ((read || this.previewWanted.has(canvas.id)) && this.refreshPreview(canvas)) persist.saveCanvas(canvas)
     },
-    lastPageDropped: (canvas) => {
-      if (canvas.frameStore === 'actor' && this.actorsOpen.delete(canvas.id)) closeActorCanvas(canvas.id)
-    },
+    lastPageDropped: (canvas) => backendFor(canvas).close(canvas.id),
   })
 
   /** Put these fields of the canvas back if the transaction is undone. `deep` for the ones
@@ -383,10 +371,12 @@ class Store {
   private adopt(c: Canvas) {
     c.pages = canvasPages(c)
     this.canvases.set(c.id, c)
-    /* canvas-actors: its components and tokens are in its actor alone, read when first needed */
-    if (c.frameStore === 'actor') {
-      unloadContent(c)
-      this.contentAsleep.add(c.id)
+    const backend = backendFor(c)
+    const readContent = backend.contentLeftOut(c)
+    if (readContent) {
+      this.contentAsleep.set(c.id, readContent)
+      /* the components come with their earlier revisions: there are none to read apart */
+      this.revisionsUsed.set(c.id, Date.now())
     }
     for (const f of c.frames) {
       /* A frame whose page is gone (the server died between a frame move
@@ -399,8 +389,7 @@ class Store {
       }
       this.frameIndex.set(f.id, c.id)
     }
-    /* canvas-actors: its actor not read yet (rows can be missing) */
-    if (c.frameStore !== 'actor' && c.frames.length && c.frames.every(htmlLoaded))
+    if (backend.isOpen(c.id) && c.frames.length && c.frames.every(htmlLoaded))
       this.lifecycle.touchPages(
         c.id,
         c.pages.map((page) => page.id),
@@ -453,9 +442,9 @@ class Store {
 
   /** The canvas's components, tokens and token themes in memory, and those of the canvases
    *  reading them reaches into (its workspace's libraries, the canvases its linked components
-   *  came from). They are read with the canvas, except for one whose actor is the only
-   *  place they are kept (server/actorContent.ts): that one's are read from its actor the
-   *  first time, shared by concurrent calls, and kept from then on. Every entry point that
+   *  came from). They are read with the canvas, except for one whose backend keeps them elsewhere
+   *  (`CanvasBackend.contentLeftOut`): that one's are read from there the first time, shared by
+   *  concurrent calls, and kept from then on. Every entry point that
    *  can reach a canvas awaits this (or a frame load, which does) before reading the store
    *  synchronously. Rejects when the canvas's own actor does not answer: a canvas is never
    *  shown as one with no components because its actor was away. A canvas it reaches into
@@ -588,7 +577,7 @@ class Store {
   /** Are the revisions in memory, or is there nothing to read? Counts as asking for them. */
   private revisionsReady(canvasId: string): boolean {
     const canvas = this.canvases.get(canvasId)
-    if (!canvas || canvas.frameStore === 'actor') return true
+    if (!canvas) return true
     if (!this.revisionsUsed.has(canvasId)) {
       if (canvas.components?.length) return false
       /* no components: nothing to read */
@@ -610,14 +599,13 @@ class Store {
   }
 
   /** Drop the revisions of canvases nobody has asked for them for `idleMs`, unless the canvas
-   *  has pages in memory, is being read, held or in use, or a component save of it has not
-   *  landed (memory holds revisions the table does not have yet). A canvas on an actor keeps
-   *  them: its actor's copy is compared with memory's whole history. */
+   *  has pages in memory, is being read, held or in use, or memory holds revisions that could not
+   *  be read again (`CanvasBackend.revisionsStored`). */
   private evictRevisions(idleMs: number, now: number) {
     for (const [canvasId, usedAt] of this.revisionsUsed) {
-      if (now - usedAt < idleMs || this.isBusy(canvasId) || persist.componentWritePending(canvasId)) continue
+      if (now - usedAt < idleMs || this.isBusy(canvasId)) continue
       const canvas = this.canvases.get(canvasId)
-      if (canvas?.frameStore === 'actor') continue
+      if (canvas && !backendFor(canvas).revisionsStored(canvasId)) continue
       /* the next read sets persist's note of what is filed for it afresh */
       for (const def of canvas?.components ?? []) def.history = []
       this.revisionsUsed.delete(canvasId)
@@ -631,33 +619,6 @@ class Store {
   /** canvas-actors: what tells the idle drop an actor canvas's feeder is still at work */
   keepActorCanvasWhile(feeding: (canvasId: string) => boolean) {
     this.actorFeeding = feeding
-  }
-
-  /** canvas-actors: one more thing an actor canvas's opening runs (server/canvasWrites.ts wires
-   *  waiting for a new one's seed and sending its browser-edit settings); hooks are chained,
-   *  never replaced. */
-  onActorOpened(run: (canvasId: string) => Promise<void>) {
-    this.actorOpenedHooks.push(run)
-  }
-
-  /** canvas-actors: what seeds a new actor canvas's actor (server/canvasWrites.ts wires it). */
-  onActorMade(run: (canvasId: string) => Promise<void>) {
-    this.actorMade = run
-  }
-
-  /** canvas-actors: resolves once the canvas's actor is ready for it (a new canvas's seed is in):
-   *  before its frames are read (its first load), and before a browser is given a ticket to its
-   *  actor (the hooks server/canvasWrites.ts wires). */
-  actorCanvasReady(canvasId: string): Promise<void> {
-    return this.actorOpenedHooks.reduce((done, hook) => done.then(() => hook(canvasId)), DONE)
-  }
-
-  /** A canvas just made on an actor: its actor seeded in the background. One whose seed fails is
-   *  written all the same, on its unseeded actor (server/actorCanvases.ts). */
-  private seedMade(canvasId: string) {
-    this.actorMade(canvasId).catch((error: unknown) =>
-      console.error('[canvas actors] a new canvas’s actor could not be seeded', canvasId, error),
-    )
   }
 
   /** wired by index.ts: the canvases reading this one's components reaches into */
@@ -697,14 +658,15 @@ class Store {
     if (opened && !unavailable.size && this.canvases.get(canvas.id) === canvas) this.reachLoaded.add(canvas.id)
   }
 
-  /** Read one canvas's content from its actor, once: a second caller waits for the first.
+  /** Read one canvas's content that its rows lack, once: a second caller waits for the first.
    *  Counts as a load of that canvas, whoever reads it (its own open, or another canvas's reader
    *  in `loadOthers`), so the idle drop never takes it from under the read. */
   private readContent(canvasId: string): Promise<void> {
-    if (!this.contentAsleep.has(canvasId)) return DONE
+    const read = this.contentAsleep.get(canvasId)
+    if (!read) return DONE
     let reading = this.contentReading.get(canvasId)
     if (!reading) {
-      reading = loadActorContent(canvasId)
+      reading = read()
         .then((content) => {
           const canvas = this.canvases.get(canvasId)
           if (canvas && this.contentAsleep.delete(canvasId)) setContent(canvas, content)
@@ -765,24 +727,19 @@ class Store {
     return this.getFrame(frameId)
   }
 
-  private async fetchHtml(canvasId: string, frameIds: readonly string[]) {
-    if (this.canvases.get(canvasId)?.frameStore === 'actor') return this.fetchFromActor(canvasId, frameIds)
-    const stored = await persist.loadFrameHtml(frameIds)
-    await this.revisionsToRead(canvasId, stored.values())
-    for (const id of frameIds) {
-      const frame = this.getFrame(id)
-      /* gone, or written while the read was in flight: that html is newer */
-      if (!frame || htmlLoaded(frame)) continue
-      const html = stored.get(id)
-      if (html === undefined) console.error('[store] frame has no stored html', id)
-      await this.takeStoredHtml(frame, html ?? '')
-    }
+  /** The canvas's frames are these, as its backend has them (`CanvasMemory.setFrames`). */
+  private setFrames(canvas: Canvas, frames: readonly Frame[], unread: readonly Frame[]) {
+    for (const { id } of canvas.frames) if (this.frameIndex.get(id) === canvas.id) this.frameIndex.delete(id)
+    for (const { id } of frames) this.frameIndex.set(id, canvas.id)
+    canvas.frames.splice(0, canvas.frames.length, ...frames)
+    canvas.frames.sort(byStack)
+    for (const frame of unread) noteRefsUnknown(frame)
   }
 
   /** Load the canvas's revisions when reading any of these stored frames looks at them. */
   private async revisionsToRead(canvasId: string, stored: Iterable<string>) {
     const canvas = this.canvases.get(canvasId)
-    if (!canvas || this.revisionsUsed.has(canvasId) || canvas.frameStore === 'actor') return
+    if (!canvas || this.revisionsUsed.has(canvasId)) return
     const defs = canvas.components ?? []
     if (!defs.length) return
     for (const html of stored) if (readsKeptRevisions(html, defs)) return this.loadRevisions(canvasId)
@@ -791,7 +748,7 @@ class Store {
   /** Publish the view and its verification together. A write wins while the
    * worker runs. If a component it read changed, leave the frame asleep
    * for loadPages to read again against the new definitions. */
-  private async takeStoredHtml(frame: Frame, stored: string) {
+  private async takeStoredHtml(frame: Frame, stored: string, keepUpgrade = false) {
     const { canvasId, id, updatedAt } = frame
     const defs = this.getComponents(canvasId)
     if (!needsWaking(stored, defs)) {
@@ -804,8 +761,7 @@ class Store {
     if (this.getFrame(id) !== frame || htmlLoaded(frame) || frame.updatedAt !== updatedAt || !woken.current()) return
     takeWoken(frame, stored, woken)
     refsHtmlLoaded(frame)
-    // A written-out instance upgraded on read needs saving on local canvases only.
-    if (woken.prepared.upgraded && !isActorCanvas(canvasId)) persist.saveFrame(frame)
+    if (woken.prepared.upgraded && keepUpgrade) persist.saveFrame(frame)
     const canvas = this.canvases.get(canvasId)
     if (canvas && woken.prepared.view !== undefined) forgetCounts(canvas, id)
     noteStoredLength(frame, stored)
@@ -849,107 +805,6 @@ class Store {
     return canvas ? wakeFrame(canvasId, frameId, stored, canvas.components ?? [], report, ids) : stored
   }
 
-  /** canvas-actors: these frames as the canvas's open actor holds them. Their
-   *  rows are brought in line too, should a browser edit have been missed. */
-  private async fetchFromActor(canvasId: string, frameIds: readonly string[]) {
-    const known = frameIds.flatMap((id) => {
-      const frame = this.getFrame(id)
-      return frame ? [{ id, frame, updatedAt: frame.updatedAt }] : []
-    })
-    const frames = await persist.readActorFrameHtml(canvasId, frameIds)
-    const held = new Map(frames.map((frame) => [frame.id, frame]))
-    for (const { id, frame, updatedAt } of known) {
-      /* A commit can land while the worker is still rendering a previous frame. */
-      if (this.getFrame(id) !== frame || htmlLoaded(frame) || frame.updatedAt !== updatedAt) continue
-      const actorFrame = held.get(id)
-      if (!actorFrame) {
-        console.error('[canvas actors] frame is not on its actor', id)
-        setHtml(frame, '')
-        continue
-      }
-      takeActorMeta(frame, actorFrame)
-      await this.takeStoredHtml(frame, actorFrame.html)
-    }
-    /* rows behind the actor are written; none is dropped here (membership is the open's to settle) */
-    const current = frames.filter((frame) => this.getFrame(frame.id)?.updatedAt === frame.updatedAt)
-    void persist.alignActorFrameRows(canvasId, current, known, frameIds)
-  }
-
-  /** canvas-actors: open the canvas's actor once, however many loads ask. */
-  private openActor(canvasId: string, pageIds: readonly string[] | 'all', frameIds: readonly string[]): Promise<void> {
-    let pending = this.actorsOpening.get(canvasId)
-    if (!pending) {
-      pending = this.fillFromActor(canvasId, pageIds, frameIds).finally(() => this.actorsOpening.delete(canvasId))
-      this.actorsOpening.set(canvasId, pending)
-    }
-    return pending
-  }
-
-  /** canvas-actors: the first load of a canvas on an actor. The actor is the
-   *  authority over which frames there are and what they hold (a browser can
-   *  write to it directly): the frames asked for, and any the rows lacked or
-   *  hold at another version, take the actor's state; one the actor does not
-   *  hold leaves. The rest keep their metadata and are read with their page.
-   *  A frame written since the read began keeps its newer state. Nobody is in
-   *  the canvas's room while it opens (joining loads it first), so nothing is
-   *  broadcast. Which frames there are is settled in one turn; their HTML is then
-   *  taken in awake, a frame a turn (`takeStoredHtml`), and the canvas counts as
-   *  open once the last one is. */
-  private async fillFromActor(canvasId: string, pageIds: readonly string[] | 'all', frameIds: readonly string[]) {
-    const before = this.canvases.get(canvasId)
-    if (!before) return
-    const wanted = new Set(
-      framesOf(before, pageIds, frameIds)
-        .filter((frame) => !htmlLoaded(frame))
-        .map((frame) => frame.id),
-    )
-    /* a new canvas's seed is in before anything is read: memory then holds what it committed */
-    await this.actorCanvasReady(canvasId)
-    const metadataOnly = !pageIds.length && !frameIds.length
-    const { frames, held, aligned } = await persist.openActorFrames(canvasId, before.frames, wanted, metadataOnly)
-    const repair: Frame[] = []
-    /* rows not written: no preview is stored either, until a load writes them */
-    if (aligned) this.unaligned.delete(canvasId)
-    else this.unaligned.add(canvasId)
-    const read = new Map(frames.map((frame) => [frame.id, frame]))
-    const holds = new Set(held)
-    const canvas = this.canvases.get(canvasId)
-    if (!canvas) return closeActorCanvas(canvasId)
-    const asleep: { frame: Frame; html: string; updatedAt: number }[] = []
-    for (let i = canvas.frames.length - 1; i >= 0; i--) {
-      const frame = canvas.frames[i]!
-      const actorFrame = read.get(frame.id)
-      read.delete(frame.id)
-      if (htmlLoaded(frame)) continue
-      if (actorFrame) {
-        takeActorMeta(frame, actorFrame)
-        if (htmlLoaded(actorFrame)) asleep.push({ frame, html: actorFrame.html, updatedAt: frame.updatedAt })
-        else repair.push(frame)
-        continue
-      }
-      if (holds.has(frame.id)) continue
-      canvas.frames.splice(i, 1)
-      if (this.frameIndex.get(frame.id) === canvasId) this.frameIndex.delete(frame.id)
-    }
-    for (const frame of read.values()) {
-      if (htmlLoaded(frame)) {
-        asleep.push({ frame, html: frame.html, updatedAt: frame.updatedAt })
-        unloadHtml(frame)
-      } else repair.push(frame)
-      canvas.frames.push(frame)
-      this.frameIndex.set(frame.id, canvasId)
-    }
-    canvas.frames.sort(byStack)
-    for (const frame of repair) noteRefsUnknown(frame)
-    for (const { frame, html, updatedAt } of asleep) {
-      /* deleted, or written, while the ones before it were rendered: that state is newer */
-      if (this.getFrame(frame.id) !== frame || htmlLoaded(frame) || frame.updatedAt !== updatedAt) continue
-      await this.takeStoredHtml(frame, html)
-    }
-    if (!this.canvases.has(canvasId)) return closeActorCanvas(canvasId)
-    this.actorsOpen.add(canvasId)
-  }
-
   /** Keep this scope resident until the returned release is called. */
   hold(canvasId: string, scope: HoldScope = 'all') {
     return this.lifecycle.hold(canvasId, scope)
@@ -987,27 +842,22 @@ class Store {
     this.lifecycle.pageDropped = listener
   }
 
-  /** Every frame of the canvas has its HTML in memory (and, on an actor, the actor is open). */
+  /** The canvas is open, with every frame's HTML in memory. */
   isLoaded(canvasId: string): boolean {
     const canvas = this.canvases.get(canvasId)
-    if (!canvas) return false
-    if (canvas.frameStore === 'actor' && !this.actorsOpen.has(canvasId)) return false
-    return canvas.frames.every(htmlLoaded)
+    return !!canvas && backendFor(canvas).isOpen(canvasId) && canvas.frames.every(htmlLoaded)
   }
 
   /** Every frame on the page has its HTML in memory. */
   isPageLoaded(canvasId: string, pageId: string): boolean {
     const canvas = this.canvases.get(canvasId)
-    if (!canvas) return false
-    if (canvas.frameStore === 'actor' && !this.actorsOpen.has(canvasId)) return false
-    return pageFrames(canvas, pageId).every(htmlLoaded)
+    return !!canvas && backendFor(canvas).isOpen(canvasId) && pageFrames(canvas, pageId).every(htmlLoaded)
   }
 
   /** Drop the frame HTML of pages unused for `idleMs`: never one of a canvas
    *  that is held or being read, one in use (a room looking at it; an agent or
    *  a stream on the canvas) or one waiting on a frame write. A canvas left
-   *  with no page in memory stops following its actor. Returns how many pages
-   *  were dropped. */
+   *  with no page in memory is closed. Returns how many pages were dropped. */
   evictIdle(idleMs: number, now = Date.now()): number {
     const evicted = this.lifecycle.evictIdlePages(idleMs, now)
     this.evictRevisions(idleMs, now)
@@ -1027,9 +877,7 @@ class Store {
       idleMs,
       now,
       (canvas) =>
-        this.pageCopies.has(canvas.id) ||
-        this.revisionsReading.has(canvas.id) ||
-        (canvas.frameStore === 'actor' && this.actorFeeding(canvas.id)),
+        this.pageCopies.has(canvas.id) || this.revisionsReading.has(canvas.id) || this.actorFeeding(canvas.id),
     )
     if (!idle.length) return
     const reached = this.reachedFromOthers(new Set(idle.map((canvas) => canvas.id)))
@@ -1046,7 +894,7 @@ class Store {
    *  the canvases their linked components come from): those stay too. */
   private reachedFromOthers(dropping: ReadonlySet<string>): Set<string> {
     const reached = new Set<string>()
-    const staying = this.lifecycle.residentIds(this.actorsOpen)
+    const staying = this.lifecycle.residentIds()
     for (const canvasId of staying) {
       const canvas = this.canvases.get(canvasId)
       if (!canvas || dropping.has(canvasId) || !contentLoaded(canvas)) continue
@@ -1067,11 +915,10 @@ class Store {
     this.lifecycle.forgetCanvas(canvasId)
     this.revisionsUsed.delete(canvasId)
     this.previewWanted.delete(canvasId)
-    this.unaligned.delete(canvasId)
     this.contentAsleep.delete(canvasId)
-    /* canvas-actors: stop following its actor; who writes it is kept, so a write after it
-       opens again goes to its actor before any page is read */
-    if (this.actorsOpen.delete(canvasId)) closeActorCanvas(canvasId)
+    /* who writes it is kept (`backendOf`), so a write after it opens again goes to the right
+       place before any page is read */
+    backendFor(canvas).close(canvasId)
     /* it may be what another canvas reaches into: worked out again on that one's next open */
     this.reachChanged()
     /* its style versions stay (server/styleVersion.ts): renders stamped with them are kept
@@ -1079,18 +926,20 @@ class Store {
     persist.forgetRevisionsFiled(canvasId)
   }
 
-  /** Opening a cold actor through the ordinary page loader reconciles
+  /** Opening a cold canvas through the ordinary page loader may reconcile
    * every out-of-date row. A view read needs only the requested documents.
    * Return a resolver so a bounded response renders just its prefix. An
    * actor's documents are woken in order until they fill a page (`full`):
    * `reached` says whether a frame was. */
   async frameViewReader(canvas: Canvas, ids: readonly string[], full: (frames: readonly Frame[]) => boolean) {
     const canvasId = canvas.id
+    const backend = backendFor(canvas)
     const current = (id: string) => {
       const frame = this.getFrame(id)
       return frame?.canvasId === canvasId ? frame : undefined
     }
-    if (canvas.frameStore !== 'actor' || this.actorsOpen.has(canvasId)) {
+    const unopened = backend.readUnopened(canvasId, ids)
+    if (!unopened) {
       await this.loadPages(
         canvasId,
         [],
@@ -1098,8 +947,7 @@ class Store {
       )
       return { read: current, reached: () => true, revision: () => appliedRevision(canvasId) }
     }
-    await this.actorCanvasReady(canvasId)
-    const { rows, revision } = await readActorViews(canvasId, ids)
+    const { rows, revision } = await unopened
     await this.revisionsToRead(
       canvasId,
       rows.map((row) => row.html),
@@ -1110,7 +958,7 @@ class Store {
     const liveIsNewer = (id: string) => {
       const live = current(id)
       const row = byId.get(id)
-      return this.actorsOpen.has(canvasId) || (!!live && htmlLoaded(live) && (!row || live.updatedAt >= row.updatedAt))
+      return backend.isOpen(canvasId) || (!!live && htmlLoaded(live) && (!row || live.updatedAt >= row.updatedAt))
     }
     const copies = new Map<string, Frame>()
     const ahead: Frame[] = []
@@ -1124,7 +972,7 @@ class Store {
     const read = (id: string) =>
       liveIsNewer(id) ? current(id) : (copies.get(id) ?? (byId.has(id) ? current(id) : undefined))
     const reached = (id: string) => liveIsNewer(id) || copies.has(id) || !byId.has(id)
-    return { read, reached, revision: () => (this.actorsOpen.has(canvasId) ? appliedRevision(canvasId) : revision) }
+    return { read, reached, revision: () => (backend.isOpen(canvasId) ? appliedRevision(canvasId) : revision) }
   }
 
   /** A frame as its actor stores it, for a reader who does not open the canvas. One whose components changed while a
@@ -1140,16 +988,20 @@ class Store {
   }
 
   /** A standalone copy of a frame with its HTML, for a render: from memory
-   *  when its page is loaded, else read from the database, so one
+   *  when its page is loaded, else read from where it is stored, so one
    *  thumbnail never pulls a whole page into memory. A copy, so a page
    *  dropped while the render waits for a slot cannot take the html away. */
   async renderableFrame(frameId: string): Promise<Frame | undefined> {
     const frame = this.getFrame(frameId)
-    if (!frame) return undefined
+    const canvas = frame && this.canvases.get(frame.canvasId)
+    if (!canvas) return undefined
     if (htmlLoaded(frame)) return withHtml(frame, frame.html)
     /* its references are written out from the canvas's components, which must be in memory;
        a render opens nothing else of the canvas (its tasks: `keepPerCanvas`) */
-    const [html] = await Promise.all([persist.loadOneFrameHtml(frameId), this.loadOwnContent(frame.canvasId)])
+    const [html] = await Promise.all([
+      backendFor(canvas).readFrameHtml(canvas.id, frameId),
+      this.loadOwnContent(canvas.id),
+    ])
     await this.revisionsToRead(frame.canvasId, [html ?? ''])
     const current = this.getFrame(frameId)
     if (!current) return undefined
@@ -1183,27 +1035,23 @@ class Store {
    *  (`contentAsleep`).
    *  Walks the canvases in memory, never the database. */
   private statsByStore() {
-    const postgres = { canvases: 0, loaded: 0, pages: 0, htmlChars: 0 }
-    let canvases = 0
-    for (const canvas of this.canvases.values()) if (canvas.frameStore === 'actor') canvases++
-    const actor = {
-      canvases,
-      loaded: 0,
-      pages: 0,
-      htmlChars: 0,
-      open: this.actorsOpen.size,
-      contentAsleep: this.contentAsleep.size,
+    const byStore = {
+      postgres: { canvases: 0, loaded: 0, pages: 0, htmlChars: 0 },
+      actor: { canvases: 0, loaded: 0, pages: 0, htmlChars: 0, open: 0, contentAsleep: this.contentAsleep.size },
     }
-    postgres.canvases = this.canvases.size - canvases
+    for (const canvas of this.canvases.values()) {
+      byStore[canvas.frameStore ?? 'postgres'].canvases++
+      if (canvas.frameStore === 'actor' && backendFor(canvas).isOpen(canvas.id)) byStore.actor.open++
+    }
     for (const [canvasId, pageCount] of this.lifecycle.pageCounts()) {
       const canvas = this.canvases.get(canvasId)
       if (!canvas) continue
-      const kind = canvas.frameStore === 'actor' ? actor : postgres
+      const kind = byStore[canvas.frameStore ?? 'postgres']
       kind.loaded++
       kind.pages += pageCount
       for (const frame of canvas.frames) if (htmlLoaded(frame)) kind.htmlChars += loadedHtmlLength(frame)
     }
-    return { postgres, actor }
+    return byStore
   }
 
   private reviewedPreviews = new WeakSet<Canvas>()
@@ -1265,7 +1113,7 @@ class Store {
    *  (`previewWanted`), when those frames are read and it is worked out then.
    *  Derived state, so it is set outside the undo record; true if it moved. */
   private refreshPreview(c: Canvas): boolean {
-    if (this.unaligned.has(c.id) || (c.frameStore === 'actor' && !this.actorsOpen.has(c.id))) return false
+    if (!backendFor(c).rowsCurrent(c.id)) return false
     const pick = pickPreviewFrame(c, (frame) => (htmlLoaded(frame) ? isCanvasElement(frame) : undefined))
     if ('unknown' in pick) {
       /* a stored preview that no longer stands (its frame hidden or gone) is read for too */
@@ -1313,16 +1161,7 @@ class Store {
     if (workspaceId) canvas.workspaceId = workspaceId
     if (workspaceId && folderId) canvas.folderId = folderId
     requireBoundary('store.createCanvas')
-    /* canvas-actors: an owner with the flag gets an actor for its frames and content, seeded
-       empty and followed once the canvas is committed */
-    if (placeCanvas(canvas)) {
-      /* new, so there is nothing to read: open from the start */
-      this.actorsOpen.add(canvas.id)
-      afterCommit(() => {
-        followActorCanvas(canvas.id)
-        this.seedMade(canvas.id)
-      })
-    }
+    placeCanvas(canvas).begin(canvas.id)
     this.canvases.set(canvas.id, canvas)
     canvas.pages = canvasPages(canvas)
     this.lifecycle.touchPages(
@@ -1338,7 +1177,6 @@ class Store {
       for (const frame of canvas.frames) this.frameIndex.delete(frame.id)
       this.canvases.delete(canvas.id)
       this.lifecycle.detachPages(canvas.id)
-      this.actorsOpen.delete(canvas.id)
       this.lifecycle.forgetCanvas(canvas.id)
     })
     this.saveCanvasLater(canvas)
@@ -1357,7 +1195,7 @@ class Store {
       if (this.canvases.get(canvas.id) === canvas) {
         this.canvases.delete(canvas.id)
         this.lifecycle.detachPages(canvas.id)
-        this.actorsOpen.delete(canvas.id)
+        backendFor(canvas).close(canvas.id)
       }
       throw error
     }
@@ -1441,25 +1279,11 @@ class Store {
       ...(tokens?.length ? { tokens } : {}),
       ...(source.tokenThemes?.length ? { tokenThemes: [...source.tokenThemes] } : {}),
     }
-    /* canvas-actors: by the copier's flag. Its actor is the one place its frames, components and tokens are kept */
-    if (placeCanvas(canvas)) {
-      // Actors keep the measured height but only support one-time fits.
-      for (const frame of frames) {
-        delete frame.heightMode
-        delete frame.heightFitFailed
-      }
-    }
-    const seeded = await persist.saveCanvasCopy(canvas)
+    /* by the copier's flags, whatever the source is kept in */
+    const backend = placeCanvas(canvas)
+    const copied = await persist.saveCanvasCopy(canvas)
     this.canvases.set(canvas.id, canvas)
-    /* durable already, and copies are never undone: its actor was seeded with the whole copy and
-       writes it from now on, so it is followed now, and a browser's edit there runs with this
-       server's settings */
-    if (seeded) {
-      noteAppliedBaseline(canvas.id, seeded.revision)
-      this.actorsOpen.add(canvas.id)
-      followActorCanvas(canvas.id)
-      noteEditSettings(canvas.id)
-    }
+    backend.begin(canvas.id, copied)
     this.lifecycle.touchPages(
       canvas.id,
       canvasPages(canvas).map((page) => page.id),
@@ -1533,7 +1357,7 @@ class Store {
     const now = Date.now()
     const sourceFrames = pageFrames(canvas, pageId)
     /* a canvas on an actor has its pages copied there (server/actorHostCommands.ts) */
-    if (canvas.frameStore === 'actor') throw new PageCopyHostError(canvasId)
+    requireFeeder(canvasId, 'store.copyPage')
     /* links within the page follow the copy; links to other pages stay */
     const frames: Frame[] = sourceFrames.map(written.whole).map((frame) => ({
       ...frame,
@@ -1753,10 +1577,8 @@ class Store {
     checkPropertyCommit(id)
     forgetStyleVersions(id)
     const restorePages = this.lifecycle.detachPages(id)
-    const actorOpen = this.actorsOpen.has(id)
     for (const f of c.frames) this.frameIndex.delete(f.id)
     this.canvases.delete(id)
-    this.actorsOpen.delete(id)
     /* a lookup of it from now on answers "none" */
     this.lifecycle.noteAbsent(id)
     recordUndo(() => {
@@ -1764,7 +1586,6 @@ class Store {
       this.canvases.set(id, c)
       for (const f of c.frames) this.frameIndex.set(f.id, id)
       restorePages()
-      if (actorOpen) this.actorsOpen.add(id)
       this.lifecycle.restoreCanvas(id)
     })
     afterCommit(() => {
@@ -2592,30 +2413,6 @@ function takeWoken(
   retainCompactRead(frame, stored, view, snapshot, verified)
   if (map) keepFrameMap(frame, unpackMap(stored, view, map, snapshot))
 }
-
-/** canvas-actors: a frame's metadata as its actor holds it, over what its row gave
- *  (fillFromActor). Its HTML is taken in awake (`takeStoredHtml`). */
-function takeActorMeta(frame: Frame, actorFrame: Frame) {
-  for (const key of ACTOR_FIELDS) (frame as unknown as Record<string, unknown>)[key] = actorFrame[key]
-}
-
-const ACTOR_FIELDS = [
-  'pageId',
-  'name',
-  'x',
-  'y',
-  'width',
-  'height',
-  'createdAt',
-  'updatedAt',
-  'updatedBy',
-  'demo',
-  'hidden',
-  'locked',
-  'z',
-  'rotation',
-  'approval',
-] as const satisfies readonly (keyof Frame)[]
 
 /** A copy is previewed by the copy of the frame its source was. */
 function copiedPreview(source: Canvas, frameIds: ReadonlyMap<string, string>): Partial<Canvas> {

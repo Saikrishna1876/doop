@@ -26,9 +26,6 @@ vi.mock('../server/db/persist.ts', () => {
     deleteFrame: (id: string) => void rows.frames.delete(id),
     saveFrameVersion: (version: FrameVersion) => void rows.versions.push(version.frameId),
     readComponentRevisions: async () => new Map(),
-    loadFrameHtml: async (ids: readonly string[]) =>
-      new Map(ids.flatMap((id) => (rows.frames.has(id) ? [[id, rows.frames.get(id)!] as const] : []))),
-    loadOneFrameHtml: async (id: string) => rows.frames.get(id),
     frameWritePending: () => false,
     componentWritePending: () => false,
     retryFrameWrite: () => {},
@@ -43,6 +40,10 @@ vi.mock('../server/db/persist.ts', () => {
     saveFeedback: () => {},
   }
 })
+vi.mock('../server/db/frameHtmlRows.ts', () => ({
+  loadFrameHtml: async (ids: readonly string[]) =>
+    new Map(ids.flatMap((id) => (rows.frames.has(id) ? [[id, rows.frames.get(id)!] as const] : []))),
+}))
 vi.mock('../server/fonts.ts', () => ({ fontsForCanvas: () => [] }))
 
 const actions = await import('../server/actions.ts')

@@ -24,7 +24,7 @@ export function pendingSeed(canvasId: string): Promise<void> | undefined {
   return seeding.get(canvasId)
 }
 
-/** A canvas was opened (`store.onActorOpened`): its browser-edit settings are looked at again, as
+/** A canvas was opened (`onActorOpened`, server/actorLoad.ts): its browser-edit settings are looked at again, as
  *  a change made while it was out of memory, a font uploaded to its library, was not sent then
  *  (server/actorEditSettings.ts). A new canvas's are sent once its seed is in. */
 export function noteActorCanvasOpened(canvasId: string): Promise<void> {
