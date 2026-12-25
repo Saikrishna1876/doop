@@ -8,9 +8,10 @@ import * as actions from './actions.ts'
 import { isAgentKeySecret, verifyAgentKey } from './agentKeys.ts'
 import { captureThrottled } from './analytics.ts'
 import { getUserName, isBanned } from './auth.ts'
-import { FrameVersionConflict, runCanvasWrite } from './canvasWrites.ts'
+import { createDocument, saveDocument, type DocumentSaved } from './agentDocuments.ts'
+import { FrameVersionConflict } from './canvasWrites.ts'
 import { compactFrameHtml } from './componentActions.ts'
-import { componentWriteNotes } from './componentTools.ts'
+import { RetryLaterError } from './retryLater.ts'
 import { composedHtml } from './frameCompose.ts'
 import { describeFeedback, mcpAgentKey } from './mcp.ts'
 import { store } from './store.ts'
@@ -39,7 +40,7 @@ const AGENT_HEADER = 'doop-agent'
 /** what the CLI is to presence and analytics: the client name an MCP client states in `initialize` */
 const CLIENT_NAME = 'doop-cli'
 
-type ErrorCode = 'unauthorized' | 'forbidden' | 'not_found' | 'conflict' | 'refused' | 'invalid' | 'too_large'
+type ErrorCode = 'unauthorized' | 'forbidden' | 'not_found' | 'conflict' | 'refused' | 'invalid' | 'too_large' | 'busy'
 
 function fail(
   res: express.Response,
@@ -110,15 +111,16 @@ const COMPONENT_ISSUE = 'COMPONENT: '
  *  than it was sent (a client then reads it back), `warnings` for what could not be done as
  *  written (an instance of a component that does not exist), `notes` for what it should have
  *  reused, and what people on the canvas asked for meanwhile. */
-async function written(frame: Frame, sent: string, actor: Actor) {
-  const heard = componentWriteNotes(frame, { review: true })
+async function written({ frame, review }: DocumentSaved, actor: Actor) {
+  const summary = summaryOf(frame)
+  const { notes, asSent } = await review
   return {
-    frame: summaryOf(frame),
-    html_changed: compactFrameHtml(frame) !== sent,
-    warnings: heard
+    frame: summary,
+    html_changed: !asSent,
+    warnings: notes
       .filter((note) => note.startsWith(COMPONENT_ISSUE))
       .map((note) => note.slice(COMPONENT_ISSUE.length)),
-    notes: heard.filter((note) => !note.startsWith(COMPONENT_ISSUE)),
+    notes: notes.filter((note) => !note.startsWith(COMPONENT_ISSUE)),
     /* claimed with the write, as the MCP tools claim it */
     feedback: await describeFeedback(frame.canvasId, await actions.takeFeedbackFor(frame.canvasId, actor), actor),
   }
@@ -237,19 +239,13 @@ export function mountAgentApi(app: express.Express): void {
         const body = bodyOf(req)
         if (body === undefined) return fail(res, 400, 'invalid', NOT_HTML)
         const { actor } = agentOf(res)
-        const frame = await runCanvasWrite(current.canvasId, {
-          type: 'write-frame',
-          frameId: current.id,
-          patch: { html: body },
-          actor,
-          replace: true,
-          inline: 'mcp',
-          ...(ifUpdatedAt === undefined ? {} : { ifUpdatedAt }),
-        })
-        if (frame && 'inline' in frame) return fail(res, 422, 'refused', frame.inline)
-        if (!frame) return fail(res, 404, 'not_found', 'no frame with that id accessible to this account')
-        const headers = headersOf(frame)
-        const answer = await written(frame, body, actor)
+        const saved = await saveDocument(current, { html: body, actor, surface: 'mcp', ifUpdatedAt })
+        if (!saved.ok) {
+          if ('inline' in saved) return fail(res, 422, 'refused', saved.inline)
+          return fail(res, 404, 'not_found', 'no frame with that id accessible to this account')
+        }
+        const headers = headersOf(saved.frame)
+        const answer = await written(saved, actor)
         return (): void => void res.set(headers).json(answer)
       },
     ),
@@ -281,16 +277,14 @@ export function mountAgentApi(app: express.Express): void {
         const body = bodyOf(req)
         if (body === undefined) return fail(res, 400, 'invalid', NOT_HTML)
         const { actor } = agentOf(res)
-        const frame = await runCanvasWrite(canvasId, {
-          type: 'create-frame',
-          input: { name, pageId, html: body, width: size('width'), height: size('height') },
-          actor,
-          inline: 'mcp',
-        })
-        if (frame && 'inline' in frame) return fail(res, 422, 'refused', frame.inline)
-        if (!frame) return fail(res, 404, 'not_found', 'no canvas with that id accessible to this account')
-        const headers = headersOf(frame)
-        const answer = await written(frame, body, actor)
+        const input = { name, pageId, width: size('width'), height: size('height') }
+        const created = await createDocument(canvasId, { input, html: body, actor, surface: 'mcp' })
+        if (!created.ok) {
+          if ('inline' in created) return fail(res, 422, 'refused', created.inline)
+          return fail(res, 404, 'not_found', 'no canvas with that id accessible to this account')
+        }
+        const headers = headersOf(created.frame)
+        const answer = await written(created, actor)
         return (): void => void res.status(201).set(headers).json(answer)
       },
     ),
@@ -307,6 +301,7 @@ export function mountAgentApi(app: express.Express): void {
         frame: summaryOf(frame),
       })
     }
+    if (error instanceof RetryLaterError) return fail(res.set('Retry-After', '1'), 503, 'busy', error.message)
     if ((error as { type?: string }).type === 'entity.too.large')
       return fail(res, 413, 'too_large', 'a frame’s HTML is at most 10 MB; images and fonts go up as assets')
     next(error)

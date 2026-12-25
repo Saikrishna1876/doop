@@ -466,6 +466,8 @@ export interface IntegrationsStatus {
 }
 import { getIdentity } from './identity'
 import { editorSession } from './editorSession'
+import { saveInOrder } from './saveOrder'
+import { watchTheirSaves } from './theirSaves'
 
 function agentScope(workspaceId: string | undefined): string {
   return workspaceId ? `?workspace=${encodeURIComponent(workspaceId)}` : ''
@@ -595,25 +597,38 @@ function retryAfterOf(res: Response): number | undefined {
   return Number.isFinite(seconds) && seconds >= 0 ? seconds : undefined
 }
 
-/** canvas-actors: how often an edit sent through the app API under its request id is sent while
- *  the server answers 503 (its canvas's actor busy), and the longest wait between two tries. */
-const throughRetry = { tries: 3, maxWaitS: 10 }
+/** How often a write the server answers 503 to is sent in all, and the longest wait between two tries. An edit sent
+ *  under its request id has its canvas's actor to wait for; any other, a canvas that keeps changing. */
+const RETRY = { underRequestId: 3, whileBusy: 5, maxWaitS: 10 }
 
-/** An edit sent through the app API under the request id it was sent to the actor with: a 503
- *  (the actor did not take it in time) is sent again after `Retry-After`, under the same id, at
- *  most `throughRetry.tries` times in all; an edit the actor committed meanwhile is then answered
- *  as committed, never written twice, so a caller hears no failure for an edit that landed. */
-async function sendUnderRequestId<T>(send: () => Promise<T>): Promise<T> {
+/** Send a write again, after `Retry-After`, while the server answers it with a 503 it may be sent again after, and
+ *  nothing newer has taken its place (`stands`). */
+async function sendAgain<T>(
+  send: () => Promise<T>,
+  tries: number,
+  may: (busy: ApiError) => boolean,
+  stands = () => true,
+): Promise<T> {
   for (let attempt = 1; ; attempt++) {
     try {
       return await send()
     } catch (error) {
-      if (!(error instanceof ApiError && error.status === 503) || attempt >= throughRetry.tries) throw error
-      const waitS = Math.min(throughRetry.maxWaitS, error.retryAfterS ?? 1)
+      if (!(error instanceof ApiError && error.status === 503 && may(error)) || attempt >= tries) throw error
+      const waitS = Math.min(RETRY.maxWaitS, error.retryAfterS ?? 1)
       await new Promise((resolve) => setTimeout(resolve, waitS * 1000))
+      if (!stands()) throw error
     }
   }
 }
+
+/** An edit sent through the app API under the request id it was sent to the actor with: an edit the actor committed
+ *  meanwhile is answered as committed, never written twice, so a caller hears no failure for an edit that landed. */
+const sendUnderRequestId = <T>(send: () => Promise<T>) => sendAgain(send, RETRY.underRequestId, () => true)
+
+/** A write the server had no time for (`RetryLaterError`, server/retryLater.ts). The `Retry-After` is what says that
+ *  nothing was written: a 503 without one may come from a proxy, after the write landed. */
+const sendWhileBusy = <T>(send: () => Promise<T>, stands?: () => boolean) =>
+  sendAgain(send, RETRY.whileBusy, ({ retryAfterS }) => retryAfterS !== undefined, stands)
 
 export const api = {
   listWebhooks: () => req<WebhookInfo[]>('/api/webhooks'),
@@ -821,27 +836,35 @@ export const api = {
     }),
   /* design tokens */
   createTokens: (canvasId: string, tokens: DesignTokenInput[]) =>
-    req<{ results: TokenResult[]; tokens: DesignToken[] }>(`/api/canvases/${canvasId}/tokens`, {
-      method: 'POST',
-      body: JSON.stringify({ tokens }),
-    }),
+    sendWhileBusy(() =>
+      req<{ results: TokenResult[]; tokens: DesignToken[] }>(`/api/canvases/${canvasId}/tokens`, {
+        method: 'POST',
+        body: JSON.stringify({ tokens }),
+      }),
+    ),
   setToken: (canvasId: string, name: string, edit: Omit<TokenEdit, 'name'>) =>
-    req<{ result: TokenResult; tokens: DesignToken[] }>(
-      `/api/canvases/${canvasId}/tokens/${encodeURIComponent(name)}`,
-      {
-        method: 'PUT',
-        body: JSON.stringify(edit),
-      },
+    sendWhileBusy(() =>
+      req<{ result: TokenResult; tokens: DesignToken[] }>(
+        `/api/canvases/${canvasId}/tokens/${encodeURIComponent(name)}`,
+        {
+          method: 'PUT',
+          body: JSON.stringify(edit),
+        },
+      ),
     ),
   setTokenThemes: (canvasId: string, themes: string[], renames: ThemeRename[] = []) =>
-    req<{ themes: string[]; tokens: DesignToken[] }>(`/api/canvases/${canvasId}/token-themes`, {
-      method: 'PUT',
-      body: JSON.stringify({ themes, ...(renames.length ? { renames } : {}) }),
-    }),
+    sendWhileBusy(() =>
+      req<{ themes: string[]; tokens: DesignToken[] }>(`/api/canvases/${canvasId}/token-themes`, {
+        method: 'PUT',
+        body: JSON.stringify({ themes, ...(renames.length ? { renames } : {}) }),
+      }),
+    ),
   deleteToken: (canvasId: string, name: string) =>
-    req<{ ok: boolean; tokens: DesignToken[] }>(`/api/canvases/${canvasId}/tokens/${encodeURIComponent(name)}`, {
-      method: 'DELETE',
-    }),
+    sendWhileBusy(() =>
+      req<{ ok: boolean; tokens: DesignToken[] }>(`/api/canvases/${canvasId}/tokens/${encodeURIComponent(name)}`, {
+        method: 'DELETE',
+      }),
+    ),
   /* design memory */
   setDecisionCapture: (canvasId: string, enabled: boolean) =>
     req(`/api/canvases/${canvasId}/decision-capture`, { method: 'PUT', body: JSON.stringify({ enabled }) }),
@@ -914,17 +937,15 @@ export const api = {
       pages: import('../../shared/types').CanvasPageInfo[]
       frames: Frame[]
     }>(`/api/canvases/${canvasId}/pages/${pageId}/duplicate`, { method: 'POST' }),
-  createFrame: (canvasId: string, input: Partial<Frame> & { name: string }) =>
-    req<Frame>(`/api/canvases/${canvasId}/frames`, {
-      method: 'POST',
-      body: JSON.stringify({
-        pageId:
-          useStore.getState().canvas?.id === canvasId ? (useStore.getState().activePageId ?? undefined) : undefined,
-        ...input,
-        ...(typeof input.html === 'string' ? { html: frameSource(input.html) } : {}),
-        actor: actor(),
-      }),
-    }),
+  createFrame: (canvasId: string, input: Partial<Frame> & { name: string }) => {
+    const body = JSON.stringify({
+      pageId: useStore.getState().canvas?.id === canvasId ? (useStore.getState().activePageId ?? undefined) : undefined,
+      ...input,
+      ...(typeof input.html === 'string' ? { html: frameSource(input.html) } : {}),
+      actor: actor(),
+    })
+    return sendWhileBusy(() => req<Frame>(`/api/canvases/${canvasId}/frames`, { method: 'POST', body }))
+  },
   updateFrame: async (frameId: string, patch: Partial<Frame>, expectedUpdatedAt?: number, after?: Promise<void>) => {
     /* HTML made from a frame whose page this browser has not read (or holds
        stale) would save a blank or old design over the real one */
@@ -942,8 +963,13 @@ export const api = {
       /* `requestId`: an edit sent to the actor whose answer was lost; on a canvas the actor
          writes, the server hands it to the actor under that id, which answers one it already
          committed as committed rather than writing it twice */
-      const save = (requestId?: string) =>
-        patchFrame(frameId, { ...sent, expectedUpdatedAt, actor: actor(), ...(requestId ? { requestId } : {}) })
+      const save = (fields: Partial<Frame>, against = expectedUpdatedAt, requestId?: string) =>
+        patchFrame(frameId, {
+          ...fields,
+          expectedUpdatedAt: against,
+          actor: actor(),
+          ...(requestId ? { requestId } : {}),
+        })
       /* A queued Inspector edit belongs to the canvas where it was typed.
          Capture its source and destination before waiting for the prior write. */
       const canvas = useStore.getState().canvas
@@ -955,7 +981,7 @@ export const api = {
           sent,
           (error, requestId) => {
             console.warn('[canvas actors] direct edit failed; saving through the app', error)
-            return sendUnderRequestId(() => save(requestId))
+            return sendUnderRequestId(() => save(sent, expectedUpdatedAt, requestId))
           },
           expectedUpdatedAt,
         ).catch((error: unknown) => {
@@ -977,7 +1003,11 @@ export const api = {
         const html = sent.html ?? useStore.getState().canvas?.frames.find((frame) => frame.id === frameId)?.html
         return (html === undefined ? edited : { ...edited, html }) as Frame
       }
-      return await save()
+      const madeOn = useStore.getState().canvas?.frames.find((frame) => frame.id === frameId)?.updatedAt
+      const overtaken = watchTheirSaves(frameId, madeOn)
+      return await saveInOrder<Partial<Frame>, Frame>(frameId, sent, expectedUpdatedAt, sendWhileBusy, (fields) =>
+        save(fields, expectedUpdatedAt ?? overtaken()),
+      )
     } finally {
       finish()
       settled()
@@ -1110,12 +1140,14 @@ export const api = {
     req<FrameVersion>(`/api/frames/${frameId}/versions/${versionId}`),
   /* `replaced` is the complete state the server swapped out — the undo copy */
   restoreFrameVersion: (frameId: string, versionId: string) =>
-    req<{ frame: Frame; replaced: Pick<Frame, 'html' | 'width' | 'height'> }>(
-      `/api/frames/${frameId}/versions/${versionId}/restore`,
-      {
-        method: 'POST',
-        body: JSON.stringify({ actor: actor() }),
-      },
+    sendWhileBusy(() =>
+      req<{ frame: Frame; replaced: Pick<Frame, 'html' | 'width' | 'height'> }>(
+        `/api/frames/${frameId}/versions/${versionId}/restore`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ actor: actor() }),
+        },
+      ),
     ),
   sendTaskFeedback: (taskId: string, text: string) =>
     req(`/api/tasks/${taskId}/feedback`, { method: 'POST', body: JSON.stringify({ text, from: getIdentity().name }) }),
@@ -1244,13 +1276,18 @@ export const api = {
       y: number
       elementOrigin?: { x: number; y: number }
     },
-  ) => req<ElementComment>(`/api/frames/${frameId}/comments`, { method: 'POST', body: JSON.stringify(input) }),
+  ) =>
+    sendWhileBusy(() =>
+      req<ElementComment>(`/api/frames/${frameId}/comments`, { method: 'POST', body: JSON.stringify(input) }),
+    ),
   /** the stable id of the element a positional selector names, stamped into the frame if needed */
   ensureElementId: (frameId: string, selector: string, snippet?: string) =>
-    req<{ elementId: string }>(`/api/frames/${frameId}/element-id`, {
-      method: 'POST',
-      body: JSON.stringify({ selector, ...(snippet ? { snippet } : {}) }),
-    }),
+    sendWhileBusy(() =>
+      req<{ elementId: string }>(`/api/frames/${frameId}/element-id`, {
+        method: 'POST',
+        body: JSON.stringify({ selector, ...(snippet ? { snippet } : {}) }),
+      }),
+    ),
   /** a comment pinned to a point on the canvas (world coordinates on a page) rather than to an element */
   addCanvasComment: (
     canvasId: string,
@@ -1267,9 +1304,13 @@ export const api = {
   resolveComment: (commentId: string) => req(`/api/comments/${commentId}/resolve`, { method: 'POST' }),
   /** who a comment on this canvas may @mention: owner, members, workspace members */
   canvasPeople: (canvasId: string) => req<CanvasPerson[]>(`/api/canvases/${canvasId}/people`),
-  /** re-pin a thread (its root or any reply names it) where its pin was dropped */
-  moveComment: (commentId: string, anchor: CommentAnchorInput) =>
-    req<ElementComment>(`/api/comments/${commentId}/anchor`, { method: 'PATCH', body: JSON.stringify(anchor) }),
+  /** re-pin a thread (its root or any reply names it) where its pin was dropped, unless it has moved on (`stands`)
+   *  by the time the server can take it */
+  moveComment: (commentId: string, anchor: CommentAnchorInput, stands: () => boolean) =>
+    sendWhileBusy(
+      () => req<ElementComment>(`/api/comments/${commentId}/anchor`, { method: 'PATCH', body: JSON.stringify(anchor) }),
+      stands,
+    ),
   retryComment: (commentId: string) => req(`/api/comments/${commentId}/retry`, { method: 'POST' }),
   retryTaskFeedback: (feedbackId: string) => req(`/api/feedback/${feedbackId}/retry`, { method: 'POST' }),
   /* automations: scheduled pulls and agent tasks */

@@ -13,9 +13,9 @@ import * as persist from '../db/persist.ts'
 import { isActorCanvas } from '../actorFrames.ts'
 import { ActorUnavailableError, RETRY_AFTER_S, editThroughActor, recoverPropertyVersion } from '../actorBrowserEdits.ts'
 import { FRAME_CHANGED, runCanvasWrite } from '../canvasWrites.ts'
-import { composedHtml } from '../frameCompose.ts'
-import { carriesHtml, frameMeta } from '../frameHtml.ts'
+import { carriesHtml, frameMeta, loadedHtmlLength } from '../frameHtml.ts'
 import { receivedDocument } from '../framePatch.ts'
+import { versionAsShown } from '../frameRestore.ts'
 import { SEND_WHOLE, htmlEdit } from '../../shared/compactSave.ts'
 import { userActor, requireCanvas, requireFrame, versionCheck } from '../middleware/canvasAccess.ts'
 import { loadNewFramePage, loadStackFrames } from '../middleware/canvasLoading.ts'
@@ -33,6 +33,7 @@ export function mountFrameEditRoutes(app: express.Express): void {
     const frame = await runCanvasWrite(req.params.id, {
       type: 'create-frame',
       uploaderId: req.user!.id,
+      browser: true,
       input: {
         name: String(name || 'Frame'),
         pageId,
@@ -180,7 +181,7 @@ export function mountFrameHistoryRoutes(app: express.Express): void {
       done: !!done,
     })
     if (!appended.ok) return res.status(404).json({ error: 'frame not found' })
-    res.json({ ok: true, htmlBytes: appended.frame.html.length })
+    res.json({ ok: true, htmlBytes: loadedHtmlLength(appended.frame) })
   })
 
   app.delete('/api/frames/:id', async (req, res) => {
@@ -219,14 +220,7 @@ export function mountFrameHistoryRoutes(app: express.Express): void {
     if (!frame) return
     const version = await persist.getFrameVersion(req.params.id, req.params.versionId)
     if (!version) return res.status(404).json({ error: 'version not found' })
-    /* an older version can hold instances made from an earlier revision of their component */
-    await store.loadRevisions(frame.canvasId)
-    /* a preview is shown as a document of its own: the canvas's styles as they are now
-       (a version keeps the frame's source, not what the canvas supplied then) */
-    /* stored as a frame's row is, its instances as references: rendered from the components
-       as they are now, like the styles */
-    const html = store.wakeHtml(frame.canvasId, version.html, frame.id)
-    res.json({ ...version, html: composedHtml(frame.canvasId, html) })
+    res.json({ ...version, html: await versionAsShown(frame, version.html) })
   })
 
   app.post('/api/frames/:id/versions/:versionId/restore', async (req, res) => {

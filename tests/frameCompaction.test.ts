@@ -275,6 +275,31 @@ describe('a large frame edited again', () => {
     }
   })
 
+  it('leaves a design replaced whole to the worker, not written out to be compared', async () => {
+    const wide = { ...def, template: def.template.replace('<button ', `<button class="${'wide '.repeat(90)}" `) }
+    restFramesThrough(() => [wide])
+    saveComponent('canvas', wide, true)
+    const conversions = countConversions()
+    const written: string[] = []
+    const stop = onOperation({ begin: ({ name }) => written.push(name), end: () => {} })
+    try {
+      const { view, map } = wakingMap(source, [wide], 'replaced')
+      const frame: Frame = { ...large('replaced'), html: view }
+      keepFrameMap(frame, map)
+      expect(standingMap(frame)).toBeDefined()
+      forgetView(frame)
+      frame.html = view.replace('Before', 'After')
+      saveFrame(frame, true)
+      await settleWrites(() => frame)
+      expect(lastRow()).toBe(source.replace('Before', 'After'))
+      expect(conversions).toHaveBeenCalledTimes(1)
+      expect(written).not.toContain('write out frame replaced')
+    } finally {
+      stop()
+      restFramesThrough(() => [def])
+    }
+  })
+
   it('holds a map no longer than the page it is of', () => {
     const frame = { ...large('left'), html: wakingHtml(source, [def], 'left') }
     keepFrameMap(frame, wakingMap(source, [def], 'left').map)

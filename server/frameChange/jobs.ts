@@ -1,0 +1,27 @@
+import type { WorkerReply } from '../workerOperation.ts'
+import { editFrame } from './editFrame.ts'
+import { restoreFrame, showVersion } from './restoreFrame.ts'
+import { restyleFrames } from './restyleFrames.ts'
+import { reviewFrame } from './reviewFrame.ts'
+import { holdsElement, stampElement, stampElements } from './stampElement.ts'
+import { streamFrame } from './streamFrame.ts'
+
+/** The heavy work on frame HTML: plain functions of their input, run on a worker (run.ts). A new kind of work is
+ *  a function here, not a worker file of its own. */
+export const jobs = {
+  editFrame,
+  holdsElement,
+  restoreFrame,
+  restyleFrames,
+  reviewFrame,
+  showVersion,
+  stampElement,
+  stampElements,
+  streamFrame,
+} satisfies Record<string, (input: never) => WorkerReply<unknown>>
+
+type Jobs = typeof jobs
+export type JobName = keyof Jobs
+export type JobInput<Name extends JobName> = Parameters<Jobs[Name]>[0]
+/** What a job that ran to its end answers. */
+export type JobOutput<Name extends JobName> = Extract<ReturnType<Jobs[Name]>, { ok: true }>['output']

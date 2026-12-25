@@ -41,6 +41,23 @@ import { releaseMains, takeComponentIssues, prepareWrite, recordPrepared, assign
 import { propagateFromFrameWrite } from './propagation.ts'
 import { finishStream } from './streams.ts'
 
+/** An edit prepared ahead, on a worker or from what it changes, to be committed as it stands. */
+export interface PreparedEdit {
+  prepared: PreparedHtml
+  /** definitions the preparation wrote, in order */
+  saved: ComponentDef[]
+  /** the document, when it shows icons Doop serves its copies of */
+  icons?: string
+}
+
+/** File what the preparation of an edit found and wrote, just before the edit itself. */
+export function takePrepared(canvasId: string, frameId: string, by: string, { prepared, saved, icons }: PreparedEdit) {
+  for (const def of saved) store.saveComponent(canvasId, def)
+  if (icons) warmHostedIcons(icons)
+  recordPrepared(canvasId, frameId, by, prepared)
+  return prepared
+}
+
 export const createFrame = atomic(function createFrame(
   canvasId: string,
   input: {
@@ -69,9 +86,13 @@ export const createFrame = atomic(function createFrame(
     unloaded?: boolean
     /** canvas-actors: one frame of a page copy, whose one activity line is the page's */
     copied?: boolean
+    /** its document, prepared on a worker and checked immediately before this call */
+    preparedEdit?: PreparedEdit
   } = {},
 ): Frame | undefined {
-  if (input.html !== undefined && !opts.adopted) {
+  if (opts.preparedEdit) {
+    input = { ...input, html: takePrepared(canvasId, '', actor.name, opts.preparedEdit).html }
+  } else if (input.html !== undefined && !opts.adopted) {
     /* no id yet: a main marker arriving in a new frame is a copy of that main */
     const prepared = prepareWrite(canvasId, '', repairEscapedHtml(input.html), '', actor.name, [], {
       refuseUnclosed: actor.kind === 'agent',
@@ -115,7 +136,7 @@ export const createFrame = atomic(function createFrame(
  *  `<doop-use>` open: an agent's whole write. A frame mid-stream holds its stream's waiting tags:
  *  the streaming agent's own edit of it is not whole (its next chunks close them), another
  *  agent's is refused outright unless it replaces the design (set_frame_html). */
-function refusesUnclosed(frameId: string, actor: Actor, replace: boolean): boolean {
+export function refusesUnclosed(frameId: string, actor: Actor, replace: boolean): boolean {
   if (actor.kind !== 'agent') return false
   const stream = memoryStreams.stream(frameId)
   if (!stream || replace) return true
@@ -141,8 +162,8 @@ export const updateFrame = atomic(function updateFrame(
   actor: Actor,
   opts: {
     replace?: boolean
-    /** Local edit matched and prepared on a worker, revalidated immediately before this call. */
-    preparedEdit?: { prepared: PreparedHtml; saved: ComponentDef[]; icons?: string }
+    /** its HTML, prepared ahead and checked immediately before this call */
+    preparedEdit?: PreparedEdit
     /** An actor commit, or a server property edit with its row and history already stored. */
     adopted?: { updatedAt: number; stored?: boolean; property?: boolean }
   } = {},
@@ -153,10 +174,7 @@ export const updateFrame = atomic(function updateFrame(
   let changedComponents: ComponentDef[] = []
   let map: FrameMap | undefined
   if (opts.preparedEdit) {
-    const { prepared, saved, icons } = opts.preparedEdit
-    for (const def of saved) store.saveComponent(before.canvasId, def)
-    if (icons) warmHostedIcons(icons)
-    recordPrepared(before.canvasId, frameId, actor.name, prepared)
+    const prepared = takePrepared(before.canvasId, frameId, actor.name, opts.preparedEdit)
     patch = { ...patch, html: prepared.html }
     changedComponents = prepared.changed
     map = prepared.map

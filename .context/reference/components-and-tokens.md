@@ -118,8 +118,11 @@ page: [INDEX.md](INDEX.md).
   its subject, when it is anchored to the component (a state, a script-added element), and left out
   as `css_not_kept` when not (`extractComponentCss`'s `own`, `sortUnmatched`, #517). Tests: `componentCssEscapes.fast.test.ts`,
   the state and script-added cases in `componentTools.chrome.test.ts`.
-- Rewriting a main (`update_component` html, `updateComponentIn`): `alignParts` carries old part keys
-  onto the new markup where tag and place line up, then `carryBindings` gives an element that took an
+- Rewriting a main (`update_component` html, `updateComponentIn`): `alignParts` reserves explicit part
+  keys first. A slot with a nonempty name unique in both templates keeps its unclaimed key across
+  moves and changes of tag, so each instance keeps its fill. Nested instances own their own slots.
+  Other elements match by tag and place, including renamed or ambiguous slots. See
+  `componentPartKeys.test.ts`. Then `carryBindings` gives an element that took an
   old key and has no `data-doop-prop` of its own the old element's bindings back (create's inferred
   ones included), unless the new markup binds that prop elsewhere, `props` is passed without it, or the
   text binding would land on an element that now holds elements. `data-doop-prop=""` binds nothing
@@ -309,4 +312,4 @@ page: [INDEX.md](INDEX.md).
   tokens before the first frame and keeps `save_decision` for the why behind a choice (never a copy
   of the values); `FRAME_STYLES` says to use `var(--…)` and never a frame's own `:root` palette;
   `COMPONENTS` says mains nest `<doop-use>` and the repetition rule holds inside them; the review
-  checklist has a Reuse item. Tests: `frameStyleGuidance.fast.test.ts`, `tokenComponentGuidance.fast.test.ts`.
+  checklist has a Reuse item. Test: `tokenComponentGuidance.fast.test.ts`.

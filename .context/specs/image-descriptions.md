@@ -91,6 +91,5 @@ frame summaries, human-facing descriptions and re-describing crops/recolors are 
 
 ## Validation
 
-Routing and queue regressions are covered by `imageDescriptions.test.ts`; migration coverage in
-`imageDescriptionsMigration.test.ts` verifies that old assets cannot trigger billing while new
-uploads start eligible. MCP, settings and provider tests cover the model labels and agent context.
+Routing and queue regressions are covered by `imageDescriptions.test.ts`. MCP, settings and provider
+tests cover the model labels and agent context.

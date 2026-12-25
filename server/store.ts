@@ -21,6 +21,7 @@ import { MAX_GUIDES } from '../shared/guides.ts'
 import { remapFrameTargets } from '../shared/prototype.ts'
 import { withoutImportIdentity } from './communityOrigins.ts'
 import {
+  findComponent,
   markRenderRev,
   MAX_COMPONENT_HISTORY,
   rendersSame,
@@ -67,6 +68,7 @@ import { noteRefsUnknown, refsHtmlLoaded } from './actorRefs.ts'
 import { env } from './env.ts'
 import { sameDefinitions } from './actorRender.ts'
 import { framePool, TURN_TIMEOUT_MS } from './frameThread.ts'
+import { writtenFrames } from './writeOut.ts'
 import type preparePageFrame from './pageFrameWorker.ts'
 import { needsWaking, wakeFrame, readsKeptRevisions, type ReadIds, type WakeReport } from './frameRest.ts'
 import { forgetCounts } from './componentUsage.ts'
@@ -777,8 +779,8 @@ class Store {
   }
 
   /** Publish the view and its verification together. A write wins while the
-   * worker runs. A component edit leaves the frame asleep for loadPages to
-   * read again against the new definitions. */
+   * worker runs. If a component it read changed, leave the frame asleep
+   * for loadPages to read again against the new definitions. */
   private async takeStoredHtml(frame: Frame, stored: string) {
     const { canvasId, id, updatedAt } = frame
     const defs = this.getComponents(canvasId)
@@ -789,20 +791,26 @@ class Store {
     }
 
     const snapshot = [...defs]
+    const withHistory = readsKeptRevisions(stored, snapshot)
     const prepared = await pageFramesPool.run(
       {
         canvasId,
         id,
         stored,
         limits: { maxChars: env.DOOP_WORK_BUDGET_PARSE_MB * 1024 * 1024, maxMs: env.DOOP_WORK_BUDGET_MS },
-        defs: readsKeptRevisions(stored, snapshot)
-          ? snapshot
-          : snapshot.map((def) => ({ ...wireComponent(def), history: [] })),
+        defs: withHistory ? snapshot : snapshot.map((def) => ({ ...wireComponent(def), history: [] })),
       },
       { signal: AbortSignal.timeout(TURN_TIMEOUT_MS) },
     )
     if (this.getFrame(id) !== frame || htmlLoaded(frame) || frame.updatedAt !== updatedAt) return
-    if (!sameDefinitions(this.getComponents(canvasId), snapshot)) return
+    const current = this.getComponents(canvasId)
+    if (!sameDefinitions(current, snapshot)) {
+      // A hollow definition can change whether the worker receives history.
+      if (!prepared.lookups || withHistory !== readsKeptRevisions(stored, current)) return
+      // Replay even missed and nested lookups. Exact id wins over name, so
+      // this also covers the id-only lookups for earlier revisions.
+      for (const ref of prepared.lookups) if (findComponent(current, ref) !== findComponent(snapshot, ref)) return
+    }
     for (const [reason, componentId] of prepared.notices) reportRender(canvasId, id, reason, componentId)
     setHtml(frame, prepared.view ?? stored)
     refsHtmlLoaded(frame)
@@ -1339,12 +1347,13 @@ class Store {
     if (!source) return undefined
     /* the copy keeps the components' earlier revisions */
     await this.loadRevisions(id)
+    const written = await writtenFrames(id, () => source.frames)
     const now = Date.now()
     const canvasId = nanoid(10)
     const sourceFrames = options.community ? source.frames.filter((frame) => !frame.demo) : source.frames
     const frameIds = new Map(sourceFrames.map((frame) => [frame.id, nanoid(10)]))
     /* the copies share one createdAt, so each keeps its place in the stack */
-    const frames = sourceFrames.map((frame) => ({
+    const frames = sourceFrames.map(written.whole).map((frame) => ({
       ...frame,
       id: frameIds.get(frame.id)!,
       html: remapFrameTargets(options.community ? withoutImportIdentity(frame.html) : frame.html, frameIds),
@@ -1477,6 +1486,7 @@ class Store {
   async copyPage(canvasId: string, pageId: string, by: string): Promise<PageCopy | undefined> {
     const canvas = await this.loadPages(canvasId, [pageId])
     if (!canvas) return undefined
+    const written = await writtenFrames(canvasId, () => pageFrames(canvas, pageId))
     const plan = this.planPageCopy(canvasId, pageId)
     if (!plan) return undefined
     const { source, page, frameIds, guides } = plan
@@ -1486,7 +1496,7 @@ class Store {
     /* a canvas on an actor has its pages copied there (server/actorHostCommands.ts) */
     if (canvas.frameStore === 'actor') throw new PageCopyHostError(canvasId)
     /* links within the page follow the copy; links to other pages stay */
-    const frames: Frame[] = sourceFrames.map((frame) => ({
+    const frames: Frame[] = sourceFrames.map(written.whole).map((frame) => ({
       ...frame,
       id: frameIds.get(frame.id)!,
       html: remapFrameTargets(frame.html, frameIds),

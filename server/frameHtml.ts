@@ -6,6 +6,8 @@ import type { SourceHtml } from '../shared/frameHtml.ts'
 import type { FrameMap } from '../shared/frameMap.ts'
 import { RenderCache } from '../shared/renderCache.ts'
 import type { Frame, WireFrame } from '../shared/types.ts'
+import { currentOperation } from './workBudget.ts'
+import { noteWriteOut } from './writeOutGuard.ts'
 
 /**
  * A frame's `html` is the one field the server does not keep for every
@@ -139,7 +141,7 @@ export function setResidentSource(
     views.read(key, () => {
       const html = render(entry)
       if (typeof entry.size === 'number') entry.size = entry.digest ? htmlOverview(html) : html.length
-      return html
+      return noteWriteOut(html, currentOperation()?.name)
     })
   readers.set(get, entry)
   Object.defineProperty(frame, 'html', {
@@ -172,13 +174,19 @@ function keepView(key: symbol, html: string) {
   largeViews.read(key, () => html)
 }
 
+/** The frame's HTML as a worker wrote it out, for whoever reads it next. */
+export function keepWrittenHtml(frame: Frame, html: string) {
+  const large = largeReader(frame)
+  if (large) keepView(large.key, html)
+}
+
 /** Let go of the HTML of a loaded frame that `render` writes out again to the character. Answers
  *  what reads it from now on: the frame's `html`, and its map. */
 export function setRenderedHtml(frame: Frame, html: string, render: () => string): () => string {
   forgetView(frame)
   const key = Symbol()
   keepView(key, html)
-  const get = () => largeViews.read(key, render)
+  const get = () => largeViews.read(key, () => noteWriteOut(render(), currentOperation()?.name))
   largeReaders.set(get, { key, overview: htmlOverview(html), instances: instanceCounts(html) })
   Object.defineProperty(frame, 'html', {
     enumerable: true,
@@ -194,6 +202,19 @@ export function setRenderedHtml(frame: Frame, html: string, render: () => string
 function largeReader(frame: Pick<WireFrame, 'html'>) {
   const get = Object.getOwnPropertyDescriptor(frame, 'html')?.get
   return get && largeReaders.get(get)
+}
+
+/** Is the frame's HTML in memory, or short enough to write out for whoever asks? */
+export function htmlAtHand(frame: Frame, longest: number): boolean {
+  if (loadedHtmlLength(frame) <= longest) return true
+  const compact = resident(frame)
+  return compact ? views.has(compact.key) : renderedAtHand(Object.getOwnPropertyDescriptor(frame, 'html')?.get, longest)
+}
+
+/** The same of what `read` writes out (`setRenderedHtml`), which its frame may have moved on from. */
+export function renderedAtHand(read: (() => string) | undefined, longest: number): boolean {
+  const large = read && largeReaders.get(read)
+  return !large || large.overview.length <= longest || largeViews.has(large.key)
 }
 
 /** How many instances of each component a frame shows, nested ones included. */
@@ -232,8 +253,9 @@ export function htmlLoaded(frame: Frame): boolean {
   return descriptor !== undefined && ('value' in descriptor || rendersOnRead(frame))
 }
 
-/** Is the frame held as its references, small or large, its HTML written out when it is read? */
-function rendersOnRead(frame: Pick<WireFrame, 'html'>): boolean {
+/** Is the frame held as its references, small or large, its HTML written out when it is read? What
+ *  reads many of those at once has them written out first (server/writeOut.ts). */
+export function rendersOnRead(frame: Pick<WireFrame, 'html'>): boolean {
   return !!resident(frame) || !!largeReader(frame)
 }
 

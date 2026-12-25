@@ -47,8 +47,8 @@ export function withEscapeNote<T extends { content: { type: 'text' | 'image'; [k
 }
 
 /** What a frame write could not do with components. */
-export function withComponentNotes<T extends ToolContent>(result: T, frame: Frame, options?: { review?: boolean }): T {
-  return withNotesFirst(result, componentWriteNotes(frame, options))
+export function withComponentNotes<T extends ToolContent>(result: T, frame: Frame): T {
+  return withNotesFirst(result, componentWriteNotes(frame))
 }
 
 /** What fit_to_content did, right after the result's data: it says what the frame's size now is. */

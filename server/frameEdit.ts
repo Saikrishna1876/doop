@@ -1,110 +1,190 @@
-import { isDeepStrictEqual } from 'node:util'
 import { repairEscapedHtml } from '../shared/escapedHtml.ts'
-import type { Frame } from '../shared/types.ts'
-import type { EditFrameHtmlCommand, EditFrameHtmlResult, WriteFrameCommand } from './canvasWrites.ts'
-import { sameDefinitions } from './actorRender.ts'
-import { isActorCanvas } from './actorCanvasRegistry.ts'
-import { canvasSupplies } from './canvasFaces.ts'
-import { streamState } from './actions/playback.ts'
-import { updateFrame } from './actions/frames.ts'
-import type editFrame from './editFrameWorker.ts'
-import { loadedHtmlLength } from './frameHtml.ts'
+import { newInlineData, type InlineData, type Surface } from '../shared/inlineData.ts'
+import type { Actor, Canvas, Frame } from '../shared/types.ts'
+import { refusesUnclosed, updateFrame, type PreparedEdit } from './actions/frames.ts'
+import type {
+  CreateFrameCommand,
+  EditFrameHtmlCommand,
+  EditFrameHtmlResult,
+  InlineRefusal,
+  WriteFrameCommand,
+} from './canvasWrites.ts'
+import { answered } from './frameChange/answers.ts'
+import { changeFrames, type Basis } from './frameChange/change.ts'
+import type { EditInput } from './frameChange/editFrame.ts'
+import type { JobOutput } from './frameChange/jobs.ts'
+import type { Lane } from './frameChange/run.ts'
+import { isLarge } from './frameChange/size.ts'
+import { mapAtHand } from './frameMaps.ts'
 import { editAgentFrame, patchFrame } from './framePatch.ts'
-import { frameThread, WORKER_THRESHOLD } from './frameThread.ts'
+import { frameSnapshots } from './frameSnapshot.ts'
 import { describeInlineData } from './inlineData.ts'
 import { store } from './store.ts'
-import { chargeWorkerWork, currentOperation, noteCanvas, WorkBudgetError } from './workBudget.ts'
+import { noteCanvas } from './workBudget.ts'
 import { WriteRefusedError } from './writeRefusal.ts'
 
-type Input = Parameters<typeof editFrame>[0]
-type Reply = ReturnType<typeof editFrame>
-type Result = NonNullable<Extract<Reply, { ok: true }>['output']>
-const worker = new URL('./editFrameWorker.ts', import.meta.url)
-const render = frameThread<Input, Reply>(worker)
-// A burst of agent edits must not hold up a browser typing into another frame.
-const save = frameThread<Input, Reply>(worker)
+/**
+ * Writes of a frame's whole HTML and find-and-replace edits in it, prepared where they cost least. A small one is
+ * prepared here, by the actions themselves (`here`). A large frame of which little changes is prepared here too, from
+ * what changes (server/framePatch.ts). Anything else goes to a worker (server/frameChange/), and is worked out there
+ * again when the canvas changed meanwhile.
+ */
 
-export function editWithWorker(
-  frame: Frame,
-  command: EditFrameHtmlCommand,
-  local: () => EditFrameHtmlResult,
-): EditFrameHtmlResult | Promise<EditFrameHtmlResult> {
-  const { frameId, actor, find, replace } = command
-  const change = { find, replace, agent: actor.kind === 'agent' }
-  return prepare<EditFrameHtmlResult>(frame, actor.name, change, local, (output) => {
-    if (!output.ok) {
-      if (output.inline) return { ok: false, inline: describeInlineData(output.inline, command.inline)! }
-      return output
-    }
-    const written = updateFrame(frameId, {}, actor, { preparedEdit: output })
-    return written ? { ok: true, frame: written } : { ok: false, missing: true }
-  })
+type Edited = NonNullable<JobOutput<'editFrame'>['edited']>
+/** why an edit was not made: its text was not there to replace, or it adds inline data */
+type Refused = Exclude<Edited, { ok: true } | { refused: string }>
+
+interface Rewrite<Result> {
+  canvasId: string
+  /** left out for a frame that is not made yet */
+  frame?: Frame
+  change: EditInput['change']
+  actor: Actor
+  lane: Lane
+  /** a deliberate whole-document write, which may replace a design another agent streams */
+  replace?: boolean
+  /** all of it on this thread, for a document small enough */
+  here: () => Result
+  commit: (edit: PreparedEdit) => Result
+  refused: (why: Refused) => Result
+  gone: () => Result
+  /** throws where the write must not be made over a newer frame */
+  overtaken?: () => void
 }
 
+/** The frame as saved, why it was not, or nothing where there is no such frame or canvas. */
+export type SavedFrame = Frame | InlineRefusal | undefined
+
+/** A whole document in place of a frame's. `commit` saves it, prepared or (left out) still to be. */
 export function saveWithWorker(
   frame: Frame,
   command: WriteFrameCommand,
-  commit: (prepared?: Extract<Result, { ok: true }>) => Frame | undefined,
-) {
-  const incoming = command.patch.html
-  if (incoming === undefined) return commit()
-  return prepare(frame, command.actor.name, { incoming }, commit, (output) => {
-    if (!output.ok) throw new Error('Unexpected match result for a whole document')
-    return commit(output)
+  commit: (edit?: PreparedEdit) => Frame | undefined,
+  { here = commit, overtaken }: { here?: () => SavedFrame; overtaken?: () => void } = {},
+): SavedFrame | Promise<SavedFrame> {
+  const { patch, actor, inline, browser, replace } = command
+  if (patch.html === undefined) return commit()
+  return rewrite<SavedFrame>({
+    canvasId: frame.canvasId,
+    frame,
+    change: { incoming: patch.html, inline },
+    actor,
+    lane: browser ? 'editor' : 'agent',
+    replace,
+    here,
+    commit,
+    refused: ({ inline: found }) => inlineRefusal(found, inline),
+    gone: () => undefined,
+    overtaken,
   })
 }
 
-/** Prepare expensive edits on private inputs. A stream needs the live writer's
- * ownership checks. A library lookup or external main needs the store. */
-function prepare<T>(
-  frame: Frame,
-  by: string,
-  change: Input['change'],
-  local: () => T,
-  commit: (output: Exclude<Result, { refused: string }>) => T,
-  retry = true,
-): T | Promise<T> {
-  const { canvasId, id: frameId } = frame
-  const canvas = store.getCanvas(canvasId)
-  const size = 'incoming' in change ? change.incoming.length : Math.max(change.find.length, change.replace.length)
-  if (!canvas || streamState(frameId) || Math.max(loadedHtmlLength(frame), size) < WORKER_THRESHOLD) return local()
-
-  noteCanvas(canvasId)
-  const incoming = 'incoming' in change ? change.incoming : editAgentFrame(frame, change.find, change.replace)
-  const refuseUnclosed = 'agent' in change && change.agent
-  const patched =
-    incoming !== undefined && patchFrame(canvas, frame, repairEscapedHtml(incoming), by, { refuseUnclosed })
-  if (patched) return commit({ ok: true, saved: [], icons: undefined, ...patched })
-  const html = frame.html
-  const stamp = frame.updatedAt
-  const defs = [...(canvas.components ?? [])]
-  const supplies = structuredClone(canvasSupplies(canvas))
-  const run = 'incoming' in change ? save : render
-  return run({ canvasId, frameId, html, by, change, defs, supplies }).then((reply): T | Promise<T> => {
-    chargeWorkerWork(reply)
-    if (!reply.ok) {
-      if (reply.reason) throw new WorkBudgetError(currentOperation()?.name ?? 'edit frame HTML', canvasId, reply.reason)
-      throw new Error(reply.message)
-    }
-    if (isActorCanvas(canvasId) || store.getCanvas(canvasId)?.frameStore === 'actor')
-      throw new Error('Canvas moved to an actor during frame edit')
-    const current = store.getFrame(frameId)
-    if (!current || current.canvasId !== canvasId || store.getCanvas(canvasId) !== canvas || streamState(frameId))
-      return local()
-    // A whole document cannot be rematched against a different version. Recheck the save immediately.
-    if ('incoming' in change && (current !== frame || frame.updatedAt !== stamp)) return local()
-    // A rerender can change HTML without advancing updatedAt. Refusals go stale too.
-    if (
-      current !== frame ||
-      frame.updatedAt !== stamp ||
-      frame.html !== html ||
-      !sameDefinitions(canvas.components ?? [], defs) ||
-      !isDeepStrictEqual(canvasSupplies(canvas), supplies)
-    )
-      return retry ? prepare(current, by, change, local, commit, false) : local()
-    const output = reply.output
-    if (!output) return local()
-    if ('refused' in output) throw new WriteRefusedError(output.refused)
-    return commit(output)
+/** A new frame with its document. */
+export function createWithWorker(
+  canvasId: string,
+  { input, actor, inline, browser }: CreateFrameCommand,
+  commit: (edit?: PreparedEdit) => Frame | undefined,
+): SavedFrame | Promise<SavedFrame> {
+  if (!input.html) return commit()
+  return rewrite<SavedFrame>({
+    canvasId,
+    change: { incoming: input.html, inline },
+    actor,
+    lane: browser ? 'editor' : 'agent',
+    here: commit,
+    commit,
+    refused: ({ inline: found }) => inlineRefusal(found, inline),
+    gone: () => undefined,
   })
+}
+
+export function editWithWorker(
+  frame: Frame,
+  { frameId, actor, find, replace, inline }: EditFrameHtmlCommand,
+  here: () => EditFrameHtmlResult,
+): EditFrameHtmlResult | Promise<EditFrameHtmlResult> {
+  return rewrite<EditFrameHtmlResult>({
+    canvasId: frame.canvasId,
+    frame,
+    change: { find, replace },
+    actor,
+    lane: 'agent',
+    here,
+    commit(preparedEdit) {
+      const written = updateFrame(frameId, {}, actor, { preparedEdit })
+      return written ? { ok: true, frame: written } : { ok: false, missing: true }
+    },
+    refused: ({ problem, inline: found }) => (problem ? { ok: false, problem } : inlineRefusal(found, inline)),
+    gone: () => ({ ok: false, missing: true }),
+  })
+}
+
+function inlineRefusal(found: readonly InlineData[] | undefined, surface: Surface | undefined): InlineRefusal {
+  const inline = found && describeInlineData(found, surface)
+  if (!inline) throw new Error('An edit was refused without a reason')
+  return { ok: false, inline }
+}
+
+function rewrite<Result>(write: Rewrite<Result>): Result | Promise<Result> {
+  const { canvasId, frame, actor, change } = write
+  const canvas = store.getCanvas(canvasId)
+  const texts = 'find' in change ? [change.find, change.replace] : [change.incoming]
+  if (!canvas || !isLarge(canvas, frame, texts)) return write.here()
+  noteCanvas(canvasId)
+  /* also throws for a write that must wait for another agent's stream */
+  const refuseUnclosed = () => refusesUnclosed(frame?.id ?? '', actor, write.replace === true)
+  const patched = frame && mapAtHand(frame) && patchedEdit(canvas, frame, change, actor, refuseUnclosed())
+  if (patched) return write.commit(patched)
+  return changeFrames<'editFrame', Result>({
+    canvasId,
+    frameId: frame?.id,
+    job: 'editFrame',
+    lane: write.lane,
+    input: (basis) => editInput(basis, change, actor.name, refuseUnclosed()),
+    complete: ({ needs }, input) => needs && answered(input, needs),
+    commit({ edited }) {
+      if (!edited) throw new Error('A frame edit was committed before it was complete')
+      if (!edited.ok) {
+        if ('refused' in edited) throw new WriteRefusedError(edited.refused)
+        return write.refused(edited)
+      }
+      return write.commit(edited)
+    },
+    gone: write.gone,
+    overtaken: write.overtaken,
+  })
+}
+
+/** The write prepared from what it changes, where that is little of the frame. */
+function patchedEdit(
+  canvas: Canvas,
+  frame: Frame,
+  change: EditInput['change'],
+  actor: Actor,
+  refuseUnclosed: boolean,
+): PreparedEdit | undefined {
+  const incoming = 'find' in change ? editAgentFrame(frame, change.find, change.replace) : change.incoming
+  if (incoming === undefined) return undefined
+  /* whether the frame held it already takes every form of the frame to tell */
+  if ('incoming' in change && change.inline && newInlineData(incoming).length) return undefined
+  const patched = patchFrame(canvas, frame, repairEscapedHtml(incoming), actor.name, { refuseUnclosed })
+  return patched && { saved: [], ...patched }
+}
+
+function editInput(
+  { canvas, frame, defs, supplies }: Basis,
+  change: EditInput['change'],
+  by: string,
+  refuseUnclosed: boolean,
+): EditInput {
+  return {
+    canvasId: canvas.id,
+    frameId: frame?.id ?? '',
+    document: frame ? frameSnapshots()(frame) : { html: '' },
+    by,
+    change,
+    refuseUnclosed,
+    defs,
+    supplies,
+  }
 }

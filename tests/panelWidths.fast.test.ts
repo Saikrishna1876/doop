@@ -62,4 +62,43 @@ describe('fitPanelWidths', () => {
     const resized = fitPanelWidths({ ...base, saved: { layers: squeezed.layersMax, agents: squeezed.agents } })
     expect(resized).toMatchObject({ layers: 286, agents: 306 })
   })
+
+  it('leaves positive canvas room at 640px for each lone panel and restores saved widths at wide', () => {
+    const saved = { layers: 360, agents: 380 }
+    const snapshot = { ...saved }
+
+    // 640px floating with only Layers open (fixed left 70 + right 64 = 134)
+    const narrowLayers = fitPanelWidths({
+      saved,
+      viewport: 640,
+      reserved: 134,
+      layersOpen: true,
+      agentsOpen: false,
+    })
+    expect(narrowLayers.layers).toBeGreaterThanOrEqual(LAYERS_MIN)
+    expect(640 - (14 + narrowLayers.layers + 12 + 40 + 16) - 64).toBeGreaterThan(200)
+
+    // 640px floating with only Agents open (fixed left 70 + right 74 = 144)
+    const narrowAgents = fitPanelWidths({
+      saved,
+      viewport: 640,
+      reserved: 144,
+      layersOpen: false,
+      agentsOpen: true,
+    })
+    expect(narrowAgents.agents).toBeGreaterThanOrEqual(AGENTS_MIN)
+    expect(640 - 70 - (14 + narrowAgents.agents + 10 + 40 + 10)).toBeGreaterThan(200)
+
+    // Saved wide widths were never mutated and restore cleanly when returning to 1440px
+    expect(saved).toEqual(snapshot)
+    expect(
+      fitPanelWidths({
+        saved,
+        viewport: 1440,
+        reserved: 408,
+        layersOpen: true,
+        agentsOpen: true,
+      }),
+    ).toMatchObject({ layers: 360, agents: 380 })
+  })
 })

@@ -73,7 +73,8 @@ import { parseRunnerPick } from '../../shared/agentRunner.ts'
 import { byStack } from '../../shared/frameStack.ts'
 import { normalizeFrameFields } from '../../shared/frameFields.ts'
 import { htmlLoaded, residentSource, unloadHtml } from '../frameHtml.ts'
-import { MAX_PARSE_HERE, frameMapOf, keepFrameMap, standingMap } from '../frameMaps.ts'
+import { writtenFrames, type WrittenFrames } from '../writeOut.ts'
+import { MAX_PARSE_HERE, frameMapOf, keepFrameMap, mapAtHand, standingMap } from '../frameMaps.ts'
 import { describedStill, filedOutline, keepOutline, outlineToFile, type FrameOutline } from '../storedText.ts'
 import { fileOutline, outlineColumns, outlineMovedTo, writeOutlined } from './writes/frameOutline.ts'
 import { definitionSerial } from '../frameRest.ts'
@@ -1007,11 +1008,15 @@ export function saveFrame(f: Frame, immediate = false) {
  *  so a save made meanwhile is written too rather than left to its own turn. */
 async function writeFrameRow(f: Frame, mustLand: boolean): Promise<void> {
   const onActor = isActorCanvas(f.canvasId)
+  let written: WrittenFrames | undefined
   /* a reference needs its definition's row: the canvas's queued component writes go first,
      and the frame is read once they have landed, as it stands then */
   if (!onActor && componentsOf?.(f.canvasId)?.length) {
     const before = frameQueue.generation(f.id)
     await pendingComponentWrites(f.canvasId)
+    /* a large frame held as references its row cannot store as they are. A component change can
+       leave a whole canvas of them, all saved at once: a worker writes them out */
+    if (standingMap(f) && !restingAlready(f)) written = await writtenFrames(f.canvasId, () => [f])
     /* A delete and a later save under the same id must not revive this frame. */
     if (!componentsOf(f.canvasId) || (before && !frameWritePending(f.id))) return
     if (!mustLand && frameQueue.generation(f.id) !== before) return
@@ -1020,7 +1025,7 @@ async function writeFrameRow(f: Frame, mustLand: boolean): Promise<void> {
   /* canvas-actors: the row carries everything but the HTML, which lives on the actor; a frame
      whose page is out of memory (an actor canvas's feeder files its fields alone) is never read */
   const standing = onActor ? undefined : restingAlready(f)
-  const html = standing || (onActor && !htmlLoaded(f)) ? undefined : f.html
+  const html = standing || (onActor && !htmlLoaded(f)) ? undefined : (written?.whole(f) ?? f).html
   // Capture the fields and the document together, before any worker wait.
   const row = frameRow(f, '')
   const prior = frameMapOf(f)
@@ -1028,7 +1033,8 @@ async function writeFrameRow(f: Frame, mustLand: boolean): Promise<void> {
     ? { html: '' }
     : standing
       ? { html: standing.source, map: standing }
-      : atRest(f.canvasId, html ?? '', prior)
+      : /* of a design replaced whole, the map alone may be left: it is not written out to be compared */
+        atRest(f.canvasId, html ?? '', mapAtHand(f) ? prior : undefined)
   if (resting instanceof Promise) {
     resting = await resting
     if (!componentsOf?.(f.canvasId) || isActorCanvas(f.canvasId)) return

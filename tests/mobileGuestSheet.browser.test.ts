@@ -84,7 +84,7 @@ describe.skipIf(!findBrowserPath())('shared canvas guest authentication', () => 
 
   it('keeps the entered fields and verification result across rotation, canvas shortcuts and a signed-out session check', async () => {
     const page = await pages.open()
-    await page.setViewport({ width: 820, height: 1080 })
+    await page.setViewport({ width: 820, height: 1080, isMobile: true, hasTouch: true })
     await page.goto(url)
     await page.locator('#guest-account-actions button::-p-text(Sign up)').click()
     await page.type('[autocomplete="name"]', 'Reader')
@@ -97,7 +97,7 @@ describe.skipIf(!findBrowserPath())('shared canvas guest authentication', () => 
     await page.keyboard.press('k')
     await page.keyboard.up('Control')
     expect(await page.$$('[role="dialog"]')).toHaveLength(1)
-    await page.setViewport({ width: 1080, height: 820 })
+    await page.setViewport({ width: 1080, height: 820, isMobile: true, hasTouch: true })
     await page.waitForSelector('[data-guest-auth="signup"]', { visible: true })
     expect(await page.$eval('input[autocomplete="email"]', (input) => input.value)).toBe('reader@example.test')
 

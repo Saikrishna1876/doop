@@ -205,6 +205,9 @@ const schema = {
      logged line per kind of write, or a thrown error. Unset: 'warn' in development, 'off'
      in production and under test (the integration harness sets 'throw'). */
   DOOP_WRITE_BOUNDARY: str({ choices: ['', 'off', 'warn', 'throw'], default: '' }),
+  /* what a pass that writes out many frames in one turn of the event loop does
+     (server/writeOutGuard.ts): a logged line per place, or a thrown error (the integration harness) */
+  DOOP_WRITE_OUT_GUARD: str({ choices: ['warn', 'throw'], default: 'warn' }),
   /* the stall watchdog (server/stallWatchdog.ts): a watcher thread logs the operations in
      flight once the event loop has not answered for STALL_LOG_MS, and ends the process
      (for the supervisor to restart it) after STALL_EXIT_MS; an operation that took

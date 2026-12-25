@@ -24,7 +24,8 @@ vi.mock('../server/fonts.ts', () => ({ fontsForCanvas: () => [] }))
 const actions = await import('../server/actions.ts')
 const { store } = await import('../server/store.ts')
 const { renderedHtml } = await import('./rendered.ts')
-const { componentWriteNotes, runComponentTool, streamChunkNotes } = await import('../server/componentTools.ts')
+const { componentWriteNotes, runComponentTool } = await import('../server/componentTools.ts')
+const { reviewWrittenFrame, streamChunkNotes } = await import('../server/frameReview.ts')
 const { componentSystemPlan } = await import('../server/reuseNotes.ts')
 
 /**
@@ -55,15 +56,15 @@ function canvasWithTokens() {
   return canvasId
 }
 
-function write(canvasId: string, html: string, review = true) {
+async function write(canvasId: string, html: string, review = true) {
   const frame = actions.createFrame(canvasId, { name: 'Screen', html }, agent)!
-  return componentWriteNotes(frame, { review })
+  return review ? (await reviewWrittenFrame(frame)).notes : componentWriteNotes(frame)
 }
 
 describe('reuse notes on frame writes', () => {
-  it('names a block written out three times, with the call that makes it a component', () => {
+  it('names a block written out three times, with the call that makes it a component', async () => {
     const canvasId = canvasWithTokens()
-    const notes = write(
+    const notes = await write(
       canvasId,
       page(`<nav>${row('Overview', '12')}${row('Files', '1,284')}${row('Trash', '3')}</nav>`),
     )
@@ -75,38 +76,38 @@ describe('reuse notes on frame writes', () => {
     expect(reuse[0]).not.toContain('replace_matching')
   })
 
-  it('leaves two copies alone, and says nothing on a small edit', () => {
+  it('leaves two copies alone, and says nothing on a small edit', async () => {
     const canvasId = canvasWithTokens()
-    const two = write(canvasId, page(`<nav>${row('Overview', '12')}${row('Files', '9')}</nav>`))
+    const two = await write(canvasId, page(`<nav>${row('Overview', '12')}${row('Files', '9')}</nav>`))
     expect(two.filter((note) => note.startsWith('REUSE:'))).toEqual([])
     const repeated = page(`<nav>${row('A', '1')}${row('B', '2')}${row('C', '3')}</nav>`)
-    expect(write(canvasId, repeated, false)).toEqual([])
+    expect(await write(canvasId, repeated, false)).toEqual([])
   })
 
-  it('maps hardcoded colors to the tokens that hold them, aliases resolved', () => {
+  it('maps hardcoded colors to the tokens that hold them, aliases resolved', async () => {
     const canvasId = canvasWithTokens()
-    const notes = write(canvasId, page(`<h1 style="color:#111;border-color:#e5533c">Hi</h1>`))
+    const notes = await write(canvasId, page(`<h1 style="color:#111;border-color:#e5533c">Hi</h1>`))
     expect(notes).toHaveLength(1)
     expect(notes[0]).toContain('#111111 → var(--color-ink)')
     expect(notes[0]).toContain('#e5533c → var(--color-accent)')
   })
 
-  it('does not count the token block Doop wrote into the frame', () => {
+  it('does not count the token block Doop wrote into the frame', async () => {
     const canvasId = canvasWithTokens()
     /* the frame names the token; the managed block it gets holds the literal */
-    expect(write(canvasId, page(`<h1 style="color:var(--color-ink)">Hi</h1>`))).toEqual([])
+    expect(await write(canvasId, page(`<h1 style="color:var(--color-ink)">Hi</h1>`))).toEqual([])
     expect(renderedHtml(store.getCanvas(canvasId)!.frames.at(-1)!.id)).toContain('data-doop-tokens')
   })
 
-  it('flags a palette declared on :root, and a token redefined there', () => {
-    const own = write(
+  it('flags a palette declared on :root, and a token redefined there', async () => {
+    const own = await write(
       canvasWithTokens(),
       page('<p>x</p>', '<style>:root{--ground:#f4f1ea;--ink:#1a1a1a;--lime:rgb(200 255 0)}</style>'),
     )
     expect(own.some((note) => note.includes('declares its own color palette on :root (--ground, --ink, --lime)'))).toBe(
       true,
     )
-    const clash = write(
+    const clash = await write(
       canvasWithTokens(),
       page('<p>x</p>', '<style>:root{--color-ink:#000;--color-accent:#f00;--x:#0f0}</style>'),
     )
@@ -115,25 +116,25 @@ describe('reuse notes on frame writes', () => {
     )
   })
 
-  it('asks for tokens on a canvas with none once a frame hardcodes a palette', () => {
+  it('asks for tokens on a canvas with none once a frame hardcodes a palette', async () => {
     const canvasId = store.createCanvas('bare', 'kevin').id
-    const notes = write(
+    const notes = await write(
       canvasId,
       page(`<div style="background:#fff;color:#111;border:1px solid #ddd"><b style="color:#e5533c">x</b></div>`),
     )
     expect(notes).toEqual([expect.stringContaining('this canvas has no design tokens')])
-    expect(write(store.createCanvas('bare', 'kevin').id, page(`<p style="color:#111">x</p>`))).toEqual([])
+    expect(await write(store.createCanvas('bare', 'kevin').id, page(`<p style="color:#111">x</p>`))).toEqual([])
   })
 })
 
 describe('reuse notes stay accurate', () => {
-  it('finds three rows repeated inside two matching panels', () => {
+  it('finds three rows repeated inside two matching panels', async () => {
     const panel = `<section class="panel"><h2>Files</h2>${row('A', '1')}${row('B', '2')}${row('C', '3')}</section>`
-    const notes = write(canvasWithTokens(), page(panel + panel))
+    const notes = await write(canvasWithTokens(), page(panel + panel))
     expect(notes.some((note) => note.startsWith('REUSE: 6 blocks'))).toBe(true)
   })
 
-  it('does not suggest a token whose value changes under another theme', () => {
+  it('does not suggest a token whose value changes under another theme', async () => {
     const canvasId = store.createCanvas('themed', 'kevin').id
     actions.setTokenThemes(canvasId, ['dark'], human)
     actions.createTokens(
@@ -144,22 +145,22 @@ describe('reuse notes stay accurate', () => {
       ],
       human,
     )
-    const notes = write(canvasId, page(`<p style="color:#111111;border-color:#dddddd">x</p>`))
+    const notes = await write(canvasId, page(`<p style="color:#111111;border-color:#dddddd">x</p>`))
     expect(notes).toHaveLength(1)
     expect(notes[0]).toContain('#dddddd → var(--color-line)')
     expect(notes[0]).not.toContain('--color-ink')
   })
 
-  it('flags a single token redefined on :root, whatever its value', () => {
-    const notes = write(canvasWithTokens(), page('<p>x</p>', '<style>:root{--color-ink:var(--other)}</style>'))
+  it('flags a single token redefined on :root, whatever its value', async () => {
+    const notes = await write(canvasWithTokens(), page('<p>x</p>', '<style>:root{--color-ink:var(--other)}</style>'))
     expect(notes).toEqual([expect.stringContaining('redefines canvas tokens on :root (--color-ink)')])
   })
 
-  it('reads colors from declarations only, not selectors, urls, strings or comments', () => {
+  it('reads colors from declarations only, not selectors, urls, strings or comments', async () => {
     const canvasId = canvasWithTokens()
     const css =
       '<style>#e5533c{display:block} /* color:#111 */ .x{fill:url(#111);content:"#111"} a[href="#111"]{color:red}</style>'
-    expect(write(canvasId, page('<p>x</p>', css))).toEqual([])
+    expect(await write(canvasId, page('<p>x</p>', css))).toEqual([])
   })
 })
 
@@ -231,8 +232,8 @@ describe('the component system notes', () => {
     expect(plan).toContain("compose this screen from the canvas's components (Button;")
   })
 
-  it('tells a screen built without components on a canvas with none to set the system up', () => {
-    const notes = systemNotes(write(store.createCanvas('bare', 'kevin').id, screen))
+  it('tells a screen built without components on a canvas with none to set the system up', async () => {
+    const notes = systemNotes(await write(store.createCanvas('bare', 'kevin').id, screen))
     expect(notes).toHaveLength(1)
     expect(notes[0]).toContain('the canvas has no component system yet')
     expect(notes[0]).toContain('create_components')
@@ -242,42 +243,46 @@ describe('the component system notes', () => {
     const canvasId = store.createCanvas('kit', 'kevin').id
     await componentOn(canvasId, 'Button', '<button class="btn">Go</button>')
     await componentOn(canvasId, 'Badge', '<span class="badge">New</span>')
-    const ignored = systemNotes(write(canvasId, screen))
+    const ignored = systemNotes(await write(canvasId, screen))
     expect(ignored).toEqual([expect.stringContaining('components are Button, Badge, and this screen uses none')])
     const composed = screen.replace('<button class="btn">Start</button>', '<doop-use component="Button"></doop-use>')
-    expect(systemNotes(write(canvasId, composed))).toEqual([])
+    expect(systemNotes(await write(canvasId, composed))).toEqual([])
   })
 
-  it('leaves alone what is not a product screen', () => {
+  it('leaves alone what is not a product screen', async () => {
     const canvasId = store.createCanvas('quiet', 'kevin').id
     /* a poster: no controls, nothing a component system is made of */
     expect(
-      systemNotes(write(canvasId, page('<h1>Summer sale</h1><p>Up to 40% off</p><img src="/a/x.jpg" alt="">'))),
+      systemNotes(await write(canvasId, page('<h1>Summer sale</h1><p>Up to 40% off</p><img src="/a/x.jpg" alt="">'))),
     ).toEqual([])
     /* a shape drawn on the canvas */
-    expect(systemNotes(write(canvasId, screen.replace('<body>', '<body data-doop-canvas-element="true">')))).toEqual([])
+    expect(
+      systemNotes(await write(canvasId, screen.replace('<body>', '<body data-doop-canvas-element="true">'))),
+    ).toEqual([])
     /* a small write, not a review */
-    expect(systemNotes(write(canvasId, screen, false))).toEqual([])
+    expect(systemNotes(await write(canvasId, screen, false))).toEqual([])
     /* a demo frame */
     const demo = actions.createFrame(canvasId, { name: 'Welcome', html: screen }, agent)!
     demo.demo = true
-    expect(systemNotes(componentWriteNotes(demo, { review: true }))).toEqual([])
+    expect(systemNotes((await reviewWrittenFrame(demo)).notes)).toEqual([])
   })
 
-  it('says it once per stream: on the chunk that shows the screen, not on every chunk or again at the end', () => {
+  it('says it once per stream: on the chunk that shows the screen, not on every chunk or again at the end', async () => {
     const canvasId = store.createCanvas('stream', 'kevin').id
     const frame = actions.createFrame(canvasId, { name: 'Screen', html: '' }, agent)!
-    const chunk = (html: string, flags: { start?: boolean; done?: boolean } = {}) =>
-      systemNotes(streamChunkNotes(actions.appendFrameHtml(frame.id, html, agent, flags)!, flags))
-    expect(chunk('<!doctype html><html><head><style>body{margin:0}</style></head><body>', { start: true })).toEqual([])
-    /* the nav alone is not a screen yet */
-    expect(chunk('<nav><a href="#">Home</a><a href="#">Pricing</a></nav>')).toEqual([])
+    const chunk = async (html: string, flags: { start?: boolean; done?: boolean } = {}) =>
+      systemNotes(await streamChunkNotes(actions.appendFrameHtml(frame.id, html, agent, flags)!, flags))
     expect(
-      chunk('<main><h1>Sign up</h1><form><input><button>Start</button><button>Later</button></form>'),
+      await chunk('<!doctype html><html><head><style>body{margin:0}</style></head><body>', { start: true }),
+    ).toEqual([])
+    /* the nav alone is not a screen yet */
+    expect(await chunk('<nav><a href="#">Home</a><a href="#">Pricing</a></nav>')).toEqual([])
+    expect(
+      await chunk('<main><h1>Sign up</h1><form><input><button>Start</button><button>Later</button></form>'),
     ).toHaveLength(1)
-    expect(chunk('<section><h2>Why</h2><p>Because</p><button>More</button></section>')).toEqual([])
-    expect(chunk('</main></body></html>', { done: true })).toEqual([])
+    expect(await chunk('<section><h2>Why</h2><p>Because</p><button>More</button></section>')).toEqual([])
+    expect(await chunk('</main></body></html>', { done: true })).toEqual([])
     /* a new stream on the same frame hears it again */
-    expect(chunk(screen, { start: true, done: true })).toHaveLength(1)
+    expect(await chunk(screen, { start: true, done: true })).toHaveLength(1)
   })
 })

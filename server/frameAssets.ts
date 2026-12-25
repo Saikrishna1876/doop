@@ -11,10 +11,10 @@ export const INLINE_REFUSAL = 'This edit embeds base64 data. Upload images and f
 // Bound the number of storage requests a single document can trigger.
 const MAX_FILES = 256
 
+/** The file a data: URI holds, or undefined for one no asset can be made of. */
 function inlineFile(canvasId: string, mime: string, payload: string) {
   // Plain text, scripts and other file types cannot become hosted resources.
-  if (!/^(?:image\/|font\/|application\/(?:octet-stream$|.*(?:font|woff|opentype|truetype)))/.test(mime))
-    throw new WriteRefusedError(INLINE_REFUSAL)
+  if (!/^(?:image\/|font\/|application\/(?:octet-stream$|.*(?:font|woff|opentype|truetype)))/.test(mime)) return
   // Buffer.from silently ignores invalid input and padding.
   const encoded = payload.replace(/\s/g, '')
   if (
@@ -22,11 +22,11 @@ function inlineFile(canvasId: string, mime: string, payload: string) {
     encoded.length % 4 === 1 ||
     (encoded.endsWith('=') && encoded.length % 4 !== 0)
   )
-    throw new WriteRefusedError(INLINE_REFUSAL)
+    return
   const buf = Buffer.from(encoded, 'base64')
   const font = sniffFont(buf)
   const type = font ?? imageType(buf)
-  if (!type || buf.length > (font ? MAX_FONT_BYTES : MAX_ASSET_BYTES)) throw new WriteRefusedError(INLINE_REFUSAL)
+  if (!type || buf.length > (font ? MAX_FONT_BYTES : MAX_ASSET_BYTES)) return
   const id = createHmac('sha256', env.BETTER_AUTH_SECRET)
     .update('doop:frame-asset\0')
     .update(canvasId)
@@ -38,8 +38,17 @@ function inlineFile(canvasId: string, mime: string, payload: string) {
 
 /** Resolve URLs before uploading anything. Design Sync compares this form
  * with the last snapshot, even after a restart. An asset URL grants public
- * access, so the ID must be unguessable and specific to this canvas. */
-export function frameAssets(canvasId: string, html: string, held: string | (() => string) = '') {
+ * access, so the ID must be unguessable and specific to this canvas.
+ *
+ * `keep` is for a document a person's editor sends: what no asset can be made of stays in it,
+ * where any other write is refused. Undo sends back what a frame held before an edit or a
+ * delete, and nothing here can tell that from new data: refusing it loses their work. */
+export function frameAssets(
+  canvasId: string,
+  html: string,
+  held: string | (() => string) = '',
+  { keep = false }: { keep?: boolean } = {},
+) {
   const files = new Map<string, { asset: AssetMeta; buf: Buffer }>()
   const urls = new Map<string, string>()
   const parts: string[] = []
@@ -48,14 +57,20 @@ export function frameAssets(canvasId: string, html: string, held: string | (() =
   const existing = () => (previous ??= typeof held === 'function' ? held() : held)
   for (const { start, end, uri, mime, payload, carried } of base64DataUris(html, existing)) {
     if (carried) continue
-    if (end < html.length && !/[\s"'`)>#,&]/.test(html[end]!)) throw new WriteRefusedError(INLINE_REFUSAL)
-    let url = urls.get(uri)
+    const delimited = end === html.length || /[\s"'`)>#,&]/.test(html[end]!)
+    let url = delimited ? urls.get(uri) : undefined
     if (!url) {
-      const file = inlineFile(canvasId, mime, payload)
+      const file = delimited ? inlineFile(canvasId, mime, payload) : undefined
+      if (!file) {
+        if (keep) continue
+        throw new WriteRefusedError(INLINE_REFUSAL)
+      }
       const { id, ext } = file.asset
       files.set(id, file)
-      if (files.size > MAX_FILES)
+      if (files.size > MAX_FILES) {
+        if (keep) return
         throw new WriteRefusedError(`A frame can import at most ${MAX_FILES} different inline files at once.`)
+      }
       // A captured page can have a <base> pointing at a different site.
       url = `${env.BETTER_AUTH_URL}/a/${id}.${ext}`
       urls.set(uri, url)
@@ -64,7 +79,7 @@ export function frameAssets(canvasId: string, html: string, held: string | (() =
     at = end
   }
   const rewritten = at ? parts.join('') + html.slice(at) : html
-  if (newInlineData(rewritten, existing).length) throw new WriteRefusedError(INLINE_REFUSAL)
+  if (!keep && newInlineData(rewritten, existing).length) throw new WriteRefusedError(INLINE_REFUSAL)
   if (!files.size) return
   return {
     html: rewritten,

@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto'
 import { DOOP_ATTR } from '../shared/doopAttrs.ts'
 import { composeFrame, type ComposeOptions, type FrameResources } from '../shared/frameCompose.ts'
 import type { Actor } from '../shared/types.ts'
+import { readBatchChars, type FrameDocument } from './frameSnapshot.ts'
+import { documentOf } from './workerDocument.ts'
 
 /** Shared by the initial send and the worker so both compare the same bytes. */
 export function composeLegacy(source: string, resources: FrameResources, options?: ComposeOptions) {
@@ -15,14 +17,14 @@ export interface LegacyChanges {
   tokens: Map<string, Edit>
 }
 
-export const batchChars = 512 * 1024
-
 interface Snapshot {
   resources: FrameResources
   changes: LegacyChanges
 }
 
-type Batch = { jobId: number; sources: string[]; snapshot?: Snapshot } | { jobId: number; release: true }
+type Batch =
+  | { jobId: number; canvasId: string; documents: FrameDocument[]; snapshot?: Snapshot }
+  | { jobId: number; release: true }
 
 /** A token can be used directly or through a component's stylesheet. Check the
  * stylesheets once per revision. Attribute a merged update to the most recent
@@ -57,12 +59,14 @@ export default function restyle(batch: Batch) {
   // Return the prefix that fits this turn, always finishing at least one.
   const results = []
   let size = 0
-  for (const source of batch.sources) {
+  for (const document of batch.documents) {
+    const source = documentOf(batch.canvasId, document)
     const match = markers.find(([marker]) => source.includes(marker))
     const result = match && { ...composeLegacy(source, resources), actor: match[1].actor }
     results.push(result)
-    size += result?.html.length ?? 0
-    if (size >= batchChars) break
+    /* writing a frame out is work too, whether or not the change reaches it */
+    size += Math.max(source.length, result?.html.length ?? 0)
+    if (size >= readBatchChars) break
   }
   return results
 }

@@ -48,7 +48,7 @@ function ComponentNameInput({ def, onDone }: { def: WireComponentDef; onDone: ()
       aria-label={t('components.nameAria')}
       variant="bare"
       inputSize="auto"
-      className="h-5 min-w-0 flex-1 bg-surface px-1 text-ink shadow-elevation-1-focus md:text-body"
+      className="h-5 min-w-0 flex-1 bg-surface px-1 text-ink shadow-elevation-1-focus desktop:text-body"
       defaultValue={def.name}
       onFocus={(event) => event.target.select()}
       onBlur={(event) => finish(event.currentTarget, true)}

@@ -79,8 +79,6 @@ export const canvas: Catalog['canvas'] = {
   resizeAgents: 'Изменить размер панели агентов',
   canvasActionsDescription: 'Слои, импорт, экспорт, доступ, прототип или настройки аккаунта.',
   layers: 'Слои',
-  importWebsite: 'Импорт сайта',
-  shareCanvas: 'Поделиться холстом',
   prototypeMode: 'Режим прототипа',
   leavePrototypeMode: 'Выйти из режима прототипа',
   frameInspector: 'Инспектор фрейма',

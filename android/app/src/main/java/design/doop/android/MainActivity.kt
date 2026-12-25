@@ -78,7 +78,7 @@ fun openBrowser(context:android.content.Context,url:String) { CustomTabsIntent.B
     var email by rememberSaveable { mutableStateOf("") };var password by remember { mutableStateOf("") };var name by rememberSaveable { mutableStateOf("") }
     var register by rememberSaveable { mutableStateOf(false) };var busy by remember { mutableStateOf(false) }
     val context=LocalContext.current
-    val providers=listOf("google" to "Google","microsoft" to "Microsoft","apple" to "Apple","oidc" to (app.providers.string("displayName") ?: "SSO"))
+    val providers=listOf("google" to "Google","microsoft" to "Microsoft","github" to "GitHub","apple" to "Apple","oidc" to (app.providers.string("displayName") ?: "SSO"))
         .filter {app.providers.optBoolean(if(it.first=="oidc") "enabled" else it.first)}
     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(horizontal=28.dp),horizontalAlignment=Alignment.CenterHorizontally) {
         Column(Modifier.widthIn(max=424.dp).fillMaxWidth()) {
@@ -95,6 +95,7 @@ fun openBrowser(context:android.content.Context,url:String) { CustomTabsIntent.B
                         when(id) {
                             "google"->Image(painterResource(R.drawable.google_mark),null,Modifier.size(18.dp))
                             "microsoft"->Image(painterResource(R.drawable.microsoft_mark),null,Modifier.size(18.dp))
+                            "github"->Icon(painterResource(R.drawable.github_mark),null,Modifier.size(18.dp))
                             "apple"->Icon(painterResource(R.drawable.apple_mark),null,Modifier.size(18.dp))
                             else->Icon(DoopIcons.Key,null,Modifier.size(18.dp))
                         }

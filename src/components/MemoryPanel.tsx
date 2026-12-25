@@ -267,7 +267,7 @@ function GuideModal({ canvasId, name, onClose }: { canvasId: string; name: strin
             <Input
               variant="well"
               inputSize="lg"
-              className="font-display font-semibold md:text-heading"
+              className="font-display font-semibold desktop:text-heading"
               autoFocus={creating}
               placeholder={t('panels.memoryNamePlaceholder')}
               value={titleDraft}
@@ -279,7 +279,7 @@ function GuideModal({ canvasId, name, onClose }: { canvasId: string; name: strin
               {t('panels.memoryId')} {creating ? slugify(titleDraft) || '…' : doc?.name}
             </div>
             <Textarea
-              className="mt-3 min-h-[38dvh] resize-y rounded-card bg-surface px-4 py-3.5 font-mono leading-relaxed focus:ring-0 sm:min-h-[46vh] md:text-body"
+              className="mt-3 min-h-[38dvh] resize-y rounded-card bg-surface px-4 py-3.5 font-mono leading-relaxed focus:ring-0 sm:min-h-[46vh] desktop:text-body"
               autoFocus={!creating}
               placeholder={t('panels.memoryRulePlaceholder')}
               value={draft}

@@ -4,6 +4,20 @@
 @import './fonts.css';
 
 @custom-variant dark (&:where(.dark, .dark *));
+/* The canvas's phone layout, and its desktop one: a phone is a window under
+   640px, or a touch screen up to the `md:` boundary (PHONE_QUERY asks the same in
+   JS). Each is the other turned around. A text field anywhere takes its design
+   size at `desktop:`; on a phone it keeps 16px, so iOS does not zoom into it. */
+@custom-variant phone {
+  @media (width < 40rem), (width < 56.3125rem) and (pointer: coarse) {
+    @slot;
+  }
+}
+@custom-variant desktop {
+  @media (width >= 56.3125rem), (width >= 40rem) and (not (pointer: coarse)) {
+    @slot;
+  }
+}
 
 /* Key symbols (⌘ ⌥ ⇧ ⌃ ⌫ ↩ ⇥ ⎋ and the arrows) cut from the full Inter: the
    Google Fonts builds of Inter and Geist Mono leave them out, so shortcut hints
@@ -73,11 +87,10 @@
   --ease-in-out-quad: var(--ease-in-out-quad);
   --ease-in-out-cubic: var(--ease-in-out-cubic);
   --breakpoint-xs: 30rem;
-  /* Doop's mobile boundary, in one place. `md:` is the switch between the
-     phone layout and the desktop one, and useIsMobile() matches the same
-     900px in JS — keep the two in step or the canvas will render its mobile
-     sheets while the page is still in its desktop layout. */
-  --breakpoint-md: 56.25rem;
+  /* The boundary between the dashboard's phone layout and its desktop one:
+     901px, so a 900px window is still a phone. MOBILE_QUERY asks the same in
+     JS — keep the two in step. The canvas goes by `phone:` and `desktop:`. */
+  --breakpoint-md: 56.3125rem;
   --font-heading: var(--font-display);
   --font-sans: var(--font-ui);
   --color-sidebar-ring: var(--sidebar-ring);

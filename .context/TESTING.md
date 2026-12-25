@@ -43,7 +43,7 @@ demand (not auto-imported): open it before writing or debugging a server or brow
   it with `serveBuilt(proxy)`: `pageControls.browser.test.ts`, whose subject is the room's broadcasts
   racing the HTTP responses and undo against the stored pages.
 - CI runs the browser tests on the Chrome for Testing build named in `.chrome-version`, installed
-  by the `test` job and passed as `CHROME_PATH`, so a runner image update cannot change the
+  by `.github/actions/chrome` in every job that runs one and passed as `CHROME_PATH`, so a runner image update cannot change the
   browser without a commit. `bun run test:linux [vitest args]` (`scripts/test-linux.sh`,
   `tests/linux.Dockerfile`, needs Docker) runs the suite in a two-CPU Linux container, for a
   test that fails on CI and passes on a Mac, and for the clipboard tests a Mac skips; on Apple

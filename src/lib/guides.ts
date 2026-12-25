@@ -2,7 +2,7 @@ import { beginMutation } from './editorMutation'
 import { nanoid } from 'nanoid'
 import type { CanvasGuide } from '../../shared/types'
 import { roundGuidePosition, sameGuide } from '../../shared/guides'
-import { MOBILE_QUERY } from '../hooks/use-mobile'
+import { readCanvasLayout } from '../hooks/use-mobile'
 import { api } from './api'
 import { recordGuide } from './history'
 import { useStore } from './store'
@@ -13,11 +13,7 @@ type GuideState = Pick<ReturnType<typeof useStore.getState>, 'canvas' | 'activeP
 }
 
 function phoneLayout(): boolean {
-  try {
-    return window.matchMedia(MOBILE_QUERY).matches
-  } catch {
-    return false
-  }
+  return readCanvasLayout() === 'phone'
 }
 
 /** The ruler guides on the page in view. Guides show with the rulers, and

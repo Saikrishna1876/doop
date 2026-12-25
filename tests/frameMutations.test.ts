@@ -1,8 +1,16 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Frame } from '../shared/types'
 import { api, ApiError } from '../src/lib/api'
-import { clearHistory, redo, trackSave, undo } from '../src/lib/history'
+import {
+  clearHistory,
+  deleteFramesTracked,
+  recordCreates,
+  recordPageCopy,
+  redo,
+  trackSave,
+  undo,
+} from '../src/lib/history'
 import { rotateBy, saveFramesHtml } from '../src/lib/actions/edits'
 import { commitFrameEdit, commitVersionedFrame } from '../src/lib/frameMutations'
 import { saveFrameHtml, setFramesHidden, setFramesLocked } from '../src/lib/layerEdits'
@@ -301,4 +309,190 @@ it('does not consume a new canvas history when a pending undo resumes', async ()
   expect(current('a')?.x).toBe(10)
   await undo()
   expect(current('a')?.x).toBe(0)
+})
+
+describe('a frame the server could not make again', () => {
+  const names = () => useStore.getState().canvas!.frames.map((frame) => frame.name)
+  const remake = () => {
+    let made = 0
+    return vi
+      .spyOn(api, 'createFrame')
+      .mockImplementation(async (_canvasId, input) => ({ ...a, ...input, id: `again-${++made}` }) as Frame)
+  }
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(api, 'deleteFrame').mockResolvedValue({ ok: true })
+  })
+  const remove = (frames: Frame[]) => {
+    deleteFramesTracked(frames)
+    for (const frame of frames) useStore.getState().removeFrame(frame.id)
+  }
+
+  it('comes back when its delete is undone again, and says so meanwhile', async () => {
+    const create = remake().mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    remove([a])
+    await undo()
+    expect(names()).toEqual(['B'])
+    expect(useStore.getState().notice?.text).toMatch(/bring back/)
+
+    await undo()
+    expect(create).toHaveBeenCalledTimes(2)
+    expect(names()).toEqual(['B', 'A'])
+    await redo()
+    expect(names()).toEqual(['B'])
+  })
+
+  it('is all that is left to undo when the others of its group came back', async () => {
+    const create = remake().mockRejectedValueOnce(new ApiError(503, JSON.stringify({ error: 'busy' })))
+    remove([a, b])
+    await undo()
+    expect(names()).toEqual(['B'])
+    await undo()
+    expect(create.mock.calls.map(([, input]) => input.name)).toEqual(['A', 'B', 'A'])
+    expect(names()).toEqual(['B', 'A'])
+
+    /* both can be deleted again, one step each */
+    await redo()
+    expect(names()).toEqual(['B'])
+    await redo()
+    expect(names()).toEqual([])
+  })
+
+  it('links the frames that came back to each other', async () => {
+    const update = vi.mocked(api.updateFrame)
+    remake().mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    const link: Frame = { ...a, id: 'link', name: 'Link', html: '<a data-doop-action="navigate:b">to B</a>' }
+    useStore.getState().upsertFrame(link)
+    remove([a, b, link])
+    await undo()
+    const madeB = useStore.getState().canvas!.frames.find((frame) => frame.name === 'B')!
+    expect(update).toHaveBeenCalledWith(
+      expect.any(String),
+      { html: expect.stringContaining(madeB.id) },
+      expect.anything(),
+    )
+  })
+
+  it('is linked with the frames of its group that came back before it, both ways', async () => {
+    const to = (...ids: string[]) =>
+      ids.map((id) => `<a data-doop-on="click" data-doop-action="navigate:${id}">${id}</a>`).join('')
+    const trio = [
+      { ...a, name: 'A', html: to('b', 'c') },
+      { ...a, id: 'b', name: 'B', html: to('a', 'c') },
+      { ...a, id: 'c', name: 'C', html: to('a', 'b') },
+    ]
+    useStore.getState().setCanvas({ id: 'c', name: 'Canvas', frames: trio, createdAt: 1, updatedAt: 1 })
+    let version = 20
+    vi.mocked(api.updateFrame).mockImplementation(async (id, patch, expected) => {
+      /* each save is of the frame as it is now, never of an older one */
+      expect(expected).toBe(current(id)!.updatedAt)
+      return { ...current(id)!, ...patch, updatedAt: ++version }
+    })
+    /* one more comes back with each undo */
+    const offline = new TypeError('Failed to fetch')
+    remake().mockRejectedValueOnce(offline).mockRejectedValueOnce(offline)
+    remove(trio)
+    await undo()
+    expect(names()).toEqual(['C'])
+    vi.mocked(api.createFrame).mockRejectedValueOnce(offline)
+    await undo()
+    expect(names()).toEqual(['C', 'B'])
+    await undo()
+    expect(names()).toEqual(['C', 'B', 'A'])
+
+    const frames = useStore.getState().canvas!.frames
+    const named = new Map(frames.map((frame) => [frame.id, frame.name]))
+    const links = (name: string) =>
+      [...frames.find((frame) => frame.name === name)!.html.matchAll(/navigate:([\w-]+)/g)].map(([, id]) =>
+        named.get(id!),
+      )
+    expect(links('A')).toEqual(['B', 'C'])
+    expect(links('B')).toEqual(['A', 'C'])
+    expect(links('C')).toEqual(['A', 'B'])
+  })
+
+  it('is made once, though the page of the frame it links to cannot be read', async () => {
+    const pages = [
+      { id: 'one', name: 'One' },
+      { id: 'two', name: 'Two' },
+    ]
+    const pair = [
+      { ...a, pageId: 'one', html: '<a data-doop-on="click" data-doop-action="navigate:b">B</a>' },
+      { ...b, pageId: 'two', html: '<a data-doop-on="click" data-doop-action="navigate:a">A</a>' },
+    ]
+    useStore.getState().setCanvas({ id: 'c', name: 'Canvas', pages, frames: pair, createdAt: 1, updatedAt: 1 })
+    const create = remake().mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    remove(pair)
+    await undo()
+    expect(names()).toEqual(['B'])
+
+    /* what this browser holds of B is out of date */
+    const link = pair[1]!.html
+    useStore.getState().patchFrameLocal(useStore.getState().canvas!.frames[0]!.id, { html: `<i>old</i>${link}` })
+    useStore.getState().setPageStale('two')
+    vi.useFakeTimers()
+    const notices: (string | undefined)[] = []
+    const unsubscribe = useStore.subscribe((state) => notices.push(state.notice?.text))
+    const update = vi.mocked(api.updateFrame)
+    update.mockClear()
+    const undone = undo()
+    await vi.runAllTimersAsync()
+    await undone
+    vi.useRealTimers()
+    unsubscribe()
+    const [backB, backA] = useStore.getState().canvas!.frames
+    expect([backB!.name, backA!.name]).toEqual(['B', 'A'])
+    /* B's HTML is not here to be written: it stays as the server has it */
+    expect(update.mock.calls.map(([id]) => id)).not.toContain(backB!.id)
+    expect(notices).toContainEqual(expect.stringMatching(/save the design/))
+    await undo()
+    expect(create).toHaveBeenCalledTimes(3)
+
+    /* nor is the old copy what comes back later */
+    await redo()
+    await redo()
+    await undo()
+    expect(create.mock.lastCall![1]).toMatchObject({ name: 'B', html: expect.not.stringContaining('old') })
+  })
+
+  it('stays to be redone, alone or on a page that did come back', async () => {
+    const create = remake()
+    recordCreates([a])
+    await undo()
+    create.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    await redo()
+    expect(names()).toEqual(['B'])
+    await redo()
+    expect(names()).toEqual(['B', 'A'])
+
+    clearHistory()
+    const pages = [{ id: 'one', name: 'One' }]
+    const copied = [...pages, { id: 'two', name: 'Two' }]
+    vi.spyOn(api, 'setPages').mockImplementation(async (_canvasId, next) => ({ pages: next }) as never)
+    useStore.getState().setCanvas({
+      id: 'c',
+      name: 'Canvas',
+      pages: copied,
+      frames: [{ ...a, pageId: 'two' }],
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    recordPageCopy('c', pages, copied, 'one', 'two', [{ ...a, pageId: 'two' }])
+    await undo()
+    expect(names()).toEqual([])
+    create.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    await redo()
+    expect(useStore.getState().canvas?.pages).toHaveLength(2)
+    expect(names()).toEqual([])
+    await redo()
+    expect(names()).toEqual(['A'])
+  })
+
+  it('is not confused with one that could not be removed, whose step still goes', async () => {
+    recordCreates([a])
+    const removal = vi.mocked(api.deleteFrame).mockRejectedValueOnce(new ApiError(404, '{}'))
+    await undo()
+    await undo()
+    expect(removal).toHaveBeenCalledTimes(1)
+  })
 })

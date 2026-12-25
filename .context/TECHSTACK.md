@@ -83,7 +83,7 @@ One line each; the reference page has the detail.
 - A tag goes into a frame's head or body through `placeInHead` / `bodySlots` (`shared/htmlSlots.ts`), never a search
   for `<head`, which also finds `<header>` and comments. [reference/frame-storage.md](reference/frame-storage.md)
 - Browser saves and imports move new base64 images and fonts to asset URLs (`server/frameAssets.ts`).
-  Other new base64 URIs and long blocks are refused (`shared/inlineData.ts`).
+  What can't move stays in a person's own save and is refused from anyone else (`shared/inlineData.ts`).
   [reference/frame-storage.md](reference/frame-storage.md)
 - A canvas with `frame_store = 'actor'` keeps its frames in its actor, which writes it from its birth.
   [reference/canvas-actors.md](reference/canvas-actors.md), [reference/actor-writes.md](reference/actor-writes.md)

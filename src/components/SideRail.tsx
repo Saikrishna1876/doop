@@ -190,11 +190,12 @@ function PanelTabButtons({
   )
 }
 
-/** The phone-sized island of those buttons, in the top-right corner under the bar. */
+/** The phone's island of those buttons, in the top-right corner under the bar:
+ *  36px, the height of the bar's pills and of Getting started beside it. */
 export function MobilePanelTabs({ onOpen }: { onOpen: (tab: PanelTab) => void }) {
   const t = useT()
   return (
-    <Toolbar aria-label={t('canvas.canvasPanels')} className="pointer-events-auto absolute top-2 right-2 z-[38]">
+    <Toolbar aria-label={t('canvas.canvasPanels')} className="pointer-events-auto absolute top-2 right-2 z-[38] p-1">
       <PanelTabButtons onOpen={onOpen} tooltipSide="bottom" />
     </Toolbar>
   )

@@ -1,8 +1,8 @@
+import { frameHoldsElement } from './frameElement.ts'
 import { DEFAULT_EXPORT_SCALE, exportPixelSize, fitExportScale, parseExportScale } from '../shared/exportScale.ts'
 import { elementIdSelector, isElementId, MAX_LAYER_SELECTOR_CHARS } from '../shared/elementId.ts'
 import type { Frame } from '../shared/types.ts'
 import { env } from './env.ts'
-import { hasElementId } from '../shared/elementIds.ts'
 
 /**
  * One layer of a frame as an image: the frame rendered whole, then cut to
@@ -53,21 +53,21 @@ export type LayerExport =
   | { ok: true; image_url: string; download_url: string; scale: number; note: string }
   | { ok: false; error: string }
 
-export function screenshotLayer(frame: Frame, elementId?: string, selector?: string): string | undefined {
+export async function screenshotLayer(frame: Frame, elementId?: string, selector?: string) {
   if (!elementId && !selector) return undefined
   if (elementId && selector) throw new LayerNotFoundError('pass at most one of element_id or selector')
   const ref = elementId ? { elementId } : { selector: selector! }
-  const failure = checkLayer(frame, ref)
+  const failure = await checkLayer(frame, ref)
   if (failure) throw new LayerNotFoundError(failure.error)
   return layerSelector(ref)
 }
 
 /** IDs must exist in saved HTML. A selector can match an element created at render time. */
-function checkLayer(frame: Frame, ref: LayerRef): { ok: false; error: string } | undefined {
+async function checkLayer(frame: Frame, ref: LayerRef): Promise<{ ok: false; error: string } | undefined> {
   if ('elementId' in ref) {
     if (!isElementId(ref.elementId))
       return { ok: false, error: `element_id must be a data-doop-id value ([a-z0-9]{6}), got "${ref.elementId}"` }
-    if (!hasElementId(frame.html, ref.elementId))
+    if (!(await frameHoldsElement(frame, ref.elementId, 'agent')))
       return {
         ok: false,
         error: `no element in frame ${frame.id} carries data-doop-id="${ref.elementId}"; read the frame with get_frame, or pass a CSS selector instead`,
@@ -77,8 +77,8 @@ function checkLayer(frame: Frame, ref: LayerRef): { ok: false; error: string } |
   }
 }
 
-export function layerExport(frame: Frame, ref: LayerRef, req: LayerExportRequest = {}): LayerExport {
-  const error = checkLayer(frame, ref)
+export async function layerExport(frame: Frame, ref: LayerRef, req: LayerExportRequest = {}): Promise<LayerExport> {
+  const error = await checkLayer(frame, ref)
   if (error) return error
   const ext = req.format === 'jpg' ? 'jpg' : 'png'
   const quality = ext === 'jpg' ? `&quality=${req.quality ?? 90}` : ''

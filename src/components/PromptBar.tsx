@@ -483,7 +483,7 @@ export function PromptBar({ canvasId }: { canvasId: string }) {
           variant="bare"
           rows={1}
           aria-label={t('panels.promptAria')}
-          className="block overflow-y-auto px-0.5 text-body placeholder:text-ink-ghost md:text-body"
+          className="block overflow-y-auto px-0.5 text-body placeholder:text-ink-ghost desktop:text-body"
           value={text}
           disabled={busy}
           placeholder={

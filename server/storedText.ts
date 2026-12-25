@@ -133,6 +133,11 @@ export function outlineKnown(frame: Frame): boolean {
  *  frame out of memory throws, as reading its HTML does. */
 const textOf = (frame: Frame): string => standingMap(frame)?.source ?? residentSource(frame) ?? frame.html
 
+/** Is the component's main in this frame? Its marker is always in the frame's own text: a main is never written as a
+ *  reference, and no component renders one. */
+export const holdsMain = (frame: Frame, componentId: string): boolean =>
+  textOf(frame).includes(`${DOOP_ATTR.component}="${componentId}"`)
+
 function part<K extends 'length' | 'placed' | 'colors' | 'fonts'>(
   frame: Frame,
   name: K,

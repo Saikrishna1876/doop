@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useStore } from '../lib/store'
 import { isJobWorker, roleByAgentName } from '../../shared/agents'
 import { useRoster } from '../hooks/use-roster'
-import { useIsMobile } from '../hooks/use-mobile'
+import { useCanvasLayout } from '../hooks/use-mobile'
 import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from './ui/sheet'
 import { cn } from '@/lib/utils'
 import { Button } from './ui/button'
@@ -63,7 +63,7 @@ function alignChecklist(card: HTMLElement | null) {
 
 export function Onboarding({ canvasId }: { canvasId: string }) {
   const t = useT()
-  const isMobile = useIsMobile()
+  const isPhone = useCanvasLayout() === 'phone'
   const tasks = useStore((s) => s.tasks)
   const presences = useStore((s) => s.presences)
   const [progress, setProgress] = useState<Progress>(load)
@@ -158,7 +158,7 @@ export function Onboarding({ canvasId }: { canvasId: string }) {
 
   const connect = showConnect && <ConnectModal canvasId={canvasId} onClose={() => setShowConnect(false)} />
 
-  if (isMobile) {
+  if (isPhone) {
     const done = [progress.connected, progress.tasked].filter(Boolean).length
     return (
       <>
@@ -204,7 +204,7 @@ export function Onboarding({ canvasId }: { canvasId: string }) {
     <aside
       aria-label={t('canvas.gettingStarted')}
       ref={alignChecklist}
-      className="pointer-events-auto absolute bottom-3.5 left-[var(--chrome-left,14px)] z-40 flex w-[340px] flex-col gap-3 rounded-panel bg-surface px-5 pt-4 pb-5 shadow-pop"
+      className="pointer-events-auto absolute bottom-3.5 left-[var(--chrome-left,14px)] z-40 flex w-[min(340px,calc(100%-28px))] flex-col gap-3 rounded-panel bg-surface px-5 pt-4 pb-5 shadow-pop"
     >
       <header className="flex items-center justify-between">
         <span className="text-lead font-semibold">{t('canvas.gettingStarted')}</span>

@@ -12,7 +12,6 @@ export function installActionKeys() {
     guest: false,
     presenting: false,
     hideUiActive: true,
-    agentsOpen: false,
     openPalette: noop,
     openAgent: noop,
     openShortcuts: noop,
@@ -30,7 +29,6 @@ export function installActionKeys() {
     duplicateCanvas: noop,
     present: noop,
     toggleHideUi: noop,
-    toggleAgents: noop,
   })
   window.addEventListener('keydown', (e) => dispatchActionKey(e, isTypingTarget(e.target)))
 }

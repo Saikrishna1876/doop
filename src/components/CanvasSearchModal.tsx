@@ -75,7 +75,7 @@ export function CanvasSearchModal({
         onKeyDown={onKeyDown}
         placeholder={t('rail.searchCanvases')}
         aria-label={t('rail.searchCanvases')}
-        inputClassName="text-copy md:text-copy"
+        inputClassName="text-copy desktop:text-copy"
       />
       <div className="max-h-[60vh] overflow-y-auto p-2" role="listbox" aria-label={t('rail.results')}>
         {results.length === 0 ? (

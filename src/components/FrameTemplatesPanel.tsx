@@ -49,7 +49,7 @@ export function FrameTemplatesPanel({
         'w-[244px]',
         surface === 'docked'
           ? 'border-l'
-          : 'top-2.5 bottom-3.5 transition-[right] duration-150 max-md:top-14 max-md:bottom-auto max-md:max-h-[44svh]',
+          : 'top-2.5 bottom-3.5 transition-[right] duration-150 phone:top-14 phone:bottom-auto phone:max-h-[44svh]',
       )}
     >
       <PanelHeader>

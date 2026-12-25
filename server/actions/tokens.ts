@@ -22,7 +22,7 @@ import {
 } from '../../shared/tokenCommands.ts'
 import type { Actor, Frame } from '../../shared/types.ts'
 import { broadcast, logActivity, touch } from './effects.ts'
-import { memoryStreams, sharedSpan, rewindReveal } from './playback.ts'
+import { isFrameStreaming, memoryStreams, sharedSpan, rewindReveal } from './playback.ts'
 import { broadcastComponent } from './componentEvents.ts'
 
 /* ------------------------------------------------------------------ */
@@ -56,8 +56,8 @@ function tokenStoreOf(canvasId: string, actor: Actor, prepared?: PreparedRestyle
 /** Rewrite every frame whose source the canvas's tokens (and, on a rename, the renames and the
  *  instance marks they moved) change (shared/tokenCommands.ts `restyledHtml`). An annotation
  *  write: nothing a reviewer signed off on moved, so sign-off stands and no version is filed.
- *  Consume the prepared passes in command order. A stream, a new frame, or a frame
- *  edited during preparation is handled from its current state in the same transaction. */
+ *  A frame the worker prepared (server/tokenRestyle.ts) is taken as it is; one it did not, small or
+ *  streamed into, is handled from its current state. */
 function restyleTokenFrames(canvasId: string, actor: Actor, cause: RestyleCause, prepared?: PreparedRestyles): number {
   const canvas = store.getCanvas(canvasId)
   if (!canvas) return 0
@@ -68,10 +68,10 @@ function restyleTokenFrames(canvasId: string, actor: Actor, cause: RestyleCause,
   }
   if (restylesNoFrame(cause, source.supplies, source.leanFrames)) return 0
   const steps = 'renames' in cause ? cause.renames : []
-  const pass = prepared?.shift()
+  prepared?.nextPass()
   let changed = 0
   for (const frame of [...canvas.frames])
-    if (restyleWork(() => restyleTokenFrame(canvasId, actor, frame, steps, source, pass?.get(frame.id)))) changed++
+    if (restyleWork(() => restyleTokenFrame(canvasId, actor, frame, steps, source, prepared))) changed++
   return changed
 }
 
@@ -82,21 +82,22 @@ function restyleTokenFrame(
   frame: Frame,
   steps: readonly RenameStep[],
   source: RestyleSource,
-  prepared?: { prior: string; html: string | null },
+  prepared?: PreparedRestyles,
 ): boolean {
   const renames = steps.map((step) => step.rename)
   /* an open append stream gets its block, and any rename, when it closes */
   if (deferRename(memoryStreams, frame.id, renames)) return false
-  let html: string | null
-  if (prepared && frame.html === prepared.prior) html = prepared.html
-  else {
+  let html = prepared?.htmlOf(frame)
+  if (html === undefined) {
     if (source.leanFrames && !mayRestyle(frame.html, renames, source.supplies)) return false
     html = restyledHtml(frame.html, steps, source)
   }
   if (html === null) return false
-  const prevHtml = frame.html
+  /* read only where viewers are being shown the frame bit by bit: a large one is written out to be read */
+  const prevHtml = isFrameStreaming(frame.id) ? frame.html : ''
   const updated = store.updateFrame(frame.id, { html }, actor.name, { annotation: true })
   if (!updated) return false
+  prepared?.wrote(updated)
   afterCommit(() => thumbs.purge(frame.id))
   if (!rewindReveal(updated, () => sharedSpan(prevHtml, updated.html).prefix))
     broadcast(canvasId, { type: 'frame:updated', frame: updated, actor })

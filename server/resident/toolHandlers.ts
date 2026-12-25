@@ -11,7 +11,7 @@ import { webFontFamilies } from '../../shared/webFonts.ts'
 import * as actions from '../actions.ts'
 import { captureFeature } from '../featureEvents.ts'
 import { inspectFrame } from '../screenshot.ts'
-import { fitNotes, fitWrittenFrame, readFitAxes, updateFrameMetaWithFit } from '../frameFit.ts'
+import { fitNotes, readFitAxes, updateFrameMetaWithFit } from '../frameFit.ts'
 import { commentPeople, threadAuthorIds } from '../canvasPeople.ts'
 import * as imageSearch from '../imageSearch.ts'
 import * as imageGen from '../imageGen.ts'
@@ -33,6 +33,7 @@ import {
   unverifyFrame,
 } from '../changeChecks.ts'
 import { savepoint } from '../journal.ts'
+import { createDocument, saveDocument } from '../agentDocuments.ts'
 import { COMPONENT_TOOL_NAMES, componentWriteNotes, libraryFeatureEvent, runComponentTool } from '../componentTools.ts'
 import { canApproveCanvas, canvasesFor } from '../access.ts'
 import { PreviewQueryError, previewCombinations, previewProps } from '../componentPreview.ts'
@@ -159,22 +160,21 @@ export async function runResidentTool(
             `create_frame HTML must be compact (at most ${MAX_REWRITE_CHUNK_CHARS} characters). No frame was created. ${LARGE_FRAME_HINT}`,
           )
         }
-        const created = await runCanvasWrite(canvasId, {
-          type: 'create-frame',
+        const created = await createDocument(canvasId, {
           input: createFrameInput({ ...raw, html, pageId }, runState.placement, canvas),
+          html,
           actor,
-          inline: 'resident',
+          surface: 'resident',
+          fit: fitAxes.value,
         })
-        if (created && 'inline' in created) return fail(created.inline)
-        if (!created) return fail('canvas not found')
-        const fit = fitAxes.value ? await fitWrittenFrame(created, fitAxes.value, actor) : undefined
-        const f = fit?.frame ?? created
+        if (!created.ok) return fail('inline' in created ? created.inline : 'canvas not found')
+        const { frame: f, fit, review } = created
         noteFrameChange(runState, f.id)
         return ok(
           [
             `created frame ${f.id} ("${f.name}", ${Math.round(f.width)}x${Math.round(f.height)}) — it is revealing to viewers now`,
             ...fitNotes(fit),
-            ...componentWriteNotes(f, { review: true }),
+            ...(await review).notes,
           ].join('\n'),
         )
       }
@@ -286,24 +286,14 @@ export async function runResidentTool(
           )
         }
         /* refused there if it adds inline data the frame's stored HTML does not hold */
-        const written = await runCanvasWrite(canvasId, {
-          type: 'write-frame',
-          frameId: input.frame_id,
-          patch: { html },
-          actor,
-          /* a whole-document write, as MCP set_frame_html: it may replace a design another agent streams */
-          replace: true,
-          inline: 'resident',
-        })
-        if (written && 'inline' in written) return fail(written.inline)
-        if (!written) return fail('frame not found on this canvas')
-        const fit = fitAxes.value ? await fitWrittenFrame(written, fitAxes.value, actor) : undefined
+        const saved = await saveDocument(f, { html, actor, surface: 'resident', fit: fitAxes.value })
+        if (!saved.ok) return fail('inline' in saved ? saved.inline : 'frame not found on this canvas')
         noteFrameChange(runState, input.frame_id)
         return ok(
           [
             'applied — the new design is revealing to viewers now',
-            ...fitNotes(fit),
-            ...componentWriteNotes(fit?.frame ?? written, { review: true }),
+            ...fitNotes(saved.fit),
+            ...(await saved.review).notes,
           ].join('\n'),
         )
       }
@@ -345,22 +335,15 @@ export async function runResidentTool(
           return fail('rewrite draft is not a complete HTML document ending in </html>; append the missing content')
         /* again at the commit, where the write runs: the frame may have changed since the
            chunks were checked */
-        const committed = await runCanvasWrite(canvasId, {
-          type: 'write-frame',
-          frameId: input.frame_id,
-          patch: { html },
-          actor,
-          /* a whole-document write, as MCP set_frame_html: it may replace a design another agent streams */
-          replace: true,
-          inline: 'resident',
-        })
-        if (committed && 'inline' in committed) return fail(committed.inline)
+        const committed = await saveDocument(f, { html, actor, surface: 'resident' })
+        /* the draft stays for another try */
+        if (!committed.ok) return fail('inline' in committed ? committed.inline : 'frame not found on this canvas')
         runState.rewriteDrafts.delete(input.frame_id)
         noteFrameChange(runState, input.frame_id)
         return ok(
           [
             `committed ${html.length} characters — the new design is revealing to viewers now`,
-            ...componentWriteNotes(store.getFrame(input.frame_id)!, { review: true }),
+            ...(await committed.review).notes,
           ].join('\n'),
         )
       }
@@ -809,7 +792,7 @@ export async function runResidentTool(
         const elementId = typeof raw.element_id === 'string' ? raw.element_id : undefined
         const selector = typeof raw.selector === 'string' ? raw.selector : undefined
         if (!elementId === !selector) return fail('pass exactly one of element_id or selector')
-        const result = layerExport(f, elementId ? { elementId } : { selector: selector! }, {
+        const result = await layerExport(f, elementId ? { elementId } : { selector: selector! }, {
           format: raw.format === 'jpg' ? 'jpg' : 'png',
           quality: typeof raw.quality === 'number' ? Math.min(100, Math.max(1, raw.quality)) : undefined,
           scale: typeof raw.scale === 'number' ? raw.scale : undefined,
@@ -824,7 +807,7 @@ export async function runResidentTool(
         const { finish_animations: finishAnimations, delay_ms: delayMs } = block.input as z.infer<
           typeof frameScreenshotParameters
         >
-        const layer = screenshotLayer(f, input.element_id, input.selector)
+        const layer = await screenshotLayer(f, input.element_id, input.selector)
         /* a text-only model cannot see the render — skip the (paid, slow)
            screenshot entirely and point it at the textual surfaces, while
            keeping the verified-frames bookkeeping coherent */

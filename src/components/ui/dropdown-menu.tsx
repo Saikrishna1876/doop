@@ -104,21 +104,25 @@ function DropdownMenuItem({
 
 const DropdownMenuRadioGroup = DropdownMenuPrimitive.RadioGroup
 
-/** One of a set where exactly one is on; the chosen row wears a check. */
+/** One of a set where exactly one is on; the chosen row wears a check, at its end or, with `check="start"`, before
+ *  its label as a checkbox row does (a row with something at its end, or in a menu that has checkbox rows too). */
 function DropdownMenuRadioItem({
   className,
   children,
   description,
+  check = 'end',
   ...props
-}: React.ComponentProps<typeof DropdownMenuPrimitive.RadioItem> & ItemDescription) {
+}: React.ComponentProps<typeof DropdownMenuPrimitive.RadioItem> & ItemDescription & { check?: 'start' | 'end' }) {
   return (
     <DropdownMenuPrimitive.RadioItem
       data-slot="dropdown-menu-radio-item"
-      className={cn(menuItemVariants(), itemClass, className)}
+      className={cn(menuItemVariants(), itemClass, check === 'start' && 'relative pl-7', className)}
       {...props}
     >
       {description === undefined ? children : <ItemText description={description}>{children}</ItemText>}
-      <DropdownMenuPrimitive.ItemIndicator className="ml-auto flex flex-none text-ink">
+      <DropdownMenuPrimitive.ItemIndicator
+        className={cn('flex text-ink', check === 'start' ? 'absolute left-2' : 'ml-auto flex-none')}
+      >
         <CheckIcon width={14} height={14} aria-hidden />
       </DropdownMenuPrimitive.ItemIndicator>
     </DropdownMenuPrimitive.RadioItem>

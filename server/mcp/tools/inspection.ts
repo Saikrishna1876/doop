@@ -75,7 +75,7 @@ export function registerInspectionTools(server: McpServer, ctx: ToolContext): vo
          while Chromium renders is not in either */
       const f = { ...live }
       try {
-        const layer = screenshotLayer(f, target.element_id, target.selector)
+        const layer = await screenshotLayer(f, target.element_id, target.selector)
         const stamp = !layer && embedsCard && delayMs !== undefined ? stampRender(renderStamp(f), f) : undefined
         const image = await frameScreenshot(f, scale ?? 1, { finishAnimations, delayMs, layer })
         const timing = delayMs === undefined ? '' : `, ${delayMs} ms delay`

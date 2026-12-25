@@ -22,7 +22,7 @@ import { requireSession } from './middleware/session.ts'
 import { composeFrames } from './middleware/frameComposition.ts'
 import { mountCanvasLoading } from './middleware/canvasLoading.ts'
 import { requestOperation } from './middleware/operation.ts'
-import { canvasWriteRefusal, undoRequest, accessNotSaved, workBudgetRefusal } from './middleware/errors.ts'
+import { canvasRefusal, undoRequest, accessNotSaved, workBudgetRefusal } from './middleware/errors.ts'
 import { mountHealthRoutes } from './routes/health.ts'
 import { mountRelayRoutes } from './routes/relay.ts'
 import { mountFrameImageRoutes, mountPublicAssetRoutes, mountCanvasAssetRoutes } from './routes/assets.ts'
@@ -143,6 +143,6 @@ export function mountFallbacks(app: express.Express): void {
   app.use(undoRequest)
   app.use(accessNotSaved)
   app.use(workBudgetRefusal)
-  app.use(canvasWriteRefusal)
+  app.use(canvasRefusal)
   app.use(routeErrorAnswer)
 }
