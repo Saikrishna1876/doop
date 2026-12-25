@@ -466,6 +466,8 @@ export interface IntegrationsStatus {
 }
 import { getIdentity } from './identity'
 import { editorSession } from './editorSession'
+import { saveInOrder } from './saveOrder'
+import { watchTheirSaves } from './theirSaves'
 
 function agentScope(workspaceId: string | undefined): string {
   return workspaceId ? `?workspace=${encodeURIComponent(workspaceId)}` : ''
@@ -595,25 +597,31 @@ function retryAfterOf(res: Response): number | undefined {
   return Number.isFinite(seconds) && seconds >= 0 ? seconds : undefined
 }
 
-/** canvas-actors: how often an edit sent through the app API under its request id is sent while
- *  the server answers 503 (its canvas's actor busy), and the longest wait between two tries. */
-const throughRetry = { tries: 3, maxWaitS: 10 }
+/** How often a write the server answers 503 to is sent in all, and the longest wait between two tries. An edit sent
+ *  under its request id has its canvas's actor to wait for; any other, a canvas that keeps changing. */
+const RETRY = { underRequestId: 3, whileBusy: 5, maxWaitS: 10 }
 
-/** An edit sent through the app API under the request id it was sent to the actor with: a 503
- *  (the actor did not take it in time) is sent again after `Retry-After`, under the same id, at
- *  most `throughRetry.tries` times in all; an edit the actor committed meanwhile is then answered
- *  as committed, never written twice, so a caller hears no failure for an edit that landed. */
-async function sendUnderRequestId<T>(send: () => Promise<T>): Promise<T> {
+/** Send a write again, after `Retry-After`, while the server answers it with a 503 it may be sent again after. */
+async function sendAgain<T>(send: () => Promise<T>, tries: number, may: (busy: ApiError) => boolean): Promise<T> {
   for (let attempt = 1; ; attempt++) {
     try {
       return await send()
     } catch (error) {
-      if (!(error instanceof ApiError && error.status === 503) || attempt >= throughRetry.tries) throw error
-      const waitS = Math.min(throughRetry.maxWaitS, error.retryAfterS ?? 1)
+      if (!(error instanceof ApiError && error.status === 503 && may(error)) || attempt >= tries) throw error
+      const waitS = Math.min(RETRY.maxWaitS, error.retryAfterS ?? 1)
       await new Promise((resolve) => setTimeout(resolve, waitS * 1000))
     }
   }
 }
+
+/** An edit sent through the app API under the request id it was sent to the actor with: an edit the actor committed
+ *  meanwhile is answered as committed, never written twice, so a caller hears no failure for an edit that landed. */
+const sendUnderRequestId = <T>(send: () => Promise<T>) => sendAgain(send, RETRY.underRequestId, () => true)
+
+/** A write the server had no time for (`RetryLaterError`, server/retryLater.ts). The `Retry-After` is what says that
+ *  nothing was written: a 503 without one may come from a proxy, after the write landed. */
+const sendWhileBusy = <T>(send: () => Promise<T>) =>
+  sendAgain(send, RETRY.whileBusy, ({ retryAfterS }) => retryAfterS !== undefined)
 
 export const api = {
   listWebhooks: () => req<WebhookInfo[]>('/api/webhooks'),
@@ -914,17 +922,15 @@ export const api = {
       pages: import('../../shared/types').CanvasPageInfo[]
       frames: Frame[]
     }>(`/api/canvases/${canvasId}/pages/${pageId}/duplicate`, { method: 'POST' }),
-  createFrame: (canvasId: string, input: Partial<Frame> & { name: string }) =>
-    req<Frame>(`/api/canvases/${canvasId}/frames`, {
-      method: 'POST',
-      body: JSON.stringify({
-        pageId:
-          useStore.getState().canvas?.id === canvasId ? (useStore.getState().activePageId ?? undefined) : undefined,
-        ...input,
-        ...(typeof input.html === 'string' ? { html: frameSource(input.html) } : {}),
-        actor: actor(),
-      }),
-    }),
+  createFrame: (canvasId: string, input: Partial<Frame> & { name: string }) => {
+    const body = JSON.stringify({
+      pageId: useStore.getState().canvas?.id === canvasId ? (useStore.getState().activePageId ?? undefined) : undefined,
+      ...input,
+      ...(typeof input.html === 'string' ? { html: frameSource(input.html) } : {}),
+      actor: actor(),
+    })
+    return sendWhileBusy(() => req<Frame>(`/api/canvases/${canvasId}/frames`, { method: 'POST', body }))
+  },
   updateFrame: async (frameId: string, patch: Partial<Frame>, expectedUpdatedAt?: number, after?: Promise<void>) => {
     /* HTML made from a frame whose page this browser has not read (or holds
        stale) would save a blank or old design over the real one */
@@ -942,8 +948,13 @@ export const api = {
       /* `requestId`: an edit sent to the actor whose answer was lost; on a canvas the actor
          writes, the server hands it to the actor under that id, which answers one it already
          committed as committed rather than writing it twice */
-      const save = (requestId?: string) =>
-        patchFrame(frameId, { ...sent, expectedUpdatedAt, actor: actor(), ...(requestId ? { requestId } : {}) })
+      const save = (fields: Partial<Frame>, against = expectedUpdatedAt, requestId?: string) =>
+        patchFrame(frameId, {
+          ...fields,
+          expectedUpdatedAt: against,
+          actor: actor(),
+          ...(requestId ? { requestId } : {}),
+        })
       /* A queued Inspector edit belongs to the canvas where it was typed.
          Capture its source and destination before waiting for the prior write. */
       const canvas = useStore.getState().canvas
@@ -955,7 +966,7 @@ export const api = {
           sent,
           (error, requestId) => {
             console.warn('[canvas actors] direct edit failed; saving through the app', error)
-            return sendUnderRequestId(() => save(requestId))
+            return sendUnderRequestId(() => save(sent, expectedUpdatedAt, requestId))
           },
           expectedUpdatedAt,
         ).catch((error: unknown) => {
@@ -977,7 +988,11 @@ export const api = {
         const html = sent.html ?? useStore.getState().canvas?.frames.find((frame) => frame.id === frameId)?.html
         return (html === undefined ? edited : { ...edited, html }) as Frame
       }
-      return await save()
+      const madeOn = useStore.getState().canvas?.frames.find((frame) => frame.id === frameId)?.updatedAt
+      const overtaken = watchTheirSaves(frameId, madeOn)
+      return await saveInOrder<Partial<Frame>, Frame>(frameId, sent, expectedUpdatedAt, sendWhileBusy, (fields) =>
+        save(fields, expectedUpdatedAt ?? overtaken()),
+      )
     } finally {
       finish()
       settled()

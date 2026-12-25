@@ -8,6 +8,7 @@ import { packMap, type FrameMap } from '../shared/frameMap.ts'
 import { prepareFramePatch } from '../shared/framePatch.ts'
 import { prepareFrameHtml, type FrameWriteStore } from '../shared/framePipeline.ts'
 import { wakingHtml } from '../shared/frameWake.ts'
+import { AttachedLibrary, takeUpNamed, type LibraryAttachment } from '../shared/libraryCommands.ts'
 import { WorkBudgetError } from './workBudget.ts'
 import { restingHtml } from './frameRest.ts'
 import { env } from './env.ts'
@@ -83,31 +84,55 @@ export function finishRender(
   return { kind: 'write', html, icons }
 }
 
-/** Each worker sees its own writes to a private copy of the definitions. External
- * reads need the live store. Discard the entire speculative pass in that case. */
+/** What the rest of the canvas would answer a write, sent ahead with it. */
+export interface CanvasAnswers {
+  /** by component id, of those asked about so far: does the frame its main is said to be in hold it? */
+  mains: ReadonlyMap<string, boolean>
+  /** what the workspace's libraries publish under the names asked about so far */
+  library: LibraryAttachment | undefined
+  /** filled with what the write asked and nobody answered yet */
+  needs: { mains: Set<string>; names: Set<string> }
+}
+
+/** Each worker sees its own writes to a private copy of the definitions. What it asks of the rest of the canvas
+ * is in `answers`. Without them such a question needs the live store: the entire speculative pass is discarded. */
 export function inFrameSnapshot<T>(
   { canvasId, defs, supplies }: Pick<RenderInput, 'canvasId' | 'defs' | 'supplies'>,
   run: (snapshot: FrameWriteStore, saved: ComponentDef[]) => T,
+  answers?: CanvasAnswers,
 ): T | undefined {
   const saved: ComponentDef[] = []
   const needsStore = new Error('render needs the live store')
   function external(): never {
     throw needsStore
   }
+  const library = new AttachedLibrary(answers?.library ?? {})
   const snapshot: FrameWriteStore = {
     canvasId,
     components: () => defs,
     frameHtml: external,
-    frameHoldsMain: external,
-    missingComponent: external,
+    frameHoldsMain(_frameId, id) {
+      if (!answers) return external()
+      const held = answers.mains.get(id)
+      if (held === undefined) answers.needs.mains.add(id)
+      return held ?? false
+    },
+    missingComponent(ref, adoption, issues) {
+      if (!answers) return external()
+      const resolved = library.named(ref)
+      if (resolved !== 'unasked') return takeUpNamed(snapshot, resolved, adoption, issues, library.origin, Date.now())
+      answers.needs.names.add(ref)
+      return undefined
+    },
     iconOrigin: supplies.iconOrigin,
     leanFrames: env.DOOP_LEAN_FRAME_STORAGE,
     compactFrames: env.DOOP_COMPACT_FRAME_STORAGE,
     saveComponent(def) {
       const index = defs.findIndex((other) => other.id === def.id)
-      if (index < 0) throw needsStore
+      if (index < 0 && !answers) throw needsStore
       markRenderRev(def, defs[index])
-      defs[index] = def
+      if (index < 0) defs.push(def)
+      else defs[index] = def
       saved.push(def)
     },
   }

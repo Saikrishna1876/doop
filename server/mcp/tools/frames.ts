@@ -5,12 +5,14 @@ import { store } from '../../store.ts'
 import { composedHtml } from '../../frameCompose.ts'
 import { TOOL_SHAPES } from '../../agentToolShapes.ts'
 import { runCanvasWrite } from '../../canvasWrites.ts'
-import { FIT_NEEDS_HTML, fitWrittenFrame, updateFrameMetaWithFit } from '../../frameFit.ts'
+import { FIT_NEEDS_HTML, updateFrameMetaWithFit } from '../../frameFit.ts'
 import { imagesForFrames } from '../../assets.ts'
 import { COMPOSE_CHECK } from '../../guide.ts'
 import { compactFrameHtml, frameEditProblem, unbalancedProblem, instancesIn } from '../../componentActions.ts'
 import { frameSummary } from '../../canvasOverview.ts'
-import { streamChunkNotes } from '../../componentTools.ts'
+import { createDocument, saveDocument } from '../../agentDocuments.ts'
+import { streamChunkNotes } from '../../frameReview.ts'
+import { loadedHtmlLength } from '../../frameHtml.ts'
 import { componentSystemPlan } from '../../reuseNotes.ts'
 import { DOOP_ATTR } from '../../../shared/doopAttrs.ts'
 import {
@@ -62,29 +64,27 @@ export function registerFrameTools(server: McpServer, ctx: ToolContext): void {
     async ({ canvas_id, pageId, name, html, x, y, width, height, fit_to_content, agent_name }) => {
       if (!(await canvasFor(canvas_id, 'edit'))) return noCanvas(canvas_id)
       if (fit_to_content && !html.trim()) return err(FIT_NEEDS_HTML)
-      const created = await runCanvasWrite(canvas_id, {
-        type: 'create-frame',
-        input: { name, pageId, html, x, y, width, height },
+      const created = await createDocument(canvas_id, {
+        input: { name, pageId, x, y, width, height },
+        html,
         actor: actorFrom(agent_name),
-        inline: 'mcp',
+        surface: 'mcp',
+        fit: fit_to_content,
       })
-      if (created && 'inline' in created) return err(created.inline)
-      if (!created) return noCanvas(canvas_id)
-      const fit = fit_to_content ? await fitWrittenFrame(created, fit_to_content, actorFrom(agent_name)) : undefined
-      const frame = fit?.frame ?? created
+      if (!created.ok) return 'inline' in created ? err(created.inline) : noCanvas(canvas_id)
+      const { frame, fit, review } = created
       const canvas = store.getCanvas(canvas_id)
       const result = withFitNote(
-        withComponentNotes(
+        withNotesFirst(
           withEscapeNote(
-            frame.html.length > 0
+            loadedHtmlLength(frame) > 0
               ? textWithNudge({ ok: true, frame: frameSummary(frame) }, REVIEW_NUDGE)
               : canvas
                 ? textWithNudge({ ok: true, frame: frameSummary(frame) }, componentSystemPlan(canvas))
                 : text({ ok: true, frame: frameSummary(frame) }),
             html,
           ),
-          frame,
-          { review: frame.html.length > 0 },
+          (await review).notes,
         ),
         fit,
       )
@@ -162,27 +162,22 @@ export function registerFrameTools(server: McpServer, ctx: ToolContext): void {
       /* refused there if it adds inline data: every form the agent may have read the frame in
          counts as what it already held, so a rewrite of the full form carries over what the
          canvas supplies to it (server/canvasWrites.ts) */
-      const written = await runCanvasWrite(current.canvasId, {
-        type: 'write-frame',
-        frameId: frame_id,
-        patch: { html },
+      const saved = await saveDocument(current, {
+        html,
         actor: actorFrom(agent_name),
-        replace: true,
-        inline: 'mcp',
+        surface: 'mcp',
+        fit: fit_to_content,
       })
-      if (written && 'inline' in written) return err(written.inline)
-      if (!written) return noFrame(frame_id)
-      const fit = fit_to_content ? await fitWrittenFrame(written, fit_to_content, actorFrom(agent_name)) : undefined
-      const frame = fit?.frame ?? written
+      if (!saved.ok) return 'inline' in saved ? err(saved.inline) : noFrame(frame_id)
+      const { frame, fit, review } = saved
       return withPreview(
         withGuidelinesNudge(
           await withStatusNudge(
             await withFeedback(
               withFitNote(
-                withComponentNotes(
+                withNotesFirst(
                   withEscapeNote(textWithNudge({ ok: true, frame: frameSummary(frame) }, REVIEW_NUDGE), html),
-                  frame,
-                  { review: true },
+                  (await review).notes,
                 ),
                 fit,
               ),
@@ -247,7 +242,7 @@ export function registerFrameEditTools(server: McpServer, ctx: ToolContext): voi
               `Stream complete. ${REVIEW_NUDGE}`,
             )
           : text({ ok: true, streaming: true, htmlBytes: frame.html.length }),
-        streamChunkNotes(frame, { start, done }),
+        await streamChunkNotes(frame, { start, done }),
       )
       /* nudge only on the first chunk — mid-stream results should stay lean.
          The escape check rides along: the opening chunk decides the stream. */

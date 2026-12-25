@@ -106,7 +106,8 @@ import {
   restoreComponent,
   updateComponent,
 } from '../server/componentActions.ts'
-import { componentWriteNotes, runComponentTool, type ToolContext } from '../server/componentTools.ts'
+import { runComponentTool, type ToolContext } from '../server/componentTools.ts'
+import { reviewWrittenFrame } from '../server/frameReview.ts'
 import { execTool, newRunState } from '../server/resident.ts'
 import { parse, runOperation, WorkBudgetError } from '../server/workBudget.ts'
 import { canvasPages } from '../shared/pages.ts'
@@ -413,10 +414,8 @@ const OPERATIONS: Record<string, Case> = {
       ),
   },
   'a frame write, then the notes an agent is given about it': {
-    run: ({ page }) => {
-      const frame = actions.updateFrame(page.id, { html: framed(page.id).replace('One', 'Uno') }, actor)!
-      return componentWriteNotes(frame, { review: true })
-    },
+    run: ({ page }) =>
+      reviewWrittenFrame(actions.updateFrame(page.id, { html: framed(page.id).replace('One', 'Uno') }, actor)!),
   },
   'deleting the frame that holds a main': {
     run: ({ mainFrame }) => actions.deleteFrame(mainFrame.id, actor),

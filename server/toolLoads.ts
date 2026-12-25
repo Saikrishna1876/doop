@@ -8,7 +8,7 @@ import { store } from './store.ts'
 import { detached } from './journal.ts'
 import { runOperation } from './workBudget.ts'
 import { WriteRefusedError } from './writeRefusal.ts'
-import { CanvasLoadConflict } from './canvasLifecycle.ts'
+import { RetryLaterError } from './retryLater.ts'
 
 /** The canvases a tool call names: `canvas_id`, and the canvases of
  *  `frame_id` / `frame_ids`, found in memory. The frames whose canvas is not
@@ -115,8 +115,8 @@ export function loadToolTargets(server: McpServer): void {
       try {
         return await (params.length > 1 ? withArgsCanvases(params[0], forward, name) : forward())
       } catch (error) {
-        /* A load failed or the operation undid a refused write. Tell the agent why. */
-        if (error instanceof WriteRefusedError || error instanceof CanvasLoadConflict)
+        /* A load or a save could not catch up, or the operation undid a refused write. Tell the agent why. */
+        if (error instanceof WriteRefusedError || error instanceof RetryLaterError)
           return { content: [{ type: 'text' as const, text: `Error: ${error.message}` }], isError: true }
         throw error
       }

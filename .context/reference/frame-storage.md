@@ -69,7 +69,8 @@ page: [INDEX.md](INDEX.md).
   `server/frameHtml.ts`): a mapped frame whose source is at most half its HTML, and gives that HTML back to the
   character, holds the source alone. Reading `frame.html` writes it out from the definitions the map names, as
   they were when the frame was rendered, and keeps it in one cache for the whole server (`largeViews`), bounded
-  in bytes. That costs milliseconds for a frame of a million characters, so code that runs for every frame asks
+  in bytes. That costs milliseconds for a frame of a million characters, and hundreds of them where components
+  nest deeply, so code that runs for every frame asks
   what was noted instead: `loadedHtmlLength`, `residentOverview`, `isCanvasElement`, `instancesShown`,
   `htmlKey`. `standingMap(frame)` is the map while the HTML is written out from it: a save stores its source and
   a component change sends it to the worker, neither reading the HTML. A write puts plain HTML on the frame until
@@ -80,6 +81,16 @@ page: [INDEX.md](INDEX.md).
   (`htmlLoaded`, `carriesHtml`) must know all three ways: plain, a small frame's getter and a large one's. Tests:
   `framesInMemory.test.ts` (one measures the heap), `largeFrameRoom.server.test.ts` (what open clients are sent),
   `frameCompaction.test.ts`, `propagation.test.ts`.
+- Many frames' HTML at once (`writtenFrames`, `server/writeOut.ts`): what sends a page or a canvas whole, or copies
+  one, first has its frames written out on a worker, and then reads each through `whole(frame)`. Read one after
+  another they are written out on the request thread, every one of them on a canvas larger than `largeViews`
+  holds. Frames that change meanwhile are written out again, and those who read a canvas at the same time share the
+  work. `init`, `page:frames`, page and canvas copies and the saves after a component change go through it; an older
+  client's restyle hands its worker the references. `server/writeOutGuard.ts` watches for a pass that does not:
+  over 4M characters of several frames written out in one turn of the event loop is logged once per place, and
+  refused in the server tests (`DOOP_WRITE_OUT_GUARD`). So is a single frame over 128K characters written out or
+  parsed on the request thread by an operation that leaves those to a worker (`ON_WORKERS` there lists them).
+  Tests: `writeOut.test.ts`, `largeCanvasOpen.server.test.ts`, `largeFrameSaves.server.test.ts`.
 - For direct edits to compact HTML, `server/db/writes/componentTransaction.ts` provides a
   transaction for the server writer. The writer supplies all
   definitions needed by the frame and its history, including nested ones, and checks the
@@ -367,9 +378,10 @@ page: [INDEX.md](INDEX.md).
   HTML field is read-only and empty until then, and `api.updateFrame` refuses HTML for a frame whose page is
   not ready, so a blank or stale copy is never saved.
   A join without `pagesOnDemand` (the native apps, a tab on an older bundle) is sent the whole canvas and every
-  frame's HTML, and pins every page while it is in the room. Its frames are composed one per event-loop turn
-  before it joins (`composeAhead`), passing again over any whose HTML, or the canvas's tokens or components,
-  changed meanwhile, as the last wait before `init`, which gathers them; it stops if the socket closes. Composed
+  frame's HTML, and pins every page while it is in the room. What `init` and `page:frames` carry is made ready
+  first (`readyFrames`): written out on a worker, and for a client that does not compose, composed one frame per
+  event-loop turn. It passes again over any whose HTML, or the canvas's tokens or components, changed meanwhile, as
+  the last wait before the message, which gathers them; it stops if the socket closes. Composed
   in one pass, a canvas of thousands of frames held the event loop for seconds. Tests: `pageLoading.server.test.ts`,
   `pageLoading.browser.test.ts` (fixture `tests/fixtures/pageLoading.html`, the room played by the test), the
   paged cases in `canvasActors.server.test.ts`, `pageWaits.test.ts`, `deletePageLoading.test.ts`,

@@ -68,6 +68,7 @@ import { noteRefsUnknown, refsHtmlLoaded } from './actorRefs.ts'
 import { env } from './env.ts'
 import { sameDefinitions } from './actorRender.ts'
 import { framePool, TURN_TIMEOUT_MS } from './frameThread.ts'
+import { writtenFrames } from './writeOut.ts'
 import type preparePageFrame from './pageFrameWorker.ts'
 import { needsWaking, wakeFrame, readsKeptRevisions, type ReadIds, type WakeReport } from './frameRest.ts'
 import { forgetCounts } from './componentUsage.ts'
@@ -1356,12 +1357,13 @@ class Store {
     if (!source) return undefined
     /* the copy keeps the components' earlier revisions */
     await this.loadRevisions(id)
+    const written = await writtenFrames(id, () => source.frames)
     const now = Date.now()
     const canvasId = nanoid(10)
     const sourceFrames = options.community ? source.frames.filter((frame) => !frame.demo) : source.frames
     const frameIds = new Map(sourceFrames.map((frame) => [frame.id, nanoid(10)]))
     /* the copies share one createdAt, so each keeps its place in the stack */
-    const frames = sourceFrames.map((frame) => ({
+    const frames = sourceFrames.map(written.whole).map((frame) => ({
       ...frame,
       id: frameIds.get(frame.id)!,
       html: remapFrameTargets(options.community ? withoutImportIdentity(frame.html) : frame.html, frameIds),
@@ -1500,6 +1502,7 @@ class Store {
   async copyPage(canvasId: string, pageId: string, by: string): Promise<PageCopy | undefined> {
     const canvas = await this.loadPages(canvasId, [pageId])
     if (!canvas) return undefined
+    const written = await writtenFrames(canvasId, () => pageFrames(canvas, pageId))
     const plan = this.planPageCopy(canvasId, pageId)
     if (!plan) return undefined
     const { source, page, frameIds, guides } = plan
@@ -1509,7 +1512,7 @@ class Store {
     /* a canvas on an actor has its pages copied there (server/actorHostCommands.ts) */
     if (canvas.frameStore === 'actor') throw new PageCopyHostError(canvasId)
     /* links within the page follow the copy; links to other pages stay */
-    const frames: Frame[] = sourceFrames.map((frame) => ({
+    const frames: Frame[] = sourceFrames.map(written.whole).map((frame) => ({
       ...frame,
       id: frameIds.get(frame.id)!,
       html: remapFrameTargets(frame.html, frameIds),

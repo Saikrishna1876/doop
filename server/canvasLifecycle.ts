@@ -1,3 +1,4 @@
+import { RetryLaterError } from './retryLater.ts'
 import type { Canvas, Frame } from '../shared/types.ts'
 import { canvasPages, framePageId, pageFrames } from '../shared/pages.ts'
 import { htmlLoaded, unloadHtml } from './frameHtml.ts'
@@ -13,7 +14,7 @@ export type HoldScope = 'all' | PageScope
 const MAX_LOAD_PASSES = 3
 
 /** The caller can try again once the canvas settles. */
-export class CanvasLoadConflict extends Error {
+export class CanvasLoadConflict extends RetryLaterError {
   constructor() {
     super('The canvas changed while loading. Please try again.')
     this.name = 'CanvasLoadConflict'

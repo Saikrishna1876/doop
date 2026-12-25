@@ -9,6 +9,7 @@ import { carriedFor } from '../shared/libraryCommands.ts'
 import type { StackWrite } from '../shared/frameStack.ts'
 import type { FrameStatus } from '../shared/frameStatuses.ts'
 import * as actions from './actions.ts'
+import type { PreparedEdit } from './actions/frames.ts'
 import { isActorCanvas, onCommittedWrites, whenBehind } from './actorFrames.ts'
 import { noteActorCanvasOpened, pendingSeed, seedNewActorCanvas } from './actorCanvases.ts'
 import { actorFeeding, applyCommittedWrite, catchUpTo, runOnActor } from './actorHost.ts'
@@ -48,7 +49,8 @@ import {
   detachInFrame,
 } from './componentActions.ts'
 import { canvasPages } from '../shared/pages.ts'
-import { editWithWorker, saveWithWorker } from './frameEdit.ts'
+import { createWithWorker, editWithWorker, saveWithWorker, type SavedFrame } from './frameEdit.ts'
+import { inOrder, writesAhead } from './frameChange/order.ts'
 import { frameAssets, INLINE_REFUSAL } from './frameAssets.ts'
 import { WriteRefusedError } from './writeRefusal.ts'
 import { componentReuseNotes } from './reuseNotes.ts'
@@ -725,20 +727,14 @@ const local = {
     const result = restoreComponentVersion(canvasId, command.component, command.rev, command.actor, seeded(command.ids))
     return { ...result, ...viewIf(command.view, canvasId, result.component) }
   },
-  'create-frame': (canvasId, command): Frame | InlineRefusal | undefined => {
+  'create-frame': (canvasId, command): SavedFrame | Promise<SavedFrame> => {
     const inline = command.inline && inlineDataRefusal(command.input.html, '', command.inline)
     if (inline) return { ok: false, inline }
-    return actions.createFrame(canvasId, command.input, command.actor)
+    return createWithWorker(canvasId, command, (preparedEdit) =>
+      actions.createFrame(canvasId, command.input, command.actor, { preparedEdit }),
+    )
   },
-  'write-frame': (_canvasId, command) => {
-    /* a frame that is not there holds nothing: the check never depends on the lookup */
-    const frame = store.getFrame(command.frameId)
-    const inline =
-      command.inline &&
-      inlineDataRefusal(command.patch.html, frame ? heldOf(frame, command.inline) : '', command.inline)
-    if (inline) return { ok: false as const, inline }
-    return actions.updateFrame(command.frameId, command.patch, command.actor, command.replace ? { replace: true } : {})
-  },
+  'write-frame': (canvasId, command) => saveLocally(canvasId, command),
   'append-frame-html': (_canvasId, command) => appendLocally(command),
   'settle-stream': (_canvasId, command) => actions.settleStream(command.frameId, command.lastActivity),
   'close-stream': (_canvasId, command) => actions.closeStream(command.frameId, command.lastActivity),
@@ -812,6 +808,8 @@ export async function runPropertyWrite(frame: Frame, input: unknown, actor: Acto
   const { canvasId } = frame
   if (!env.DOOP_COMPACT_FRAME_STORAGE)
     return { kind: 'unsupported', reason: 'Direct property edits are disabled.' } as const
+  /* a whole save that came first may still be on a worker */
+  await writesAhead(frame)
   const revisions = store.revisionsGate(canvasId)
   if (revisions) await revisions
   const seed = pendingSeed(canvasId)
@@ -875,11 +873,41 @@ export function runCanvasWrite<const C extends CanvasWrite>(
        handler against its command, and `CanvasWriteResults` is read off the handlers, so what
        is asserted here is only that `local[command.type]` is the handler of `command.type` */
     const handler = local[command.type] as (canvasId: string, command: CanvasWrite) => unknown
-    const result = handler(canvasId, command)
+    const frame = frameWritten(command)
+    const result = frame
+      ? takeTurn(canvasId, frame, command, () => handler(canvasId, command))
+      : handler(canvasId, command)
     return Promise.resolve(result) as Promise<CanvasWriteResult<C>>
   } catch (error) {
     return Promise.reject(error instanceof Error ? error : new Error(String(error)))
   }
+}
+
+/** The commands about what a frame's document says: each lands after the ones that came before it, also while one
+ *  of those is on a worker. Deleting the frame, or its place on the canvas, waits for nobody. */
+const WRITES_HTML: ReadonlySet<CanvasWrite['type']> = new Set([
+  'write-frame',
+  'edit-frame-html',
+  'append-frame-html',
+  'change-instances',
+  'restore-version',
+  'stamp-element-id',
+  'stamp-element-ids',
+])
+
+function frameWritten(command: CanvasWrite): Frame | undefined {
+  if (command.type === 'insert-instance') return store.getFrame(command.input.frameId)
+  return 'frameId' in command && WRITES_HTML.has(command.type) ? store.getFrame(command.frameId) : undefined
+}
+
+function takeTurn(canvasId: string, frame: Frame, command: CanvasWrite, write: () => unknown) {
+  if (!writesAhead(frame)) return inOrder(frame, write)
+  return inOrder(frame, () => {
+    /* what was so when it was submitted may not be so any more */
+    checkCommand(canvasId, command)
+    if (isActorCanvas(canvasId)) throw new Error('Canvas moved to an actor during frame save')
+    return write()
+  })
 }
 
 /** Store inline files before dispatch. Local browser saves do this inside
@@ -950,49 +978,61 @@ function checkCommand(canvasId: string, command: CanvasWrite) {
     throw new FrameVersionConflict(frame)
 }
 
-/* Ordinary browser saves can arrive without a version, including a small follow-up to a
-   large edit. Keep their arrival order on this frame only. A failed save releases the next. */
-type SaveQueue = { pending?: Promise<Frame | undefined>; lastSaved?: number }
-const saving = new WeakMap<Frame, SaveQueue>()
+/** The version a person's last save gave each frame. */
+const lastBrowserSave = new WeakMap<Frame, number>()
 
+/** Ordinary browser saves can arrive without a version, including a small follow-up to a large edit. One that waited
+ *  its turn may follow the editor's own saves, and must not overwrite what anyone else wrote after it was submitted. */
 function saveBrowserFrame(canvasId: string, frame: Frame, command: WriteFrameCommand) {
   const { frameId, actor } = command
   const submitted = frame.updatedAt
-  const queue: SaveQueue = saving.get(frame) ?? {}
-  const write = () => {
+  return inOrder(frame, () => {
     checkCommand(canvasId, command)
     if (store.getFrame(frameId) !== frame) return undefined
     if (isActorCanvas(canvasId) || store.getCanvas(canvasId)?.frameStore === 'actor')
       throw new Error('Canvas moved to an actor during frame save')
-    // An unversioned save may follow our own queued writes, but must not overwrite a
-    // stream or other writer that got there after it was submitted.
     const version = frame.updatedAt
-    if (version !== submitted && version !== queue.lastSaved) throw new FrameVersionConflict(frame)
+    if (version !== submitted && version !== lastBrowserSave.get(frame)) throw new FrameVersionConflict(frame)
+    const overtaken = () => {
+      if (frame.updatedAt !== version) throw new FrameVersionConflict(frame)
+    }
     const assets = command.patch.html
       ? frameAssets(canvasId, command.patch.html, () => storedHtmlOf(frame), { keep: true })
       : undefined
     const patch = assets ? { ...command.patch, html: assets.html } : command.patch
     const save = () =>
-      saveWithWorker(frame, { ...command, patch }, (preparedEdit) => {
-        if (store.getFrame(frameId) !== frame) return undefined
-        if (frame.updatedAt !== version) throw new FrameVersionConflict(frame)
-        const canvas = store.getCanvas(canvasId)
-        if (!canvas || (patch.pageId !== undefined && !canvasPages(canvas).some((page) => page.id === patch.pageId)))
-          return undefined
-        const saved = actions.updateFrame(frameId, patch, actor, { preparedEdit })
-        if (saved) queue.lastSaved = saved.updatedAt
-        return saved
-      })
+      saveWithWorker(
+        frame,
+        { ...command, patch },
+        (preparedEdit) => {
+          if (store.getFrame(frameId) !== frame) return undefined
+          overtaken()
+          const canvas = store.getCanvas(canvasId)
+          if (!canvas || (patch.pageId !== undefined && !canvasPages(canvas).some((page) => page.id === patch.pageId)))
+            return undefined
+          const saved = actions.updateFrame(frameId, patch, actor, { preparedEdit })
+          if (saved) lastBrowserSave.set(frame, saved.updatedAt)
+          return saved
+        },
+        { overtaken },
+      )
     return assets ? assets.save(actor.name, command.uploaderId).then(save) : save()
-  }
-  const result = queue.pending ? queue.pending.then(write, write) : write()
-  if (!(result instanceof Promise)) return result
-  const pending = result.finally(() => {
-    if (queue.pending === pending) saving.delete(frame)
   })
-  queue.pending = pending
-  saving.set(frame, queue)
-  return pending
+}
+
+/** Everyone else's save of a frame: an agent's whole document, an import's, a sync's. */
+function saveLocally(canvasId: string, command: WriteFrameCommand): SavedFrame | Promise<SavedFrame> {
+  const { frameId, patch, actor, inline, replace } = command
+  const frame = store.getFrame(frameId)
+  /* a frame that is not there holds nothing, but its document is checked all the same */
+  const refusal = () => inline && inlineDataRefusal(patch.html, frame ? heldOf(frame, inline) : '', inline)
+  const save = (preparedEdit?: PreparedEdit) => actions.updateFrame(frameId, patch, actor, { replace, preparedEdit })
+  const here = () => {
+    const refused = refusal()
+    return refused ? { ok: false as const, inline: refused } : save()
+  }
+  if (!frame) return here()
+  return saveWithWorker(frame, command, save, { here, overtaken: () => checkCommand(canvasId, command) })
 }
 
 /** The find-and-replace, the inline-data check on its result and the write, in the order the

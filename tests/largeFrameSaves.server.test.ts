@@ -1,0 +1,194 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import type { ComponentDef } from '../shared/components.ts'
+import type { Canvas, Frame } from '../shared/types.ts'
+import { Client, startServer, type Server } from './harness.ts'
+
+/* Saving and creating large frames, from every place that does. The harness makes it an error for one of these to
+   write out or parse a large frame on the main thread (DOOP_WRITE_OUT_GUARD, server/writeOutGuard.ts), where it
+   would hold up everyone else on the server. */
+
+let server: Server
+let owner: Client
+let canvas: Canvas
+let key: string
+
+const ROW = '<doop-use component="Row"></doop-use>'
+/** A few KB of references that stand for about 640,000 characters. */
+const screen = (title: string, more = '') =>
+  `<!doctype html><html><head></head><body><h1>${title}</h1>${more}${ROW.repeat(190)}</body></html>`
+/** As long, and none of it a component. */
+const plain = (title: string) =>
+  `<!doctype html><html><head></head><body><h1>${title}</h1>${'<div class="card"><p>Text</p></div>'.repeat(9000)}</body></html>`
+
+beforeAll(async () => {
+  server = await startServer({ SYNC_PAGE_INTERVAL_MS: '0' })
+  owner = await new Client(server).signUp('large-saves@test.dev', 'Ada')
+  canvas = (await (await owner.post('/api/canvases', { name: 'Large' })).json()) as Canvas
+  key = ((await (await owner.post('/api/agent-keys', { name: 'saves' })).json()) as { secret: string }).secret
+  await component('Tag', '<b class="tag"><i class="dot"></i><span data-doop-prop="label">New</span></b>')
+  await component('Cell', '<div class="cell"><p>Title</p><doop-use component="Tag" label="in cell"></doop-use></div>')
+  await component('Row', `<section>${'<doop-use component="Cell"></doop-use>'.repeat(8)}</section>`)
+}, 70_000)
+
+afterAll(() => server?.stop())
+
+async function component(name: string, html: string) {
+  expect((await owner.post(`/api/canvases/${canvas.id}/components`, { name, html })).status).toBe(200)
+}
+
+const read = async () => (await (await owner.get(`/api/canvases/${canvas.id}`)).json()) as Canvas
+const frameNow = async (id: string) => (await read()).frames.find((frame) => frame.id === id)!
+
+async function made(html: string): Promise<Frame> {
+  const response = await owner.post(`/api/canvases/${canvas.id}/frames`, { name: 'Screen', html })
+  expect(response.status).toBe(200)
+  return (await response.json()) as Frame
+}
+
+interface Answer {
+  frame: { id: string; version: string }
+  html_changed: boolean
+  notes: string[]
+  warnings: string[]
+}
+
+async function api(method: string, path: string, body?: string, headers: Record<string, string> = {}) {
+  const response = await fetch(`${server.base}/api/v1${path}`, {
+    method,
+    body,
+    headers: { Authorization: `Bearer ${key}`, 'Doop-Agent': 'Tester', 'Content-Type': 'text/html', ...headers },
+  })
+  return { status: response.status, text: await response.text() }
+}
+
+async function save(id: string, html: string, headers?: Record<string, string>) {
+  const { status, text } = await api('PUT', `/frames/${id}/html`, html, headers)
+  expect({ status, text: status === 200 ? '' : text }).toEqual({ status: 200, text: '' })
+  return JSON.parse(text) as Answer
+}
+
+async function tool(name: string, args: Record<string, unknown>): Promise<string> {
+  const response = await fetch(`${server.base}/mcp`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${key}`,
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name, arguments: { ...args, agent_name: 'Tester' } },
+    }),
+  })
+  const text = await response.text()
+  expect(text).not.toContain('"isError":true')
+  return text
+}
+
+describe('over the agent API', () => {
+  it('creates a frame and replaces its document', async () => {
+    const { status, text } = await api('POST', `/canvases/${canvas.id}/frames?name=Api`, screen('Made'))
+    expect(status).toBe(201)
+    const created = JSON.parse(text) as Answer
+    const saved = await save(created.frame.id, screen('Saved', '<p>more</p>'))
+    /* it reads back with the ids its instances were given */
+    expect(saved.html_changed).toBe(true)
+    const { html } = await frameNow(created.frame.id)
+    expect(html).toContain('<h1>Saved</h1><p>more</p>')
+    expect(html.length).toBeGreaterThan(600_000)
+  })
+
+  it('says when a document was stored as it was sent', async () => {
+    const { id } = await made(screen('Again'))
+    const { text } = await api('GET', `/frames/${id}/html`)
+    expect((await save(id, text)).html_changed).toBe(false)
+    expect((await save(id, plain('Plain'))).html_changed).toBe(false)
+  })
+
+  it('says what a document should have reused', async () => {
+    const { id } = await made(screen('Notes'))
+    const { notes } = await save(id, plain('Cards'))
+    expect(notes).toEqual([expect.stringContaining('9000 blocks in this frame share one structure')])
+  })
+
+  it('refuses a tag left open and inline data, and writes nothing', async () => {
+    const { id, html } = await made(screen('Refused'))
+    const open = await api('PUT', `/frames/${id}/html`, screen('Open', '<doop-use component="Tag">'))
+    expect(open.status).toBe(422)
+    const inline = await api(
+      'PUT',
+      `/frames/${id}/html`,
+      screen('Inline', `<img src="data:image/png;base64,${'A'.repeat(4000)}">`),
+    )
+    expect(inline.status).toBe(422)
+    expect(inline.text).toContain('nothing was written')
+    expect((await frameNow(id)).html).toBe(html)
+  })
+
+  it('holds a save with a version against the frame, and one without overwrites whatever is there', async () => {
+    const { id, updatedAt } = await made(screen('Versions'))
+    const newer = await save(id, screen('Newer'), { 'If-Match': `"${updatedAt}"` })
+    expect((await api('PUT', `/frames/${id}/html`, screen('Stale'), { 'If-Match': `"${updatedAt}"` })).status).toBe(409)
+    expect(Number(newer.frame.version)).toBeGreaterThan(updatedAt)
+    await save(id, screen('Last'))
+    expect((await frameNow(id)).html).toContain('<h1>Last</h1>')
+  })
+
+  it('answers each of two saves at once with its own version', async () => {
+    const { id } = await made(screen('Two'))
+    const [first, second] = await Promise.all([save(id, screen('First')), save(id, screen('Second'))])
+    expect(Number(second.frame.version)).toBeGreaterThan(Number(first.frame.version))
+    expect((await frameNow(id)).updatedAt).toBe(Number(second.frame.version))
+  })
+
+  it('carries a change to a component’s main to its definition', async () => {
+    const { id } = await made(screen('Main', '<nav class="top" data-doop-id="mainnav"><p>Menu</p></nav>'))
+    const from = { name: 'Nav', frameId: id, element: 'mainnav' }
+    expect((await owner.post(`/api/canvases/${canvas.id}/components`, from)).status).toBe(200)
+    const { text } = await api('GET', `/frames/${id}/html`)
+    await save(id, text.replace('Menu</p>', 'Changed menu</p>'))
+    const named = (defs: ComponentDef[] = []) => defs.find((def) => def.name === 'Nav')!
+    expect(named((await read()).components).template).toContain('Changed menu')
+    /* the same document in another frame: the main stays where it is, this one shows an instance */
+    const { id: second } = await made(screen('Second'))
+    await save(second, text)
+    expect(named((await read()).components).mainFrameId).toBe(id)
+    expect((await frameNow(second)).html).not.toContain('data-doop-component="')
+  })
+})
+
+it('over MCP', async () => {
+  const created = await tool('create_frame', { canvas_id: canvas.id, name: 'Mcp', html: screen('Made') })
+  const id = /\\"id\\":\s*\\"([\w-]+)\\"/.exec(created)![1]!
+  await tool('set_frame_html', { frame_id: id, html: plain('Set') })
+  expect((await frameNow(id)).html).toContain('<h1>Set</h1>')
+  expect(await tool('set_frame_html', { frame_id: id, html: screen('Set again') })).not.toContain('REUSE')
+  expect((await frameNow(id)).html).toContain('<h1>Set again</h1>')
+})
+
+it('from a person’s editor', async () => {
+  const { id } = await made(screen('Typed'))
+  const response = await owner.patch(`/api/frames/${id}`, { html: screen('Pasted over', '<p>x</p>') })
+  expect(response.status).toBe(200)
+  expect(((await response.json()) as Frame).html).toContain('<h1>Pasted over</h1><p>x</p>')
+})
+
+it('from the design sync', async () => {
+  const minted = await owner.post(`/api/canvases/${canvas.id}/sync-keys`, { name: 'App' })
+  const { secret } = (await minted.json()) as { secret: string }
+  const send = async (title: string) => {
+    const response = await fetch(`${server.base}/ingest/${secret}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ page: '/home', html: plain(title), title }),
+    })
+    expect(response.status).toBe(200)
+    return (await response.json()) as { frameId: string; created?: boolean; updated?: boolean }
+  }
+  const first = await send('First')
+  expect(first.created).toBe(true)
+  expect(await send('Second')).toEqual({ ok: true, frameId: first.frameId, updated: true })
+  expect((await frameNow(first.frameId)).html).toContain('<h1>Second</h1>')
+})

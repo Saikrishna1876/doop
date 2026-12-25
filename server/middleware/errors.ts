@@ -7,12 +7,12 @@ import { RendererBusyError } from '../renderBrowser.ts'
 import { reportError } from '../errorReports.ts'
 import { CanvasMismatchError, FRAME_CHANGED, FrameVersionConflict } from '../canvasWrites.ts'
 import { WriteRefusedError } from '../writeRefusal.ts'
-import { CanvasLoadConflict } from '../canvasLifecycle.ts'
+import { RetryLaterError } from '../retryLater.ts'
 
-/** A load that could not catch up with edits or a refused canvas write. */
+/** A load or a save that could not catch up with edits, or a refused canvas write. */
 export const canvasRefusal: express.ErrorRequestHandler = (error, _req, res, next) => {
   if (res.headersSent) return next(error)
-  if (error instanceof CanvasLoadConflict) return res.set('Retry-After', '1').status(503).json({ error: error.message })
+  if (error instanceof RetryLaterError) return res.set('Retry-After', '1').status(503).json({ error: error.message })
   if (error instanceof WriteRefusedError) return res.status(422).json({ error: error.message })
   if (error instanceof FrameVersionConflict) return res.status(409).json({ error: FRAME_CHANGED, frame: error.frame })
   if (error instanceof PropertyCommitPending) return res.status(409).json({ error: error.message })
@@ -36,7 +36,7 @@ export const undoRequest: express.ErrorRequestHandler = (error, _req, res, next)
 export const importRefusal =
   (fallback: string): express.ErrorRequestHandler =>
   (error, _req, res, next) => {
-    if (res.headersSent || error instanceof WorkBudgetError || error instanceof CanvasLoadConflict) return next(error)
+    if (res.headersSent || error instanceof WorkBudgetError || error instanceof RetryLaterError) return next(error)
     undoRequestWrites(res)
     res.status(400).json({ error: error instanceof Error ? error.message : fallback })
   }

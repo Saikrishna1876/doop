@@ -4,11 +4,11 @@ import { canvasPages, openingPageId, pageFrames } from '../../shared/pages.ts'
 import { store } from '../store.ts'
 import * as actions from '../actions.ts'
 import { beginOperation, endOperation } from '../workBudget.ts'
-import type { Canvas } from '../../shared/types.ts'
+import type { Canvas, Frame } from '../../shared/types.ts'
 import { htmlLoaded } from '../frameHtml.ts'
 import { type Conn, room, connRole, connectionFor } from './rooms.ts'
 import { send } from './delivery.ts'
-import { frameFor } from './broadcast.ts'
+import { framesFor, readyFrames } from './broadcast.ts'
 import { hasAgentPresence } from './presence.ts'
 
 /** The page a join opens on: the page of the frame the browser's URL links,
@@ -58,7 +58,11 @@ async function readAndSendPage(conn: Conn, pageId: string, attempt = 0): Promise
     return
   }
   /* closed, or no longer allowed in, while the page was read */
-  if (connectionFor(conn.ws) !== conn || !connRole(conn)) return
+  const gone = () => connectionFor(conn.ws) !== conn || !connRole(conn)
+  if (gone()) return
+  /* the last wait before the page is sent: the frames it made ready are current */
+  const ready = await readyFrames(conn.canvasId, pageId, conn.composes, gone)
+  if (gone()) return
   const current = store.getCanvas(conn.canvasId)
   if (!current) return
   const frames = pageFrames(current, pageId)
@@ -69,7 +73,7 @@ async function readAndSendPage(conn: Conn, pageId: string, attempt = 0): Promise
     return
   }
   conn.pages.add(pageId)
-  send(conn.ws, { type: 'page:frames', pageId, frames: frames.map((frame) => frameFor(conn, frame)) })
+  send(conn.ws, { type: 'page:frames', pageId, frames: frames.map(framesFor(conn, ready)) as Frame[] })
 }
 
 export function startRoomEviction(): void {

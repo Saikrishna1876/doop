@@ -3,7 +3,7 @@ import { activeComponents, type ComponentDef } from '../shared/components.ts'
 import { canvasPages, COMPONENTS_PAGE, framePageId } from '../shared/pages.ts'
 import { resolveToken, type DesignToken } from '../shared/designTokens.ts'
 import type { Canvas, Frame } from '../shared/types.ts'
-import { findComponentCandidates } from './componentActions.ts'
+import { findComponentCandidates, type CandidateFrame } from './componentCandidates.ts'
 import { DOOP_ATTR } from '../shared/doopAttrs.ts'
 import { firstBlock, withoutBlock } from '../shared/htmlBlocks.ts'
 import { authoredCss, declarationsOnly, hexesIn, normalHex } from './authoredCss.ts'
@@ -23,12 +23,15 @@ const MAX_REPEAT_NOTES = 2
 const UNTOKENED_COLORS = 4
 const ROOT_PALETTE = 3
 
+/** What the notes on a frame are read from: fields alone, so that a worker can be sent them
+ *  (server/frameChange/reviewFrame.ts). */
+export type ReviewedCanvas = Pick<Canvas, 'id' | 'components' | 'tokens' | 'tokenThemes' | 'pages'>
+export type ReviewedFrame = CandidateFrame & Pick<Frame, 'pageId'>
+
 /** Repeated structures inside one frame's markup, biggest first. */
-function repeatsIn(canvas: Canvas, frame: Frame) {
+function repeatsIn(frame: CandidateFrame) {
   /* the threshold goes in first: two panels of three rows each are three rows repeated, not two panels */
-  return findComponentCandidates({ ...canvas, frames: [frame] }, MAX_REPEAT_NOTES, REPEATS).filter(
-    (candidate) => candidate.elements_each >= 2,
-  )
+  return findComponentCandidates([frame], MAX_REPEAT_NOTES, REPEATS).filter((candidate) => candidate.elements_each >= 2)
 }
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`
@@ -62,7 +65,7 @@ function rootProperties(sheets: string[]): { name: string; color: boolean }[] {
   return found
 }
 
-function tokenNotes(canvas: Canvas, frame: Frame): string[] {
+function tokenNotes(canvas: ReviewedCanvas, frame: ReviewedFrame): string[] {
   const tokens = canvas.tokens ?? []
   const { sheets, inline } = authoredCss(frame.html)
   const notes: string[] = []
@@ -125,7 +128,7 @@ function bodyMarkup(html: string): string {
 }
 
 /** A screen of a product, as opposed to a component's main, a shape on the canvas or a demo. */
-function isScreen(canvas: Canvas, frame: Frame): boolean {
+function isScreen(canvas: ReviewedCanvas, frame: ReviewedFrame): boolean {
   if (frame.demo) return false
   if (frame.html.includes(DOOP_ATTR.component)) return false
   if (isCanvasElementHtml(frame.html)) return false
@@ -150,7 +153,7 @@ export function componentSystemPlan(canvas: Canvas): string {
 }
 
 /** After a screen is written: built without any component, on a canvas with or without a system. */
-export function componentSystemNotes(canvas: Canvas, frame: Frame): string[] {
+export function componentSystemNotes(canvas: ReviewedCanvas, frame: ReviewedFrame): string[] {
   if (frame.html.includes(DOOP_ATTR.instance) || !isScreen(canvas, frame)) return []
   const defs = activeComponents(canvas.components)
   if (!defs.length)
@@ -163,10 +166,10 @@ export function componentSystemNotes(canvas: Canvas, frame: Frame): string[] {
 }
 
 /** What a whole-frame write should have reused: components and tokens. */
-export function frameReuseNotes(canvas: Canvas, frame: Frame): string[] {
+export function frameReuseNotes(canvas: ReviewedCanvas, frame: ReviewedFrame): string[] {
   if (frame.demo) return []
   const notes = componentSystemNotes(canvas, frame)
-  const repeats = repeatsIn(canvas, frame).map(
+  const repeats = repeatsIn(frame).map(
     (repeat) =>
       `REUSE: ${repeat.occurrences} blocks in this frame share one structure (“${repeat.suggested_name}”${repeat.sample_text ? `, e.g. “${repeat.sample_text.slice(0, 40)}”` : ''}). Make it a component: create_component with frame_id "${frame.id}" and element "${repeat.example.element}", then replace each other copy with <doop-use component="${repeat.suggested_name}" …> in edit_frame_html, its own text and links as props.`,
   )
@@ -177,7 +180,7 @@ export function frameReuseNotes(canvas: Canvas, frame: Frame): string[] {
 export function componentReuseNotes(canvas: Canvas, def: ComponentDef, autoProps?: boolean): string[] {
   const main = canvas.frames.find((frame) => frame.id === def.mainFrameId)
   if (!main || !def.template) return []
-  const repeats = repeatsIn(canvas, { ...main, html: def.template })
+  const repeats = repeatsIn({ id: main.id, name: main.name, demo: main.demo, html: def.template })
   const notes = repeats.map(
     (repeat) =>
       `REUSE: ${repeat.occurrences} elements inside “${def.name}” share one structure (“${repeat.suggested_name}”${repeat.sample_text ? `, e.g. “${repeat.sample_text.slice(0, 40)}”` : ''}). Make one of them a component of its own (create_component with its html and css), then update_component “${def.name}” with a <doop-use> for each: components nest, and a change to the inner one reaches every main and instance using it.`,

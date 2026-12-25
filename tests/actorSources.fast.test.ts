@@ -169,4 +169,17 @@ describe('the third-party code in the actor’s bundle, as a lockfile resolves i
     /* nothing of the server reaches the actor */
     expect(files.filter((file) => file.startsWith('server/'))).toEqual([])
   })
+
+  it('declares each package it imports at the version bun.lock resolves', async () => {
+    /* the actor is deployed with the packages of actors/package.json, not the lockfile's, and the
+       deploy refuses one that differs: raise it there along with the root package.json */
+    const manifest = JSON.parse(readFileSync('actors/package.json', 'utf8')) as { dependencies: Record<string, string> }
+    const { packages } = await actorSources()
+    const graph: Graph = {
+      roots: packages,
+      packages: Object.fromEntries(packages.map((name) => [name, { name, needs: [] }])),
+    }
+    const declared = packages.map((name) => `${name}@${manifest.dependencies[name]}`).sort()
+    expect(declared).toEqual(resolveBundled(readFileSync('bun.lock', 'utf8'), graph))
+  })
 })

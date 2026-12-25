@@ -140,25 +140,42 @@ page: [INDEX.md](INDEX.md).
   handler does it). Each turn is its own operation, and each canvas has at most one turn in
   flight while the others take theirs. For a locally stored canvas, a frame or changed template
   of at least 32,768 UTF-16 code units goes to one reusable worker (`server/propagationThread.ts`).
-  Large local `edit-frame-html` commands (frame, find or replacement at least 32,768 UTF-16 code units)
-  go through `server/frameEdit.ts`. A frame with a map (Frame maps, [frame-storage.md](frame-storage.md)) is
-  prepared from what the edit changes, on the request thread (`server/framePatch.ts`), as are browser saves,
-  whole-document writes and restores of one. For any other, or an edit the map cannot answer, it matches,
-  checks inline data and prepares the write on a worker. Both matches
-  and refusals depend on the original HTML, version, definitions and supplies. If those change, the server
-  retries once and then uses the live store. Active streams and external lookups use the live store directly.
-  Local browser saves (frame PATCH with HTML, marked `browser` on `write-frame`) use the same preparation code when the
-  old or incoming document reaches that size. They have a separate worker so a burst of agent edits
-  cannot delay typing. Later user saves to that frame wait in order, even a small edit or a move.
-  A versioned save checks its version again after waiting. A save overtaken by another writer
-  outside the queue during preparation gets a conflict, even without a requested version.
-  The server checks the destination page and commits the HTML and metadata together.
+  Whole documents and find-and-replace edits go through `server/frameEdit.ts` (`saveWithWorker`,
+  `createWithWorker`, `editWithWorker`), whoever sends them: a person's editor, an agent, the API, an import or
+  the design sync. A small one is prepared on the request thread. A large one (the frame, the document or the edit
+  at least 32,768 UTF-16 code units, counting what the document's component references stand for) is prepared
+  there only from what it changes, where the frame has a map (Frame maps, [frame-storage.md](frame-storage.md))
+  and both texts the map compares are in memory (`mapAtHand`, `server/frameMaps.ts`). Anything else goes to a
+  worker through `changeFrames` (`server/frameChange/change.ts`), the one way a change that takes heavy work on
+  frame HTML is made: read what it depends on, work it out in a job (`server/frameChange/jobs.ts`), check that the
+  frame, definitions and supplies still stand, commit. If they changed, it works the change out again, three times
+  at most, and never on the request thread; then it throws `CanvasBusyError` with nothing written. Every
+  `RetryLaterError` is a 503 with `Retry-After` over HTTP (code `busy` on the agent API) and an error message to
+  an agent's tool. The editor sends such a save or new frame again after that wait, five times in all (`sendWhileBusy`,
+  `src/lib/api.ts`). A save sent again leaves out the fields a later save of the frame took (`src/lib/saveOrder.ts`),
+  and names the version it was made on if someone else has saved the frame meanwhile, so it gets a conflict instead
+  of overwriting them. Tests in `busySaves.test.ts`.
+  The job matches, checks inline data, refuses an open `<doop-use>` from an agent and prepares the write. What
+  it lacks it asks for (`needs`) and is run again with: components from the workspace library, and whether a main
+  still stands in another frame, read from that frame's own text (`holdsMain`, `server/storedText.ts`).
+  Local browser saves (frame PATCH with HTML, marked `browser` on `write-frame`) have a separate worker, so a
+  burst of agent saves cannot delay typing. The writes of a frame's HTML land in the order they came
+  (`server/frameChange/order.ts`): a small edit, a stream's chunk or an inserted instance waits for the whole save
+  before it, and starts a turn of the event loop later, so a save is answered with its own version. A versioned
+  save checks its version again after waiting. A browser save overtaken by another writer gets a conflict, even
+  without a requested version; an agent's or an import's without one overwrites what is there. The server checks
+  the destination page and commits the HTML and metadata together.
+  Agents' whole documents are saved by `saveDocument` and `createDocument` (`server/agentDocuments.ts`) for the
+  agent API, MCP and the Doop Agent. They answer the frame and a promise of its review (`server/frameReview.ts`):
+  what it should have reused, and whether it reads back as it was sent. A large frame is reviewed on the worker
+  too, after the save, which a failed review leaves standing.
   The workers report parse costs to the same operation. Only the server saves revisions, records issues,
-  updates history and tells the room. Tests include `canvasWrites.test.ts` and `frameMutations.server.test.ts`.
-  Local propagation, browser saves, direct HTML editing and actor rendering each have a separate Piscina pool (`server/frameThread.ts`)
+  updates history and tells the room. Tests include `canvasWrites.test.ts`, `largeFrameSaves.server.test.ts` and
+  `frameMutations.server.test.ts`.
+  Local propagation, browser saves, all other saves and actor rendering each have a separate Piscina pool (`server/frameThread.ts`)
   with at most one thread. Each queue submits one job at a time so the deadline starts at dispatch.
-  The worker prepares the frame and compares the stored forms on a private copy. A library
-  lookup or a read of another main's frame sends preparation back to the live store. Only
+  The propagation worker prepares the frame and compares the stored forms on a private copy. A library
+  lookup or a read of another main's frame sends its preparation back to the live store. Only
   the server commits, after checking the frame, definitions and canvas supplies again.
   The server keeps a private copy of the supplies so it can detect in-place token edits.
   A conflicting edit queues another visit. The worker exits after a minute idle.

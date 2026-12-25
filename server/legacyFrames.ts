@@ -2,12 +2,13 @@ import { setImmediate as nextTurn } from 'node:timers/promises'
 import type { DesignToken } from '../shared/designTokens.ts'
 import type { ComposeOptions } from '../shared/frameCompose.ts'
 import type { Actor, Canvas, Frame, WireFrame } from '../shared/types.ts'
-import { carriesHtml, htmlLoaded, resident, withHtml } from './frameHtml.ts'
+import { carriesHtml, htmlKey, htmlLoaded, withHtml } from './frameHtml.ts'
 import { resourcesOf } from './frameCompose.ts'
+import { documentSize, frameSnapshots, readBatchChars, type FrameDocument } from './frameSnapshot.ts'
 import { frameThread } from './frameThread.ts'
 import { detached } from './journal.ts'
 import type restyle from './legacyRestyleWorker.ts'
-import { batchChars, composeLegacy, type LegacyChanges } from './legacyRestyleWorker.ts'
+import { composeLegacy, type LegacyChanges } from './legacyRestyleWorker.ts'
 
 /**
  * Frames for connections that cannot compose or page views (older native apps, a tab on an older
@@ -111,8 +112,8 @@ function frameAt(canvas: Canvas, id: string, index: number) {
 interface Input {
   frameId: string
   index: number
-  source: string
-  version?: symbol
+  document: FrameDocument
+  version: symbol
 }
 
 function takeBatch(
@@ -122,19 +123,19 @@ function takeBatch(
   streaming: (id: string) => boolean,
 ) {
   const batch: Input[] = []
+  const capture = frameSnapshots()
   let size = 0
   const deadline = performance.now() + 4
   for (const [frameId, index] of pending) {
     pending.delete(frameId)
     const frame = frameAt(canvas, frameId, index)
     if (frame && htmlLoaded(frame) && !streaming(frameId) && viewers.some((v) => v.sent.has(frameId))) {
-      const source = frame.html
-      batch.push({ frameId, index, source, version: resident(frame)?.key })
-      size += source.length
+      const document = capture(frame)
+      batch.push({ frameId, index, document, version: htmlKey(frame) })
+      size += documentSize(document)
     }
-    // Reading a compact frame can itself expand it. Yield even when most
-    // of the canvas is skipped, and always make progress on a large frame.
-    if (batch.length >= 32 || size >= batchChars || performance.now() >= deadline) break
+    // Yield even when most of the canvas is skipped, and always make progress on a large frame.
+    if (batch.length >= 32 || size >= readBatchChars || performance.now() >= deadline) break
   }
   return batch
 }
@@ -184,7 +185,7 @@ export function legacyRestyles<V extends { sent: SentFrames }>(delivery: Deliver
         }
         const batch = takeBatch(canvas, pending, viewers, delivery.streaming)
         if (!batch.length) continue
-        const input = { jobId, sources: batch.map((item) => item.source) }
+        const input = { jobId, canvasId: id, documents: batch.map((item) => item.document) }
         // The first batch of a revision carries the styles. Later batches
         // reuse them, including when a large reply split the previous batch.
         let results = sentRevision === revision ? await render(input) : null
@@ -202,10 +203,10 @@ export function legacyRestyles<V extends { sent: SentFrames }>(delivery: Deliver
         for (const { frameId, index } of batch.slice(results.length)) pending.set(frameId, index)
         results.forEach((result, i) => {
           if (!result) return
-          const { frameId, index, source, version } = batch[i]!
+          const { frameId, index, version } = batch[i]!
           const frame = frameAt(canvas, frameId, index)
           if (!frame || !htmlLoaded(frame) || delivery.streaming(frameId)) return
-          if (resident(frame)?.key !== version || (!version && frame.html !== source)) return
+          if (htmlKey(frame) !== version) return
           const to = current.filter((viewer) => viewer.sent.has(frameId) && viewer.sent.get(frameId) !== result.key)
           if (!to.length) return
           delivery.send(withHtml(frame, result.html), to, result.actor)

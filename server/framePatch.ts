@@ -7,7 +7,7 @@ import { newInlineData } from '../shared/inlineData.ts'
 import type { Canvas, Frame } from '../shared/types.ts'
 import { canvasSupplies } from './canvasFaces.ts'
 import { contextFor } from './components.ts'
-import { MAX_PARSE_HERE, currentFrameMap } from './frameMaps.ts'
+import { MAX_PARSE_HERE, currentFrameMap, mapAtHand } from './frameMaps.ts'
 import { inFrameSnapshot } from './propagationRender.ts'
 import { store } from './store.ts'
 
@@ -79,6 +79,6 @@ export function editAgentFrame(frame: Frame, find: string, replace: string): str
 /** The document a browser sent as a compact save of this frame, or undefined for it to send
  *  the document itself. */
 export function receivedDocument(frame: Frame, save: CompactSave): string | undefined {
-  const map = currentFrameMap(frame, store.getCanvas(frame.canvasId)?.components ?? [])
-  return map && savedDocument(map, save)
+  const map = mapAtHand(frame) && currentFrameMap(frame, store.getCanvas(frame.canvasId)?.components ?? [])
+  return map ? savedDocument(map, save) : undefined
 }

@@ -1,3 +1,4 @@
+import { Piscina } from 'piscina'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Actor, ServerMessage } from '../shared/types'
 
@@ -143,6 +144,17 @@ describe('before the entry is wired', () => {
 describe('the workspace library through the canvas write entry', () => {
   /* the take-in hook, the idle settler and the token carrier, as the server wires them at boot */
   beforeAll(() => wireCanvasWrites())
+
+  it('takes up a component a large document names, with its tokens, on the worker', async () => {
+    const html = `<main><doop-use component="Chip"></doop-use>${'plain text '.repeat(3500)}</main>`
+    const run = vi.spyOn(Piscina.prototype, 'run')
+    const made = await runCanvasWrite(consumerId, { type: 'create-frame', input: { name: 'Hero', html }, actor: agent })
+    expect(made).toMatchObject({ html: expect.stringMatching(/<span [^>]*class="chip"[^>]*>Chip</) })
+    expect(componentsOn(consumerId)).toEqual(['Chip'])
+    expect(tokensOn(consumerId)).toEqual(['--brand'])
+    /* once to learn what it names, and once with that */
+    expect(run).toHaveBeenCalledTimes(2)
+  })
 
   it('answers each command with what its action answers, and a view only when asked', async () => {
     const imported = await runCanvasWrite(consumerId, {

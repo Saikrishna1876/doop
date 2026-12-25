@@ -65,7 +65,6 @@ claude-extension/, chatgpt-plugin/, cursor-plugin/, .cursor-plugin/ - agent app 
 public/            - static files served as-is, including the embeddable doop-sync.js
 docs/              - longer guides
 release/           - store listing material (Chrome Web Store)
-screenshots/       - mobile screenshots of the app
 .context/          - agent context docs, starting at .context/INDEX.md
 .storybook/        - Storybook config (stories in src/stories/)
 .github/           - CI workflows and shared actions

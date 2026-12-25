@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { parse as parseDocument, parseFragment as parseDocumentFragment } from 'parse5'
 import { env } from './env.ts'
 import { transaction } from './journal.ts'
+import { noteFrameWork } from './writeOutGuard.ts'
 
 /**
  * How much one operation may make the component engine do. The engine is
@@ -201,6 +202,7 @@ function enforce(operation: Operation, scoped: boolean) {
 function timed<T>(bytes: number, run: () => T): T {
   const scoped = context.getStore()
   const operation = scoped ?? unscopedWork()
+  noteFrameWork('parsed', bytes, operation.name)
   operation.parsedBytes += bytes
   enforce(operation, !!scoped)
   const started = performance.now()

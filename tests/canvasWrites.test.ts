@@ -1,8 +1,11 @@
 import { Piscina } from 'piscina'
 import { DEFAULT_FRAME_STATUSES } from '../shared/frameStatuses.ts'
 import { activityOf, saveActivity } from './support/activityLog.ts'
-import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi, type MockInstance } from 'vitest'
+import type { WriteFrameCommand } from '../server/canvasWrites.ts'
 import type { FrameRunner } from '../server/propagation.ts'
+import { RetryLaterError } from '../server/retryLater.ts'
+import { WriteRefusedError } from '../server/writeRefusal.ts'
 import type { Actor, Frame, ServerMessage } from '../shared/types'
 import { DOOP_ATTR } from '../shared/doopAttrs.ts'
 
@@ -18,6 +21,8 @@ vi.mock('../server/db/persist.ts', () => ({
   saveFrameNow: async () => {},
   saveFrameVersion: () => {},
   deleteFrame: () => {},
+  dropFrameSaves: () => {},
+  deleteCanvas: () => {},
   frameWritePending: () => false,
   componentWritePending: () => false,
   getFrameVersion: async () => undefined,
@@ -209,15 +214,6 @@ describe('browser saves', () => {
     expect(frame.html).not.toContain('Old')
   })
 
-  it('keeps user-attributed imports on their existing path', async () => {
-    const frame = screen()
-    const run = vi.spyOn(Piscina.prototype, 'run')
-    const patch = { html: large('from sync') }
-    await runCanvasWrite(canvasId, { type: 'write-frame', frameId: frame.id, patch, actor: user })
-    expect(run).not.toHaveBeenCalled()
-    expect(frame.html).toContain('from sync')
-  })
-
   it('leaves no partial save after a worker error and releases the next small edit', async () => {
     const frame = screen()
     const run = vi.spyOn(Piscina.prototype, 'run').mockRejectedValueOnce(new Error('worker stopped'))
@@ -284,7 +280,8 @@ describe('a browser save of a large frame of components', () => {
     /* a component's main moves in */
     const main = `<i data-doop-component="${store.getComponents(canvasId)[0]!.id}">Main</i>`
     await save(frame, frame.html.replace('<p>before</p>', `<p>before</p>${main}`))
-    expect(run).toHaveBeenCalledOnce()
+    /* once to learn whether that main still stands where it was, and once with the answer */
+    expect(run).toHaveBeenCalledTimes(2)
   })
 
   it('goes to the worker once the component it was rendered from is another', async () => {
@@ -362,6 +359,224 @@ describe('a browser save of a large frame of components', () => {
     expect(frame.html).toBe(html)
     expect(sourceOf(frame)).toBe(source)
     expect(sent).toEqual([])
+  })
+})
+
+describe('whole documents from agents and imports', () => {
+  const filler = 'plain text '.repeat(3500)
+  const large = (body: string) => doc(body + filler)
+  const screen = (html = large('<p>before</p>')) => actions.createFrame(canvasId, { name: 'Screen', html }, agent)!
+  const save = (frame: Frame, html: string, more: Partial<WriteFrameCommand> = {}) =>
+    runCanvasWrite(canvasId, {
+      type: 'write-frame',
+      frameId: frame.id,
+      patch: { html },
+      actor: agent,
+      replace: true,
+      inline: 'mcp',
+      ...more,
+    })
+  const create = (html: string) =>
+    runCanvasWrite(canvasId, { type: 'create-frame', input: { name: 'New', html }, actor: agent, inline: 'mcp' })
+  const image = `<img src="data:image/png;base64,${'A'.repeat(64)}">`
+
+  let run: MockInstance<typeof Piscina.prototype.run>
+  beforeEach(() => {
+    run = vi.spyOn(Piscina.prototype, 'run')
+  })
+  afterEach(() => vi.restoreAllMocks())
+
+  /** Something else happens while each of the next saves is on the worker. */
+  function meanwhile(happens: () => void) {
+    run.mockRestore()
+    const real = Piscina.prototype.run
+    run = vi.spyOn(Piscina.prototype, 'run').mockImplementation(async function (this: Piscina, ...args) {
+      const reply = await real.apply(this, args)
+      happens()
+      return reply
+    })
+  }
+
+  it('prepares them on the worker, an import’s too, and a small one here', async () => {
+    const frame = screen(doc('before'))
+    await save(frame, doc('small'))
+    expect(run).not.toHaveBeenCalled()
+    await save(frame, large('from an agent'))
+    expect(run).toHaveBeenCalledTimes(1)
+    await save(frame, large('from an import'), { actor: user, replace: undefined, inline: undefined })
+    expect(run).toHaveBeenCalledTimes(2)
+    expect(frame.html).toBe(large('from an import'))
+    expect(await create(large('made'))).toMatchObject({ name: 'New', html: large('made') })
+    expect(run).toHaveBeenCalledTimes(3)
+  })
+
+  it('counts a few references by the document they stand for', async () => {
+    createComponentFromHtml(canvasId, { name: 'Block', html: `<div>${filler}</div>` }, user)
+    createComponentFromHtml(canvasId, { name: 'Group', html: '<i><doop-use component="Block"></doop-use></i>' }, user)
+    await create(doc('<doop-use component="Missing"></doop-use>'))
+    expect(run).not.toHaveBeenCalled()
+    const made = (await create(doc('<doop-use component="Group"></doop-use>'))) as Frame
+    expect(run).toHaveBeenCalledOnce()
+    expect(made.html).toContain(filler)
+  })
+
+  it('refuses a component tag left open, and writes nothing', async () => {
+    const frame = screen()
+    const open = large('<doop-use component="Tag">')
+    await expect(save(frame, open)).rejects.toBeInstanceOf(WriteRefusedError)
+    await expect(create(open)).rejects.toBeInstanceOf(WriteRefusedError)
+    expect(frame.html).toBe(large('<p>before</p>'))
+    expect(store.getCanvas(canvasId)!.frames).toHaveLength(1)
+    /* a person's is mended, as ever */
+    await save(frame, open, { actor: user, replace: undefined, inline: undefined })
+    expect(frame.html).toContain('plain text')
+  })
+
+  it('refuses inline data the frame did not hold, and keeps what it did', async () => {
+    const frame = screen()
+    const refused = { ok: false, inline: expect.stringContaining('nothing was written') }
+    expect(await save(frame, large(image))).toEqual(refused)
+    expect(await create(large(image))).toEqual(refused)
+    expect(frame.html).toBe(large('<p>before</p>'))
+    const holding = screen(large(image))
+    await save(holding, large(`${image}<p>kept</p>`))
+    expect(holding.html).toContain('<p>kept</p>')
+  })
+
+  it('files each whole document as a state of its own in the history', async () => {
+    const frame = screen()
+    const filed = vi.spyOn(await import('../server/db/persist.ts'), 'saveFrameVersion')
+    await save(frame, large('<p>second</p>'))
+    await save(frame, large('<p>third</p>'))
+    expect(filed).toHaveBeenCalledTimes(2)
+  })
+
+  it('overwrites what landed meanwhile unless it names the version it is for', async () => {
+    const frame = screen()
+    let edits = 0
+    meanwhile(() => {
+      if (!edits++) actions.updateFrame(frame.id, { html: large('<p>an edit</p>') }, user)
+    })
+    await save(frame, large('<p>the agent’s</p>'))
+    expect(run).toHaveBeenCalledTimes(2)
+    expect(frame.html).toBe(large('<p>the agent’s</p>'))
+
+    edits = 0
+    const stale = save(frame, large('<p>stale</p>'), { ifUpdatedAt: frame.updatedAt })
+    await expect(stale).rejects.toBeInstanceOf(FrameVersionConflict)
+    expect(frame.html).toBe(large('<p>an edit</p>'))
+  })
+
+  it('gives up on a canvas that keeps changing, without the work landing here', async () => {
+    const frame = screen()
+    let edits = 0
+    meanwhile(() => void actions.updateFrame(frame.id, { html: large(`<p>edit ${++edits}</p>`) }, user))
+    await expect(save(frame, large('<p>never</p>'))).rejects.toBeInstanceOf(RetryLaterError)
+    expect(run).toHaveBeenCalledTimes(3)
+    expect(frame.html).toBe(large('<p>edit 3</p>'))
+  })
+
+  it('answers nothing for a frame or canvas deleted meanwhile', async () => {
+    const frame = screen()
+    meanwhile(() => void actions.deleteFrame(frame.id, user))
+    expect(await save(frame, large('gone'))).toBeUndefined()
+    meanwhile(() => void store.deleteCanvas(canvasId))
+    expect(await create(large('gone'))).toBeUndefined()
+  })
+
+  it('lands the edits sent after it on the document it saved', async () => {
+    const { component } = createComponentFromHtml(canvasId, { name: 'Chip', html: '<b>Chip</b>' }, user)
+    const frame = screen()
+    const inserted = { frameId: frame.id, component: component.id, parent: 'main' }
+    const writes = [
+      save(frame, large('<p>whole</p>')),
+      runCanvasWrite(canvasId, {
+        type: 'edit-frame-html',
+        frameId: frame.id,
+        find: '<p>whole</p>',
+        replace: '<p>edited</p>',
+        actor: agent,
+        inline: 'mcp',
+      }),
+      runCanvasWrite(canvasId, { type: 'insert-instance', input: inserted, actor: agent }),
+    ]
+    await Promise.all(writes)
+    expect(frame.html).toMatch(/<p>edited<\/p>.*<b[^>]*>Chip<\/b>/)
+  })
+
+  it.each([
+    ['as the frame has it', (html: string) => html],
+    ['in single quotes', (html: string) => html.replace(/component="(\w+)"/, "component='$1'")],
+    ['without quotes', (html: string) => html.replace(/component="(\w+)"/, 'component=$1')],
+    ['escaped', (html: string) => html.replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')],
+  ])('leaves a main in its frame when another is sent the same document, its marker %s', async (_how, written) => {
+    const def = blankComponent({ name: 'Badge', by: user.name, props: [] })
+    store.saveComponent(canvasId, def)
+    const marked = (text: string) => large(`<b ${DOOP_ATTR.component}="${def.id}">${text}</b>`)
+    const home = screen()
+    await save(home, marked('Badge'))
+    const [saved] = store.getComponents(canvasId)
+    expect(saved).toMatchObject({ mainFrameId: home.id, template: expect.stringContaining('Badge') })
+    const other = screen()
+    await save(other, written(marked('Another')))
+    expect(store.getComponents(canvasId)[0]).toMatchObject({ mainFrameId: home.id, rev: saved!.rev })
+    expect(other.html).not.toContain(`${DOOP_ATTR.component}=`)
+    expect(home.html).toContain(`${DOOP_ATTR.component}="${def.id}"`)
+    /* a main brought in by an edit, one half of its marker in the frame already */
+    const half = screen(large(`<i>${DOOP_ATTR.component}="${def.id.slice(0, 4)}|</i>`))
+    await runCanvasWrite(canvasId, {
+      type: 'edit-frame-html',
+      frameId: half.id,
+      find: `<i>${DOOP_ATTR.component}="${def.id.slice(0, 4)}|</i>`,
+      replace: `<b ${DOOP_ATTR.component}="${def.id}">Third</b>`,
+      actor: agent,
+      inline: 'mcp',
+    })
+    expect(store.getComponents(canvasId)[0]).toMatchObject({ mainFrameId: home.id, rev: saved!.rev })
+  })
+
+  it('answers with the frame as it was saved, though the next save lands before the notes are there', async () => {
+    const { saveDocument } = await import('../server/agentDocuments.ts')
+    const frame = screen()
+    const saved = await saveDocument(frame, { html: large('mine'), actor: agent, surface: 'mcp' })
+    /* what the caller reads before the notes is its own save */
+    expect(frame.html).toBe(large('mine'))
+    const { updatedAt } = frame
+    actions.updateFrame(frame.id, { html: large('theirs') }, user)
+    expect(frame.updatedAt).toBeGreaterThan(updatedAt)
+    expect(saved.ok && (await saved.review)).toEqual({ notes: [], asSent: true })
+  })
+
+  it('is answered before the write waiting behind it changes the frame', async () => {
+    const { saveDocument } = await import('../server/agentDocuments.ts')
+    const frame = screen()
+    const versions: number[] = []
+    const read = () => void versions.push(frame.updatedAt)
+    await Promise.all([
+      saveDocument(frame, { html: large('<p>first</p>'), actor: agent, surface: 'mcp' }).then(read),
+      runCanvasWrite(canvasId, {
+        type: 'write-frame',
+        frameId: frame.id,
+        patch: { name: 'Renamed' },
+        actor: user,
+      }).then(read),
+    ])
+    expect(frame).toMatchObject({ name: 'Renamed', html: large('<p>first</p>') })
+    expect(versions[0]).toBeLessThan(versions[1]!)
+  })
+
+  it('keeps the save when what to say of it cannot be told', async () => {
+    const frame = screen()
+    const said = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { saveDocument } = await import('../server/agentDocuments.ts')
+    let jobs = 0
+    meanwhile(() => {
+      if (++jobs === 2) throw new Error('worker stopped')
+    })
+    const saved = await saveDocument(frame, { html: large('saved'), actor: agent, surface: 'mcp' })
+    expect(saved.ok && (await saved.review)).toEqual({ notes: [], asSent: false })
+    expect(frame.html).toBe(large('saved'))
+    expect(said).toHaveBeenCalledOnce()
   })
 })
 

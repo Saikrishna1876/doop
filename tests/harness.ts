@@ -196,6 +196,8 @@ export async function boot(
         /* a store write outside any write boundary is an error here (server/journal.ts),
              so a path that escapes the all-or-nothing guarantee fails the test that takes it */
         DOOP_WRITE_BOUNDARY: 'throw',
+        /* and so is writing out a canvas of frames in one turn (server/writeOutGuard.ts) */
+        DOOP_WRITE_OUT_GUARD: 'throw',
         /* POST /test/settle-writes, behind Server.settleWrites */
         DOOP_TEST_HOOKS: 'true',
         ...env,

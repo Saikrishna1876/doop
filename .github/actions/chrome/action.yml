@@ -1,0 +1,24 @@
+# For every CI job that runs a test that drives a browser: the Chrome named in .chrome-version, not
+# the one the runner image happens to ship. An image update must not be able to change what the
+# suite runs on without a commit here. The image's own Chrome also starts from a cold disk, and took
+# up to 12 seconds to draw its first page, against 3 for this one.
+name: Install the pinned Chrome
+description: The Chrome in .chrome-version, as CHROME_PATH (after the setup action)
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@v6
+      with:
+        path: ~/.cache/doop-chrome
+        key: chrome-${{ runner.os }}-${{ hashFiles('.chrome-version') }}
+    - shell: bash
+      run: |
+        ./node_modules/.bin/browsers install "chrome@$(cat .chrome-version)" --path ~/.cache/doop-chrome > "$RUNNER_TEMP/chrome-install"
+        path=$(awk '{ print $2 }' "$RUNNER_TEMP/chrome-install")
+        "$path" --version
+        echo "CHROME_PATH=$path" >> "$GITHUB_ENV"
+        # Ubuntu 24.04 lets only the browsers it has an AppArmor profile for
+        # create the user namespaces Chrome's sandbox needs.
+        userns=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+        if [ -e "$userns" ]; then echo 0 | sudo tee "$userns" >/dev/null; fi

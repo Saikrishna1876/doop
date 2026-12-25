@@ -4,7 +4,7 @@ import { compactMap, type FrameMap } from '../shared/frameMap.ts'
 import { wakingHtml, type WakeTrace } from '../shared/frameWake.ts'
 import type { Frame } from '../shared/types.ts'
 import { env } from './env.ts'
-import { frameMaps, readsThrough, resident, setRenderedHtml } from './frameHtml.ts'
+import { frameMaps, htmlAtHand, readsThrough, renderedAtHand, resident, setRenderedHtml } from './frameHtml.ts'
 import { WORKER_THRESHOLD } from './frameThread.ts'
 import { runOperation } from './workBudget.ts'
 
@@ -73,6 +73,13 @@ function compacted(frame: Frame, map: FrameMap): FrameMap | undefined {
   const compact = compactMap(map, read)
   readers.set(compact, read)
   return compact
+}
+
+/** Can `currentFrameMap` answer without writing out a large document? It compares the frame's HTML with the one its
+ *  map is of, and neither has to be in memory. */
+export function mapAtHand(frame: Frame): boolean {
+  const map = frameMaps.get(frame)
+  return htmlAtHand(frame, MAX_PARSE_HERE) && renderedAtHand(map && readers.get(map), MAX_PARSE_HERE)
 }
 
 /** The map of a loaded frame's HTML as it stands, moved along by what was written since the one

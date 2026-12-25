@@ -312,4 +312,4 @@ page: [INDEX.md](INDEX.md).
   tokens before the first frame and keeps `save_decision` for the why behind a choice (never a copy
   of the values); `FRAME_STYLES` says to use `var(--…)` and never a frame's own `:root` palette;
   `COMPONENTS` says mains nest `<doop-use>` and the repetition rule holds inside them; the review
-  checklist has a Reuse item. Tests: `frameStyleGuidance.fast.test.ts`, `tokenComponentGuidance.fast.test.ts`.
+  checklist has a Reuse item. Test: `tokenComponentGuidance.fast.test.ts`.
