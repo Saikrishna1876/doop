@@ -1,7 +1,9 @@
 import { eq } from 'drizzle-orm'
 import { storedLinkAccess } from '../../../shared/canvasRole.ts'
 import type { Canvas, Frame } from '../../../shared/types.ts'
-import { extractAssetIds } from '../../assets.ts'
+import { chunksBySize } from '../../chunks.ts'
+import { storedCopy, type StoredCopies } from '../../frameCopies.ts'
+import { readBatchChars } from '../../frameSnapshot.ts'
 import { frameRow } from '../contentRows.ts'
 import { db, type Db } from '../index.ts'
 import * as t from '../schema.ts'
@@ -66,18 +68,19 @@ export async function holdFolder(tx: Pick<Db, 'select'>, folderId: string): Prom
 }
 
 /** A copied canvas's rows, all of them or none: what every canvas keeps in Postgres, wherever its
- *  design is kept. `frameHtml` is what a frame's row holds, and `design` writes the rows of a
- *  design that is kept here too. */
+ *  design is kept. `rows` says whether that includes its frames' HTML, and `design` writes the
+ *  rows of a design that is kept here too. */
 export async function insertCopyRows(
   c: Canvas,
-  frameHtml: (frame: Frame) => string,
+  stored: StoredCopies,
+  rows: CopiedRows,
   design?: (tx: Pick<Db, 'insert'>) => Promise<void>,
 ): Promise<void> {
   await db.transaction(async (tx) => {
     if (c.folderId) await holdFolder(tx, c.folderId)
     await tx.insert(t.canvases).values(insertColumns(c))
 
-    if (c.frames.length) await tx.insert(t.frames).values(c.frames.map((frame) => frameRow(frame, frameHtml(frame))))
+    await insertCopiedFrames(tx, c.frames, stored, rows)
 
     if (c.guidelines?.length) {
       await tx.insert(t.guidelines).values(
@@ -95,10 +98,27 @@ export async function insertCopyRows(
     }
 
     await design?.(tx)
-
-    const refs = c.frames.flatMap((frame) =>
-      [...extractAssetIds(frame.html)].map((assetId) => ({ assetId, frameId: frame.id })),
-    )
-    if (refs.length) await tx.insert(t.assetRefs).values(refs)
   })
 }
+
+/** What the rows of copied frames hold: their HTML, or not, for a canvas whose actor keeps it. */
+type CopiedRows = 'whole' | 'without HTML'
+
+/** The rows of copied frames and of the assets they show, in statements of a bounded size: one of a
+ *  whole page of large frames keeps the thread while it is put together. */
+export async function insertCopiedFrames(
+  tx: Pick<Db, 'insert'>,
+  frames: readonly Frame[],
+  stored: StoredCopies,
+  rows: CopiedRows,
+): Promise<void> {
+  const copies = frames.map((frame) => ({ frame, ...storedCopy(frame, stored) }))
+  for (const batch of chunksBySize(copies, ({ html }) => ROW_CHARS + html.length, readBatchChars)) {
+    await tx.insert(t.frames).values(batch.map(({ frame, html }) => frameRow(frame, rows === 'whole' ? html : '')))
+    const refs = batch.flatMap(({ frame, assets }) => [...assets].map((assetId) => ({ assetId, frameId: frame.id })))
+    if (refs.length) await tx.insert(t.assetRefs).values(refs)
+  }
+}
+
+/** what a frame's other columns count for: an empty frame has them too */
+const ROW_CHARS = 1024

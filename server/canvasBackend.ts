@@ -8,6 +8,7 @@ import { placeCanvas as placeOnActor } from './actorFrames.ts'
 import type { LoadedContent } from './canvasContent.ts'
 import type { Db } from './db/index.ts'
 import type { FrameWriter } from './db/writes/frameQueue.ts'
+import type { StoredCopies } from './frameCopies.ts'
 import { postgresBackend } from './postgresBackend.ts'
 
 /**
@@ -57,6 +58,8 @@ export interface CanvasBackend {
   /** Is every earlier revision of the canvas's components stored where `store.loadRevisions` reads them,
    *  so that memory can let them go? */
   revisionsStored(canvasId: string): boolean
+  /** Is this definition stored as it stands, so that a frame may be stored as references to it? */
+  isStored(def: ComponentDef): boolean
 
   /** Write a frame's row and what is filed with it (the components it uses, the assets it shows),
    *  once what the row refers to is stored. */
@@ -75,9 +78,10 @@ export interface CanvasBackend {
 
   /** The canvas's pages, owner or workspace may have changed: whatever works from them is told. */
   noteSettings(canvas: Canvas): void
-  /** Store a copied canvas whole, rows included, or leave nothing of it and reject. Answers the
-   *  revision the copy is at, from a backend that counts them. */
-  saveCopy(canvas: Canvas): Promise<{ revision: number } | undefined>
+  /** Store a copied canvas whole, rows included, or leave nothing of it and reject. `stored` is the
+   *  text of the frames memory does not hold. Answers the revision the copy is at, from a backend
+   *  that counts them. */
+  saveCopy(canvas: Canvas, stored: StoredCopies): Promise<{ revision: number } | undefined>
 
   /** Leave a durable note, with the canvas's row being deleted by `writer`, of what `deleteDesign`
    *  has still to do: finished at boot if this process ends first. */

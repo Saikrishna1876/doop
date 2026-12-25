@@ -1,7 +1,7 @@
 import { awaited, swallow, stopRetryDelays, writeCounts, waitForWrites } from './writes/lifecycle.ts'
 import { componentCount, componentWritePending, pendingComponentWrites } from './writes/componentQueue.ts'
 import { forgetRevisionsFiled, noteStored } from './writes/componentRows.ts'
-import { canvasColumns, holdFolder, insertColumns } from './writes/canvasRow.ts'
+import { canvasColumns, holdFolder, insertColumns, insertCopiedFrames } from './writes/canvasRow.ts'
 import {
   queueRowWrite,
   pendingRowWrites,
@@ -37,9 +37,7 @@ import { pendingActorRevoke } from '../accessReads.ts'
 import { fileActorOutline } from '../actorBackend.ts'
 import { noteActorCanvases } from '../actorFrames.ts'
 import { backendNamed, backendOf } from '../canvasBackend.ts'
-import { frameRow } from './contentRows.ts'
 import * as t from './schema.ts'
-import { extractAssetIds } from '../assets.ts'
 import { AGENT_ROLES, isJobWorker, roleByAgentName } from '../../shared/agents.ts'
 import { isCommunityCategory } from '../../shared/types.ts'
 import { storedLinkAccess, type CanvasRole, type LinkAccess } from '../../shared/canvasRole.ts'
@@ -48,6 +46,7 @@ import type { DesignToken, TokenType } from '../../shared/designTokens.ts'
 import { parseRunnerPick } from '../../shared/agentRunner.ts'
 import { byStack } from '../../shared/frameStack.ts'
 import { normalizeFrameFields } from '../../shared/frameFields.ts'
+import type { StoredCopies } from '../frameCopies.ts'
 import { unloadHtml } from '../frameHtml.ts'
 import type { FrameMap } from '../../shared/frameMap.ts'
 import type {
@@ -245,10 +244,11 @@ export async function deleteCanvasRow(canvasId: string): Promise<void> {
 }
 
 /** Persist a newly duplicated canvas as one unit. Unlike ordinary live edits,
- * duplication must not report success until every copied row is durable. Answers the revision
- * the copy is at, from a backend that counts them. */
-export function saveCanvasCopy(c: Canvas): Promise<{ revision: number } | undefined> {
-  return awaited(backendNamed(c.frameStore).saveCopy(c))
+ * duplication must not report success until every copied row is durable. `stored` is the text of
+ * the frames memory does not hold. Answers the revision the copy is at, from a backend that
+ * counts them. */
+export function saveCanvasCopy(c: Canvas, stored: StoredCopies = new Map()): Promise<{ revision: number } | undefined> {
+  return awaited(backendNamed(c.frameStore).saveCopy(c, stored))
 }
 
 /** An invite's role: null stands for edit. */
@@ -521,26 +521,21 @@ export function saveProposal(canvasId: string, p: MemoryProposal) {
 /** Persist a duplicated page as one unit: the canvas's new page list and
  * every copied frame land together or not at all, so a copy is never half
  * there after a crash. Like saveCanvasCopy, success means durable. */
-export function savePageCopy(c: Canvas, frames: Frame[]): Promise<void> {
-  return awaited(copyPage(c, frames))
+export function savePageCopy(c: Canvas, frames: Frame[], stored: StoredCopies): Promise<void> {
+  return awaited(copyPage(c, frames, stored))
 }
 
 /* in the canvas row's order (it writes the row): an older queued save, a retry included, must
    not land over the copy's page list, nor the copy over a newer save */
-function copyPage(c: Canvas, frames: Frame[]): Promise<void> {
+function copyPage(c: Canvas, frames: Frame[], stored: StoredCopies): Promise<void> {
   /* never a canvas on an actor: its actor copies the frames (server/actorHostCommands.ts) */
-  return inRowOrder(t.canvases, c.id, c.id, () => writePageCopy(c, frames))
+  return inRowOrder(t.canvases, c.id, c.id, () => writePageCopy(c, frames, stored))
 }
 
-async function writePageCopy(c: Canvas, frames: Frame[]): Promise<void> {
+async function writePageCopy(c: Canvas, frames: Frame[], stored: StoredCopies): Promise<void> {
   await db.transaction(async (tx) => {
     await tx.update(t.canvases).set(canvasColumns(c)).where(eq(t.canvases.id, c.id))
-    if (!frames.length) return
-    await tx.insert(t.frames).values(frames.map((frame) => frameRow(frame, frame.html)))
-    const refs = frames.flatMap((frame) =>
-      [...extractAssetIds(frame.html)].map((assetId) => ({ assetId, frameId: frame.id })),
-    )
-    if (refs.length) await tx.insert(t.assetRefs).values(refs)
+    await insertCopiedFrames(tx, frames, stored, 'whole')
   })
 }
 

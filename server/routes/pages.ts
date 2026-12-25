@@ -1,7 +1,9 @@
 import { canvasPages, framePageId, samePages } from '../../shared/pages.ts'
 import { normalizePageBackground } from '../../shared/pageBackground.ts'
 import type express from 'express'
-import { GuideLimitError, PageLimitError } from '../store.ts'
+import { GuideLimitError, PageLimitError, store } from '../store.ts'
+import { answeredCopies } from '../frameCopies.ts'
+import { writtenFrames } from '../writeOut.ts'
 import { parseGuide } from '../../shared/guides.ts'
 import { designColors, parsePrintColors } from '../../shared/printColors.ts'
 import * as actions from '../actions.ts'
@@ -151,7 +153,12 @@ export function mountPageRoutes(app: express.Express): void {
     try {
       const copy = await actions.duplicatePage(canvas.id, req.params.pageId, actor)
       if (!copy) return res.status(404).json({ error: 'page not found' })
-      res.json({ page: copy.page, pages: copy.pages, frames: copy.frames })
+      const answer = { page: copy.page, pages: copy.pages }
+      if (req.body?.pagesOnDemand === true) return res.json({ ...answer, frames: answeredCopies(copy.frames) })
+      /* a tab on an older bundle redoes the copy from this answer: it needs every frame's HTML */
+      await store.loadPages(canvas.id, [copy.page.id])
+      const written = await writtenFrames(canvas.id, () => copy.frames)
+      res.json({ ...answer, frames: copy.frames.map(written.whole) })
     } catch (e) {
       if (e instanceof PageLimitError || e instanceof GuideLimitError) return res.status(400).json({ error: e.message })
       reportError(e, { where: 'pages.duplicate', req })

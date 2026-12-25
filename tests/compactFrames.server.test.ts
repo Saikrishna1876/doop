@@ -8,8 +8,6 @@ import {
   agentUse,
   exerciseAgentEdit,
 } from './support/agentPropertyEdit'
-import { spawnSync } from 'node:child_process'
-import path from 'node:path'
 import sharp from 'sharp'
 import WebSocket from 'ws'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -18,6 +16,7 @@ import { withDefaultHeaders } from '../server/defaultHeaders.ts'
 import { findBrowserPath } from '../server/screenshot.ts'
 import type { Canvas, Frame, ServerMessage, WireFrame } from '../shared/types.ts'
 import { Client, startServer, type Server } from './harness.ts'
+import { until } from './support/until.ts'
 import { DOOP_ATTR } from '../shared/doopAttrs.ts'
 
 /**
@@ -25,8 +24,8 @@ import { DOOP_ATTR } from '../shared/doopAttrs.ts'
  * server answers with, and sends the room, is the frame with its instances written out,
  * as before. A change to a component's markup writes no frame row: frames in memory are
  * rendered again and sent to whoever has their page open, the rest are rendered from
- * the component when their page is read. The rows are read here with the server stopped
- * (the embedded database takes one process at a time).
+ * the component when their page is read. `cold` drops every canvas from the server's memory and
+ * reads the rows, so what a test asks for next comes from the database, without a restart.
  */
 
 const BLUE = 'rgb(0, 0, 255)'
@@ -40,31 +39,12 @@ const LOST_USE_ATTR = 'data-doop-lost-use'
 
 type Statement = [sql: string, params?: unknown[]]
 
-const QUERY = `
-import { PGlite } from '@electric-sql/pglite'
-import { readFileSync } from 'node:fs'
-const [dir] = process.argv.slice(1)
-const statements = readFileSync(0, 'utf8')
-const db = new PGlite(dir)
-const results = []
-for (const [sql, params] of JSON.parse(statements)) results.push((await db.query(sql, params ?? [])).rows)
-await db.close()
-process.stdout.write(JSON.stringify(results))
-`
-
-/** Run statements on a stopped server's database, in a process of their own (the embedded
- *  database keeps its files open for the life of the process that opened it). */
-function sql(dataDir: string, statements: Statement[]): Record<string, unknown>[][] {
-  // The expanded frame alone exceeds the Windows command line limit. Send the SQL and its values over stdin.
-  const ran = spawnSync(process.execPath, ['--input-type=module', '-e', QUERY, path.join(dataDir, 'data', 'pg')], {
-    cwd: process.cwd(),
-    input: JSON.stringify(statements),
-    encoding: 'utf8',
-    maxBuffer: 256 * 1024 * 1024,
+/** A statement with its values written into it: the server's test hook takes plain SQL. */
+function inline([statement, params = []]: Statement): string {
+  return statement.replace(/\$(\d+)/g, (_, at: string) => {
+    const value = params[Number(at) - 1]
+    return value === null || value === undefined ? 'null' : `'${String(value).replaceAll("'", "''")}'`
   })
-  if (ran.error) throw ran.error
-  if (ran.status !== 0) throw new Error(`database query failed: ${ran.stderr}`)
-  return JSON.parse(ran.stdout) as Record<string, unknown>[][]
 }
 
 interface Rows {
@@ -161,31 +141,26 @@ describe('compact storage', () => {
   const patchFrame = (frameId: string, body: object) =>
     json<Frame>(composing(`/api/frames/${frameId}`, { method: 'PATCH', body: JSON.stringify(body) }))
 
-  /** Stop the server, run `edit` on its database, read what it holds, and start the server
-   *  again on it: after this no frame HTML is in memory. */
-  async function restart(
-    edit: Statement[] = [],
-    cutover = false,
-  ): Promise<Rows & { edited: Record<string, unknown>[][] }> {
+  /** What the database holds, once every write the server has waiting is stored. */
+  async function stored(): Promise<Rows> {
     await server.settleWrites()
-    await server.stop({ keepData: true })
-    try {
-      const results = sql(server.dataDir, [
-        ...edit,
-        ['select id, html, updated_at from frames'],
-        ['select frame_id, html from frame_versions'],
-      ])
-      const [frames = [], versions = []] = results.slice(edit.length)
-      return {
-        edited: results.slice(0, edit.length),
-        frames: new Map(
-          frames.map((row) => [String(row.id), { html: String(row.html), updatedAt: Number(row.updated_at) }]),
-        ),
-        versions: versions.map((row) => ({ frameId: String(row.frame_id), html: String(row.html) })),
-      }
-    } finally {
-      server = await startServer({ DOOP_TEST_COMPONENT_CUTOVER: String(cutover) }, server.dataDir)
+    const frames = await server.sql('select id, html, updated_at from frames')
+    const versions = await server.sql('select frame_id, html from frame_versions')
+    return {
+      frames: new Map(
+        frames.map((row) => [String(row.id), { html: String(row.html), updatedAt: Number(row.updated_at) }]),
+      ),
+      versions: versions.map((row) => ({ frameId: String(row.frame_id), html: String(row.html) })),
     }
+  }
+
+  /** Drop every canvas from the server's memory, run `edit` on its database and read what it
+   *  holds: after this no frame HTML is in memory. */
+  async function cold(edit: Statement[] = []): Promise<Rows & { edited: Record<string, unknown>[][] }> {
+    await until(() => server.dropIdle(), { interval: 50, what: 'the canvases to leave memory' })
+    const edited: Record<string, unknown>[][] = []
+    for (const statement of edit) edited.push(await server.sql(inline(statement)))
+    return { edited, ...(await stored()) }
   }
 
   beforeAll(async () => {
@@ -219,7 +194,7 @@ describe('compact storage', () => {
   afterAll(() => server?.stop())
 
   it('negotiates reads and edits from storage on existing and newly created canvases', async () => {
-    await restart()
+    await cold()
     const other = await json<Canvas>(owner.post('/api/canvases', { name: 'New canvas' }))
     for (const target of [canvas, other]) {
       const room = new Room(target.pages![0]!.id, { mode: 'source', version: 1, ifEnabled: true }, target.id)
@@ -233,11 +208,11 @@ describe('compact storage', () => {
     }
   }, 60_000)
 
-  it('stores a reference per instance, and answers with the frame written out, across a restart', async () => {
+  it('stores a reference per instance, and answers with the frame written out, read back from the database too', async () => {
     const before = await framesOf()
     expect(before.get(open.id)!.html).toContain(`${DOOP_ATTR.instance}="${badgeId}"`)
     expect(before.get(open.id)!.html).toContain('>Open</b>')
-    const rows = await restart()
+    const rows = await cold()
     const row = rows.frames.get(open.id)!.html
     expect(row).not.toContain(DOOP_ATTR.instance)
     expect(row).toMatch(new RegExp(`<doop-use component="${badgeId}" id="[a-z0-9]{6}" label="Open"></doop-use>`))
@@ -251,7 +226,7 @@ describe('compact storage', () => {
     }
   }, 60_000)
 
-  it('keeps what instances hold in a slot there when the slot is renamed, across a restart', async () => {
+  it('keeps what instances hold in a slot there when the slot is renamed, read back from the database too', async () => {
     const own = await json<Canvas>(owner.post('/api/canvases', { name: 'Slots' }))
     const made = await owner.post(`/api/canvases/${own.id}/components`, {
       name: 'Panel',
@@ -291,15 +266,15 @@ describe('compact storage', () => {
       })
       .toBe(false)
     expect(await shown()).toEqual(put)
-    await restart()
+    await cold()
     expect(await shown()).toEqual(put)
   }, 60_000)
 
-  it('keeps an edit made inside an instance as an override, across a restart', async () => {
+  it('keeps an edit made inside an instance as an override, read back from the database too', async () => {
     const before = (await framesOf()).get(open.id)!
     const edited = await patchFrame(open.id, { html: before.html.replace('>Open</b>', '>Edited</b>') })
     expect(edited.html).toContain('>Edited</b>')
-    const rows = await restart()
+    const rows = await cold()
     expect(rows.frames.get(open.id)!.html).toContain('label="Edited"></doop-use>')
     const after = (await framesOf()).get(open.id)!
     expect(after.html).toBe(edited.html)
@@ -307,7 +282,7 @@ describe('compact storage', () => {
     open = after
   }, 60_000)
 
-  it('keeps a large browser save and the version it replaces across restart', async () => {
+  it('keeps a large browser save and the version it replaces, read back from the database too', async () => {
     const padding = 'plain text '.repeat(3500)
     const original = await json<Frame>(
       composing(`/api/canvases/${canvas.id}/frames`, {
@@ -319,7 +294,7 @@ describe('compact storage', () => {
       html: page('New').replace('below', 'other text '.repeat(3500)),
       expectedUpdatedAt: original.updatedAt,
     })
-    const rows = await restart()
+    const rows = await cold()
     const marker = `<doop-use component="${badgeId}"`
     expect(rows.frames.get(original.id)!.html).toContain(marker)
     const version = rows.versions.find((v) => v.frameId === original.id)!
@@ -339,7 +314,7 @@ describe('compact storage', () => {
       expect(filed.length).toBeGreaterThan(0)
       return filed
     })
-    const rows = await restart()
+    const rows = await cold()
     const row = rows.versions.find((version) => version.frameId === versioned.id)!
     expect(row.html).toContain(`<doop-use component="${badgeId}"`)
 
@@ -367,7 +342,7 @@ describe('compact storage', () => {
 
   it('a markup change writes no frame: the open page is sent the new rendering, the other has it when read', async () => {
     /* nothing in memory, then one browser with the first page up */
-    const rowsBefore = await restart()
+    const rowsBefore = await cold()
     const renders = !!findBrowserPath()
     if (renders) expect(await badgeColor(closed.id)).toBe(BLUE)
     const room = new Room(first)
@@ -409,7 +384,7 @@ describe('compact storage', () => {
       room.close()
     }
 
-    const rows = await restart()
+    const rows = await cold()
     const versionsOf = (frameId: string, list: Rows) => list.versions.filter((v) => v.frameId === frameId).length
     /* the frame on the page nobody had open: its row holds a reference and is as it was */
     expect(rows.frames.get(closed.id)).toEqual(rowsBefore.frames.get(closed.id))
@@ -431,7 +406,7 @@ describe('compact storage', () => {
     const twin = [...copied.values()].find((frame) => frame.name === 'Closed')!
     expect(twin.html).toBe(source.get(closed.id)!.html)
     const pageTwin = pageCopy.frames[0]!
-    const rows = await restart()
+    const rows = await cold()
     /* a copy is stored as it is in memory, written out: a whole canvas is never made compact
        in one turn. Each frame goes compact on its own first write */
     for (const id of [twin.id, pageTwin.id])
@@ -446,7 +421,7 @@ describe('compact storage', () => {
     /* a copy's frames are stored written out until their first own write */
     await patchFrame(before.id, { name: 'Closed' })
     /* the copy's Badge row disappears from the database */
-    const rowsBroken = await restart([
+    const rowsBroken = await cold([
       ['select * from components where canvas_id = $1', [copy.id]],
       ['delete from components where canvas_id = $1', [copy.id]],
     ])
@@ -463,7 +438,7 @@ describe('compact storage', () => {
     await patchFrame(before.id, { html: broken.html.replace('<p>below</p>', '<p>below, edited</p>') })
 
     const columns = Object.keys(lostRow)
-    const rowsAfter = await restart([
+    const rowsAfter = await cold([
       [
         `insert into components (${columns.join(', ')}) values (${columns.map((_, at) => `$${at + 1}`).join(', ')})`,
         columns.map((column) => {
@@ -478,7 +453,7 @@ describe('compact storage', () => {
     expect(repaired.html).toBe(before.html.replace('<p>below</p>', '<p>below, edited</p>'))
   }, 120_000)
 
-  it('commits one guarded property, its approval and history, then retries and undoes after restart', async () => {
+  it('commits one guarded property, its approval and history, then retries and undoes from the database', async () => {
     const html = page('Old').replace(
       '<p>below</p>',
       '<!-- 🦖 --><p  class="below">below</p><doop-use component="Badge" label="Sibling"></doop-use>',
@@ -501,7 +476,7 @@ describe('compact storage', () => {
     const path = `/api/frames/${frame.id}/component-property`
     const send = (command: unknown) => owner.patch(path, { command, actor: { name: 'forged', clientId: 'this-tab' } })
     expect((await send({})).status).toBe(400)
-    const old = await restart([['alter table frame_versions add constraint fail_history check (false) not valid']])
+    const old = await cold([['alter table frame_versions add constraint fail_history check (false) not valid']])
     const source = old.frames.get(frame.id)!.html
     const instanceId = /id="([a-z0-9]{6})" label="Old"/.exec(source)![1]
     const current = await json<Canvas>(composing(`/api/canvases/${canvas.id}`))
@@ -537,7 +512,7 @@ describe('compact storage', () => {
     expect((await outsider.patch(path, { command })).status).toBe(403)
     expect((await send(command)).status).toBe(500)
     expect((await framesOf()).get(frame.id)).toEqual(before)
-    const failed = await restart([
+    const failed = await cold([
       ['alter table frame_versions drop constraint fail_history'],
       ['select * from property_edits'],
     ])
@@ -564,7 +539,7 @@ describe('compact storage', () => {
     } finally {
       room.close()
     }
-    const saved = await restart([
+    const saved = await cold([
       ['select outline_at, html_length from frames where id = $1', [frame.id]],
       ['select component_id, placed from component_refs where frame_id = $1', [frame.id]],
     ])
@@ -596,15 +571,15 @@ describe('compact storage', () => {
     }
     expect(await json(send(undo))).toMatchObject({ kind: 'committed', changed: true })
     expect((await framesOf()).get(frame.id)!.html).toBe(before.html)
-    expect((await restart()).frames.get(frame.id)!.html).toBe(source)
-    // An already committed request remains idempotent after undo and a cold restart.
+    expect((await cold()).frames.get(frame.id)!.html).toBe(source)
+    // An already committed request remains idempotent after undo, with nothing in memory.
     expect(await json(send(command))).toMatchObject({ kind: 'repeated', version })
     const versions = await json<{ id: string }[]>(owner.get('/api/frames/' + frame.id + '/versions'))
     const restored = await json<{ frame: Frame }>(
       owner.post('/api/frames/' + frame.id + '/versions/' + versions[0]!.id + '/restore', {}),
     )
     expect(restored.frame.html).toContain('>New</b>')
-    const again = await restart()
+    const again = await cold()
     expect(again.frames.get(frame.id)!.html).toBe(source.replace('label="Old"', 'label="New"'))
     const fresh = {
       ...command,
@@ -615,10 +590,10 @@ describe('compact storage', () => {
       next: command.expected,
     }
     expect(await json(send(fresh))).toMatchObject({ kind: 'committed', changed: true })
-    expect((await restart()).frames.get(frame.id)!.html).toBe(source)
+    expect((await cold()).frames.get(frame.id)!.html).toBe(source)
   }, 120_000)
   it.each(['compact', 'expanded'])(
-    'publishes a guarded batch on a %s row and undoes after restart',
+    'publishes a guarded batch on a %s row and undoes from the database',
     async (form) => {
       const html = page('Left').replace(
         '<p>below</p>',
@@ -634,12 +609,12 @@ describe('compact storage', () => {
           pageId: first,
         }),
       )
-      const source = (await restart()).frames.get(frame.id)!.html
+      const source = (await cold()).frames.get(frame.id)!.html
       const current = await json<Canvas>(composing('/api/canvases/' + canvas.id))
       const before = current.frames.find((f) => f.id === frame.id)!
       // Reproduce the exact large rendered row left by a saturated save, then cold open it.
       if (form === 'expanded') {
-        await restart([['update frames set html = $1 where id = $2', [before.html, frame.id]]])
+        await cold([['update frames set html = $1 where id = $2', [before.html, frame.id]]])
       }
       const revision = current.components!.find((def) => def.id === badgeId)!.rev
       const send = (command: unknown) =>
@@ -676,7 +651,7 @@ describe('compact storage', () => {
       } finally {
         room.close()
       }
-      const saved = await restart()
+      const saved = await cold()
       expect(saved.frames.get(frame.id)!.html).toBe(
         source.replace('label="Left"', 'label="Left!"').replace('label="Right"', 'label="Right!"'),
       )
@@ -693,7 +668,7 @@ describe('compact storage', () => {
       }
       expect(await json(send(undo))).toMatchObject({ kind: 'committed', changed: true })
       expect((await framesOf()).get(frame.id)!.html).toBe(before.html)
-      expect((await restart()).frames.get(frame.id)!.html).toBe(source)
+      expect((await cold()).frames.get(frame.id)!.html).toBe(source)
     },
     120_000,
   )
@@ -714,7 +689,7 @@ describe('compact storage', () => {
         pageId: first,
       }),
     )
-    const source = (await restart()).frames.get(frame.id)!.html
+    const source = (await cold()).frames.get(frame.id)!.html
     const instanceId = /id="([a-z0-9]{6})" label="Mine"/.exec(source)![1]
     const initial = (await framesOf()).get(frame.id)!
     const send = (command: unknown) =>
@@ -735,7 +710,7 @@ describe('compact storage', () => {
     expect(plain).toContain('data-doop-detached-css')
     expect(plain).not.toContain('data-doop-instance=')
     expect(plain).toContain('>Mine</b>')
-    await restart()
+    await cold()
     expect(await json(send(detach))).toMatchObject({ kind: 'repeated' })
     expect((await framesOf()).get(frame.id)!.html).toBe(plain)
     const undo = {
@@ -747,8 +722,31 @@ describe('compact storage', () => {
     }
     expect(await json(send(undo))).toMatchObject({ kind: 'committed' })
     expect((await framesOf()).get(frame.id)!.html).toBe(initial.html)
-    expect((await restart()).frames.get(frame.id)!.html).toBe(source)
+    expect((await cold()).frames.get(frame.id)!.html).toBe(source)
   }, 120_000)
+  it('reads a frame stored written out, and stores references on its next write', async () => {
+    const create = (name: string) =>
+      json<Frame>(
+        composing(`/api/canvases/${canvas.id}/frames`, {
+          method: 'POST',
+          body: JSON.stringify({ name, html: page(name), pageId: first }),
+        }),
+      )
+    const [one, two] = [await create('One'), await create('Two')]
+    /* both rows as they were before compact storage */
+    await cold([one, two].map((frame) => ['update frames set html = $1 where id = $2', [frame.html, frame.id]]))
+    const read = await framesOf()
+    for (const frame of [one, two]) expect(read.get(frame.id)!.html).toBe(frame.html)
+    await patchFrame(one.id, { name: 'One!' })
+
+    const rows = await cold()
+    expect(rows.frames.get(one.id)!.html).toContain('<doop-use')
+    expect(rows.frames.get(one.id)!.html).not.toContain(DOOP_ATTR.instance)
+    expect(rows.frames.get(two.id)!.html).toBe(two.html)
+    const after = await framesOf()
+    for (const frame of [one, two]) expect(after.get(frame.id)!.html).toBe(frame.html)
+  }, 60_000)
+
   it('saves a guarded agent edit once through MCP and refuses stale and mixed commands', async () => {
     await json(owner.post(`/api/canvases/${canvas.id}/components`, agentEmblem))
     await json(owner.post(`/api/canvases/${canvas.id}/components`, agentControls))
@@ -781,7 +779,14 @@ describe('compact storage', () => {
       }),
     )
     const { secret } = await json<{ secret: string }>(owner.post('/api/agent-keys', { name: 'guarded edit' }))
-    const saved = await restart([], true)
+    /* a server started again, one that refuses the old instance command, has every frame as it was */
+    const before = await framesOf()
+    await server.settleWrites()
+    await server.stop({ keepData: true })
+    server = await startServer({ DOOP_TEST_COMPONENT_CUTOVER: 'true' }, server.dataDir)
+    const again = await framesOf()
+    for (const [id, { html, updatedAt, name }] of before) expect(again.get(id), name).toMatchObject({ html, updatedAt })
+    const saved = await cold()
     const source = saved.frames.get(created.id)!.html
     expect(source).toContain('>My note</b>')
     const request = { mode: 'source', version: 1 } as const
@@ -797,7 +802,7 @@ describe('compact storage', () => {
       reader.close()
     }
     await exerciseAgentEdit(server.base, secret, canvas.id, created.id, detachable.id, resettable.id)
-    const after = await restart()
+    const after = await stored()
     // Resets remove the pins. The rapid edits share one history snapshot.
     const cutSource = after.frames.get(detachable.id)!.html
     expect(cutSource).toContain('data-doop-detached-from=')
@@ -815,28 +820,5 @@ describe('compact storage', () => {
 
     expect(after.frames.get(created.id)!.html).toBe(agentEditedSource(source))
     expect(after.versions.filter((v) => v.frameId === created.id)).toEqual([{ frameId: created.id, html: source }])
-  }, 60_000)
-
-  it('reads a frame stored written out, and stores references on its next write', async () => {
-    const create = (name: string) =>
-      json<Frame>(
-        composing(`/api/canvases/${canvas.id}/frames`, {
-          method: 'POST',
-          body: JSON.stringify({ name, html: page(name), pageId: first }),
-        }),
-      )
-    const [one, two] = [await create('One'), await create('Two')]
-    /* both rows as they were before compact storage */
-    await restart([one, two].map((frame) => ['update frames set html = $1 where id = $2', [frame.html, frame.id]]))
-    const read = await framesOf()
-    for (const frame of [one, two]) expect(read.get(frame.id)!.html).toBe(frame.html)
-    await patchFrame(one.id, { name: 'One!' })
-
-    const rows = await restart()
-    expect(rows.frames.get(one.id)!.html).toContain('<doop-use')
-    expect(rows.frames.get(one.id)!.html).not.toContain(DOOP_ATTR.instance)
-    expect(rows.frames.get(two.id)!.html).toBe(two.html)
-    const after = await framesOf()
-    for (const frame of [one, two]) expect(after.get(frame.id)!.html).toBe(frame.html)
   }, 60_000)
 })

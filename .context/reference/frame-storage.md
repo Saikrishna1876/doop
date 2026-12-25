@@ -28,7 +28,7 @@ page: [INDEX.md](INDEX.md).
   template names the slots it fills the same way. Agents write names: frame text for them has no keys, and content
   given another slot's name in an edited template loses its key (`slotsAsEdited`). Tests: `slotKeys.fast.test.ts`.
   `restingHtml` makes the references where a frame row or a version is written (`server/db/writes/restingHtml.ts`;
-  a canvas or page copy is stored written out and goes compact frame by frame; `persist.restFramesThrough`, wired in
+  a canvas or page copy: Copied frames, below; `persist.restFramesThrough`, wired in
   `server/wiring.ts`, hands it the canvas's components), and
   only for an instance whose reference, expanded there and then, gives exactly the markup the write
   pipeline would hold for it; an instance of an unknown, deleted, hollow or not-yet-stored definition
@@ -82,16 +82,28 @@ page: [INDEX.md](INDEX.md).
   (`htmlLoaded`, `carriesHtml`) must know all three ways: plain, a small frame's getter and a large one's. Tests:
   `framesInMemory.test.ts` (one measures the heap), `largeFrameRoom.server.test.ts` (what open clients are sent),
   `frameCompaction.test.ts`, `propagation.test.ts`.
-- Many frames' HTML at once (`writtenFrames`, `server/writeOut.ts`): what sends a page or a canvas whole, or copies
-  one, first has its frames written out on a worker, and then reads each through `whole(frame)`. Read one after
+- Many frames' HTML at once (`writtenFrames`, `server/writeOut.ts`): what sends a page or a canvas whole
+  first has its frames written out on a worker, and then reads each through `whole(frame)`. Read one after
   another they are written out on the request thread, every one of them on a canvas larger than `largeViews`
   holds. Frames that change meanwhile are written out again, and those who read a canvas at the same time share the
-  work. `init`, `page:frames`, page and canvas copies and the saves after a component change go through it; an older
+  work. `init`, `page:frames`, the frames of a copy that need it and the saves after a component change go through it; an older
   client's restyle hands its worker the references. `server/writeOutGuard.ts` watches for a pass that does not:
   over 4M characters of several frames written out in one turn of the event loop is logged once per place, and
   refused in the server tests (`DOOP_WRITE_OUT_GUARD`). So is a single frame over 128K characters written out or
   parsed on the request thread by an operation that leaves those to a worker (`ON_WORKERS` there lists them).
   Tests: `writeOut.test.ts`, `largeCanvasOpen.server.test.ts`, `largeFrameSaves.server.test.ts`.
+- Copied frames (`server/frameCopies.ts`; `store.duplicateCanvas`, `store.copyPage`): up to 128K characters of them are
+  copied written out, held in memory, and answered and broadcast whole, and go compact when next saved. More than that
+  is copied from what is stored: a frame held as its references is stored as those, links between the copies remapped
+  as text, and the copy's frames are out of memory from the start, read on a worker with their page. A frame is stored
+  written out when its references do not say all it shows, or when it shows a link to a copied frame that is written in
+  a component's markup, a prop, an override or a slot (`linksThroughInstances`, the actor's `copiedHtml` rule). A
+  Community copy has the import identity taken out of large frames on a worker (`withoutImports`). The rows go in
+  statements of at most `readBatchChars`. The answer and `frame:created` then carry the frames' fields without HTML:
+  the browser reads the page when it shows it, and a connection that joined without `pagesOnDemand` is sent each frame
+  whole after it (`followWithHtml`, `server/realtime/broadcast.ts`). The page route answers whole to a request without
+  `pagesOnDemand`, a tab on an older bundle, which redoes the copy from the answer. Tests: `frameCopies.test.ts`,
+  `largeCanvasOpen.server.test.ts`, `storePages.test.ts`.
 - For direct edits to compact HTML, `server/db/writes/componentTransaction.ts` provides a
   transaction for the server writer. The writer supplies all
   definitions needed by the frame and its history, including nested ones, and checks the
@@ -315,8 +327,8 @@ page: [INDEX.md](INDEX.md).
   component a frame's stored text places, and what else a list says of a frame. Written in the statement that writes the
   frame's HTML (`writeOutlined`), in a guarded property edit's transaction and in a conversion's. What a component is
   built from is its definition's to say, so a component change writes none of it. True while `outline_at` is the row's
-  `updated_at`: a write that leaves them alone (an older release, a copied canvas or page, whose rows are stored written
-  out) makes them unknown until the frame's next save. `loadOutlines` (`server/frameOutlines.ts`) has them in memory for
+  `updated_at`: a write that leaves them alone (an older release, a copied canvas or
+  page) makes them unknown until the frame's next save. `loadOutlines` (`server/frameOutlines.ts`) has them in memory for
   the lists, and reads the HTML of the frames whose row does not say, and of no other. It writes nothing. An actor
   canvas's rows get them right after the frame's row, from its text as the actor stores it (`fileActorOutline`); a
   frame out of memory keeps them through a move, and has them worked out with its `asset_refs` after a change of its HTML
@@ -383,8 +395,9 @@ page: [INDEX.md](INDEX.md).
   fits the page once it is there (a fly-to a frame there glides to its box at once and keeps it). Work on
   frames that may be elsewhere waits for their pages (`loadPages`; `loadFramePages` follows each frame to the
   page it is on, and rejects if one is deleted or the canvas changes): a client-drawn export of a frame not on
-  screen (`frameRaster.ts`), undo and redo of an HTML or layer-name step (`history/frameCommands.ts`) and deleting a frame (`history.ts`, so
-  undo brings back the real design); `copyFrames` copies nothing while one's page is on its way, the Inspector's
+  screen (`frameRaster.ts`), undo and redo of an HTML or layer-name step (`history/frameCommands.ts`), undo of a page copy
+  answered without its frames' HTML (`unread` in `history/entries.ts`, so redo can make them again) and deleting a frame
+  (`history.ts`, so undo brings back the real design); `copyFrames` copies nothing while one's page is on its way, the Inspector's
   HTML field is read-only and empty until then, and `api.updateFrame` refuses HTML for a frame whose page is
   not ready, so a blank or stale copy is never saved.
   A join without `pagesOnDemand` (the native apps, a tab on an older bundle) is sent the whole canvas and every

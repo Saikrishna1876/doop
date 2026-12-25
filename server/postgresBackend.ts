@@ -1,7 +1,6 @@
 import { and, eq } from 'drizzle-orm'
-import { DOOP_ATTR } from '../shared/doopAttrs.ts'
 import type { FrameMap } from '../shared/frameMap.ts'
-import type { Canvas, Frame } from '../shared/types.ts'
+import type { Frame } from '../shared/types.ts'
 import { isActorCanvas } from './actorCanvasRegistry.ts'
 import type { CanvasBackend } from './canvasBackend.ts'
 import { frameRow, tokenRow } from './db/contentRows.ts'
@@ -18,7 +17,7 @@ import {
   saveComponent,
 } from './db/writes/componentRows.ts'
 import type { FrameSaves } from './db/writes/frameQueue.ts'
-import { assetsShown, saveRow, syncAssetRefs } from './db/writes/frameRow.ts'
+import { assetsNamed, saveRow, syncAssetRefs } from './db/writes/frameRow.ts'
 import { atRest, restingComponents, restingVersion, storesAs, type Resting } from './db/writes/restingHtml.ts'
 import { queueRowWrite } from './db/writes/rowQueue.ts'
 import { htmlLoaded } from './frameHtml.ts'
@@ -55,6 +54,7 @@ export const postgresBackend: CanvasBackend = {
 
   /* not while a save of one of its components has not landed: memory alone holds that revision */
   revisionsStored: (canvasId) => !componentWritePending(canvasId),
+  isStored,
 
   writeFrameRow,
 
@@ -95,19 +95,15 @@ export const postgresBackend: CanvasBackend = {
 
   noteSettings() {},
 
-  async saveCopy(canvas: Canvas) {
-    /* a copy's frames are stored as they are in memory, written out: making every frame of a
-       canvas compact in one turn is the whole-canvas work this server never does at once
-       (2026-11-11). Each goes compact on its own first write; a read takes either form */
-    await insertCopyRows(
-      canvas,
-      (frame) => frame.html,
-      async (tx) => {
-        await insertCopiedComponents(tx, canvas)
-        if (canvas.tokens?.length)
-          await tx.insert(t.designTokens).values(canvas.tokens.map((token) => tokenRow(canvas.id, token)))
-      },
-    )
+  async saveCopy(canvas, stored) {
+    /* a frame copied as its references is stored as them, and any other as it is, written out: making
+       every frame of a canvas compact in one turn is the whole-canvas work this server never does at
+       once (2026-11-11). Such a one goes compact on its own first write; a read takes either form */
+    await insertCopyRows(canvas, stored, 'whole', async (tx) => {
+      await insertCopiedComponents(tx, canvas)
+      if (canvas.tokens?.length)
+        await tx.insert(t.designTokens).values(canvas.tokens.map((token) => tokenRow(canvas.id, token)))
+    })
     noteCopiedComponents(canvas)
     return undefined
   },
@@ -166,7 +162,7 @@ async function writeFrameRow(f: Frame, mustLand: boolean, saves: FrameSaves): Pr
   if (outline && f.updatedAt === row.updatedAt) keepOutline(f, outline)
   /* a save made while this one was in flight keeps the frame dirty */
   saves.stored(generation)
-  if (standing) await syncAssetRefs(f, namesAssets(f.canvasId, standing) ? standing.view : '')
+  if (standing) await syncAssetRefs(f, assetsNamed(f.canvasId, standing).size ? standing.view : '')
   else if (html !== undefined) await syncAssetRefs(f, html)
 }
 
@@ -175,14 +171,4 @@ async function writeFrameRow(f: Frame, mustLand: boolean, saves: FrameSaves): Pr
 function restingAlready(frame: Frame): FrameMap | undefined {
   const map = standingMap(frame)
   return map && storesAs(frame.canvasId, map, isStored) ? map : undefined
-}
-
-/** Can the frame show an asset? All it shows is in its source, its components' markup and the
- *  values of their props, and what the canvas composes in for those. It can say yes for one that
- *  every instance overrides. */
-function namesAssets(canvasId: string, { source, defs }: FrameMap): boolean {
-  const markup = defs.map(
-    ({ id, template, props }) => `<i ${DOOP_ATTR.instance}="${id}"></i>${template}${JSON.stringify(props)}`,
-  )
-  return assetsShown(canvasId, [source, ...markup].join('\n')).size > 0
 }

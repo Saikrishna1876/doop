@@ -22,7 +22,7 @@ import { requireSession } from './middleware/session.ts'
 import { composeFrames } from './middleware/frameComposition.ts'
 import { mountCanvasLoading } from './middleware/canvasLoading.ts'
 import { requestOperation } from './middleware/operation.ts'
-import { canvasRefusal, undoRequest, accessNotSaved, workBudgetRefusal } from './middleware/errors.ts'
+import { canvasRefusal, undoRequest, notSaved, workBudgetRefusal } from './middleware/errors.ts'
 import { mountHealthRoutes } from './routes/health.ts'
 import { mountRelayRoutes } from './routes/relay.ts'
 import { mountFrameImageRoutes, mountPublicAssetRoutes, mountCanvasAssetRoutes } from './routes/assets.ts'
@@ -138,10 +138,11 @@ export function createApp(trackRequests: express.RequestHandler): express.Expres
 export function mountFallbacks(app: express.Express): void {
   mountStaticRoutes(app)
 
-  /* after every route: a handler that threw is undone, one that ran out of work budget
-     answers 422, and whatever is left answers as a JSON error (server/http.ts) */
+  /* after every route: a handler that threw is undone, one whose change was not stored
+     answers 503, one that ran out of work budget 422, and whatever is left answers as a
+     JSON error (server/http.ts) */
   app.use(undoRequest)
-  app.use(accessNotSaved)
+  app.use(notSaved)
   app.use(workBudgetRefusal)
   app.use(canvasRefusal)
   app.use(routeErrorAnswer)

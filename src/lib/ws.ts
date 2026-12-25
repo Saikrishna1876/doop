@@ -347,9 +347,10 @@ function renderRevOf(def: { rev: number; renderRev?: number }): number {
   return def.renderRev ?? def.rev
 }
 
-/** A frame from the room: with its HTML as it always was; without it, for a browser that reads
- *  frames from the canvas's actor, its fields alone, keeping the HTML held here. */
-function upsertRoomFrame(frame: WireFrame, own = false) {
+/** A frame from the room, or from an answer that leaves its HTML out: with its HTML as it always was;
+ *  without it, for a browser that reads frames from the canvas's actor, its fields alone, keeping the
+ *  HTML held here. */
+export function upsertRoomFrame(frame: WireFrame, own = false) {
   if (views && frame.html === undefined) return views.roomFrame(frame, own)
   const s = useStore.getState()
   if (!actorReadsActive(s.canvas?.id)) return s.upsertFrame(frame)

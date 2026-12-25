@@ -8,6 +8,7 @@ import { viewMode } from '../../shared/frameViews.ts'
 import { firstPage, sentWhole, frameView, viewPage, viewQuery } from '../frameViews.ts'
 import { resourcesOf } from '../frameCompose.ts'
 import { writtenFrames } from '../writeOut.ts'
+import { answeredCopies } from '../frameCopies.ts'
 import { copyHome, moveCanvasWorkspace, newCanvasHome } from '../canvasPlacement.ts'
 import { landingPageOf } from '../componentLibrary.ts'
 import { withWireComponents } from '../../shared/components.ts'
@@ -165,7 +166,7 @@ export function mountCanvasRoutes(app: express.Express): void {
     }
     try {
       const copy = await store.duplicateCanvas(source.id, req.user!.id, req.user!.name, place)
-      res.json(copy && withWireComponents(copy))
+      res.json(copy && { ...withWireComponents(copy), frames: answeredCopies(copy.frames) })
     } catch (error) {
       reportError(error, { where: 'canvas.duplicate', req })
       res.status(500).json({ error: 'could not duplicate canvas' })

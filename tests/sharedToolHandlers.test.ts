@@ -31,6 +31,7 @@ const { store } = await import('../server/store.ts')
 const { buildMcpServer } = await import('../server/mcp.ts')
 const { agentTouch, agentsInRoom, startPresenceExpiry } = await import('../server/realtime/presence.ts')
 const { execTool, newRunState } = await import('../server/resident.ts')
+const { NotSaved } = await import('../server/notSaved.ts')
 const { canvasPages } = await import('../shared/pages.ts')
 const { DEFAULT_ROLE_ID, roleName } = await import('../shared/agents.ts')
 
@@ -180,6 +181,17 @@ describe('an MCP agent and the Doop Agent get the same answer from a shared tool
     const { mcp, run } = await both('update_canvas', { name: 'Renamed' })
     expect(mcp).toEqual({ error: false, body: { ok: true, id: canvasId, name: 'Renamed' } })
     expect(run).toEqual(mcp)
+  })
+
+  it('says a change was not saved, in the words a person gets', async ({ onTestFinished }) => {
+    const rename = vi.spyOn(store, 'renameCanvas').mockImplementation(() => {
+      throw new NotSaved(new Error('Failed query: update "canvases"'))
+    })
+    onTestFinished(() => rename.mockRestore())
+    const { mcp, run } = await both('update_canvas', { name: 'Renamed' })
+    expect(mcp).toEqual({ error: true, body: "Couldn't save that change. Try again." })
+    expect(run).toEqual(mcp)
+    expect(rename).toHaveBeenCalledTimes(2)
   })
 
   it('create_canvas_page', async () => {

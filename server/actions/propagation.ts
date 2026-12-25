@@ -147,7 +147,7 @@ export async function propagateIntoFrame(
     /* Definitions are replaced in place in the array. A rerender can change the HTML
        without changing updatedAt. Check both before changing the live store. */
     if (store.canvasIfLoaded(canvasId) !== canvas || !htmlLoaded(frame)) return {}
-    if (store.getFrame(frameId) !== frame || canvas.frameStore === 'actor') return { requeue: true }
+    if (store.getFrame(frameId) !== frame) return { requeue: true }
     if (isFrameMidStream(frameId)) return { defer: true }
     const current = canvas.components ?? []
     if (

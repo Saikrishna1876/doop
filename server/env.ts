@@ -326,6 +326,7 @@ const schema = {
   STRIPE_WEBHOOK_SECRET: str({ default: undefined }),
   STRIPE_PRICE_TEAM_MONTHLY: str({ default: undefined }),
   STRIPE_PRICE_TEAM_YEARLY: str({ default: undefined }),
+  STRIPE_API_URL: origin({ default: 'https://api.stripe.com' }),
 
   /* ---------------------------------------------------- screenshots */
   CHROME_PATH: str({ default: undefined }),

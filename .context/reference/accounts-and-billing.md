@@ -35,7 +35,7 @@ page: [INDEX.md](INDEX.md).
   workspaces, members, roles, policies, folders, grants and groups) is written to Postgres before memory
   changes and before it answers (`accessWrite`, which empties the cache once it lands): a write that fails
   changes nothing, broadcasts nothing, and answers 503 `access_not_saved` ("Couldn't save that change. Try
-  again."). A new canvas's row is written before it is handed out (`store.createStoredCanvas`), so a canvas
+  again."; the shared `mustSave`, [canvas-writes.md](canvas-writes.md)). A new canvas's row is written before it is handed out (`store.createStoredCanvas`), so a canvas
   with no row gives nobody anything. A person's canvas list (Home, the search palette, MCP `list_canvases`,
   home activity: `canvasesFor`, `listedCanvasesFor`) reads the person once, then the rows of the canvases they
   own, are invited to or whose workspace they are in, from Postgres (`readCanvasesReaching`: the ids they are
@@ -62,8 +62,8 @@ page: [INDEX.md](INDEX.md).
   transaction: on PGlite it would wait for the transaction itself (automations read first).
 - Workspace membership: canvas access reads `workspace_members` from Postgres, so a row written there
   by hand opens or closes the workspace's canvases without a restart. The workspace pages, the plan
-  and the Stripe seat count still go by the server's copy (`server/workspaces.ts`, loaded at boot)
-  until the next restart. Every add goes through `addMember`: a workspace
+  and the member count Stripe bills still go by the server's copy (`server/workspaces.ts`, loaded at boot)
+  until the next restart; what billing itself decides reads Postgres (Plans, below). Every add goes through `addMember`: a workspace
   admin's invite (`POST /api/workspaces/:id/members`), the default workspace at signup, or an instance
   admin's Admin → Accounts → Add to workspace (`GET /api/admin/workspaces`,
   `POST /api/admin/workspaces/:id/members` with `{ userId, role }`), which works on a workspace the
@@ -300,3 +300,20 @@ page: [INDEX.md](INDEX.md).
   first. Checkout (`createCheckout` in `server/billing.ts`) requires a billing address and offers a tax id
   field to business buyers, and saves both onto the Stripe customer for later invoices and the portal. "Team API keys for CLI and CI" is listed as Soon: not built. Tests: `planLimits.server.test.ts`,
   `upgradeModal.test.tsx`.
+- Billing fields (`server/workspaces.ts`): checkout, the portal, a sync, a seat change and the Stripe webhook decide
+  from the workspace's row in Postgres (`readBilling`), and every change goes through `changeBilling`: one
+  transaction on the locked row, awaited before anything answers. The server's copy, which the workspace page and the
+  plan checks read, takes the same change once it is stored, one write at a time per workspace. A write that fails
+  changes nothing and answers 503 `not_saved`; the webhook answers 500, so Stripe sends the event again.
+  - Checkout stores the Stripe customer and the seats before it opens. `ensureCustomer` sends an idempotency key made
+    from the workspace id, email and name, so asking again (a write that failed, two checkouts at once) gives the same
+    customer, and a rename asks for a new one. Two open checkouts can both be paid; the later subscription then
+    replaces the earlier (below).
+  - A seat change asks Stripe first and writes the row second (`chooseSeats`): a refusal (502) leaves the old number in
+    the row, and a row that cannot be written gives Stripe its old quantity back. If the server stops between the two,
+    or Stripe cannot be given its quantity back (`billing.seats_put_back` in the error reports), Stripe bills the new
+    number until the owner tries again or the next member change sets it to what the row says.
+  - A subscription event older than the last one applied is ignored, and so is the end of a subscription other than
+    the live one on file. A live subscription that replaces another live one cancels it.
+  - Tests: `billing.server.test.ts`, with Stripe's API stood in for on the same machine (`tests/stripeStandIn.ts`, through
+    `STRIPE_API_URL`), and `billingCheckout.test.ts`.

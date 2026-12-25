@@ -3,22 +3,20 @@ import { Client as McpClient } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import type { Canvas, Frame } from '../shared/types.ts'
 import { Client, startServer, type Server } from './harness.ts'
+import { until } from './support/until.ts'
 
 /* Canvases on demand, for agents: a canvas nothing uses leaves the server's memory, and an MCP call
    that names it, or names only one of its frames, reads it again (toolLoads.ts, store.openFrame).
-   Its decisions are read when it opens, not at boot. A short CANVAS_IDLE_MS, so the sweep runs
-   every second. canvasOnDemand.server.test.ts covers the routes. */
+   Its decisions are read when it opens, not at boot. canvasOnDemand.server.test.ts covers the
+   routes and the sweep's own timing. */
 
 let server: Server
 let agent: McpClient
 let canvas: Canvas
 let frame: Frame
-/** canvases boot read (the template's welcome canvas): never opened, so never dropped */
-let atBoot: number
 
 beforeAll(async () => {
-  server = await startServer({ CANVAS_IDLE_MS: '1000' })
-  atBoot = await inMemory()
+  server = await startServer()
   const owner = await new Client(server).signUp('ondemand-agent@test.dev', 'On Demand')
   canvas = await (await owner.post('/api/canvases', { name: 'Agent canvas' })).json()
   frame = await (
@@ -43,8 +41,11 @@ async function inMemory(): Promise<number> {
   return ((await (await fetch(`${server.base}/healthz/store`)).json()) as { canvases: number }).canvases
 }
 
-/** the canvas leaves memory once the agent's presence on it has gone too (about 25 s) */
-const dropped = () => expect.poll(inMemory, { timeout: 45_000, interval: 250 }).toBe(atBoot)
+/** The canvas leaves memory, the agent's presence on it with it; resolves with how many are left. */
+async function dropped(): Promise<number> {
+  await until(() => server.dropIdle(canvas.id), { interval: 50, what: 'the canvas to leave memory' })
+  return inMemory()
+}
 
 /** A tool's text answer; throws on an error answer. */
 async function call(name: string, args: Record<string, unknown>): Promise<string> {
@@ -62,16 +63,16 @@ it('answers MCP calls on a dropped canvas, by its id and by a frame alone', asyn
     'Saved to the canvas Memory',
   )
   await call('set_guidelines', { canvas_id: canvas.id, name: 'brand', markdown: '- Round corners' })
-  await dropped()
+  const others = await dropped()
 
   /* listed without being opened: its style guides counted from the table */
   const listed = JSON.parse(await call('list_canvases', {})) as { id: string; guidelinesCount: number }[]
   expect(listed.find((entry) => entry.id === canvas.id)?.guidelinesCount).toBe(1)
-  expect(await inMemory()).toBe(atBoot)
+  expect(await inMemory()).toBe(others)
 
   /* only the frame named: its canvas is found by the frame's row, and opened */
   expect(await call('get_frame', { frame_id: frame.id })).toContain('kept card')
-  expect(await inMemory()).toBe(atBoot + 1)
+  expect(await inMemory()).toBe(others + 1)
 
   /* its decisions left memory with it and were read again as it opened */
   expect(await call('save_decision', { canvas_id: canvas.id, decision: 'Keep the card corners round' })).toContain(

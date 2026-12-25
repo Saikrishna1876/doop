@@ -54,7 +54,7 @@ export function prepareFramePatch(
 ): PreparedHtml | undefined {
   if (!store.leanFrames || !store.compactFrames || !rendersFrom(map, store.components())) return undefined
   if (store.components().some((def) => def.mainFrameId === frameId)) return undefined
-  const mixed = mixedDocument(map, incoming, forms)
+  const mixed = mixedDocument(map, incoming, forms, maxParse)
   if (!mixed?.kept.length || mixed.html.length > maxParse) return undefined
   if (mixed.html.includes(DOOP_ATTR.lostUse) || MAIN.test(mixed.html)) return undefined
 

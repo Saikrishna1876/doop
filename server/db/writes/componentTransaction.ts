@@ -5,6 +5,8 @@ import { propertyRequest, type PropertyPatch, type PropertySnapshot } from '../.
 import { DOOP_ATTR } from '../../../shared/doopAttrs.ts'
 import { cachedPropertySource } from '../../browserSource.ts'
 import { isActorCanvas } from '../../actorCanvasRegistry.ts'
+import type { PropertyInput } from '../../frameChange/editProperty.ts'
+import { jobOutput, type Lane } from '../../frameChange/run.ts'
 import { frameThread, WORKER_THRESHOLD } from '../../frameThread.ts'
 import type normalize from '../../propertySourceWorker.ts'
 import { chargeWorkerWork, WorkBudgetError } from '../../workBudget.ts'
@@ -122,12 +124,31 @@ const verify = frameThread<Parameters<typeof normalize>[0], ReturnType<typeof no
 const MAX_PENDING_VERIFICATIONS = 4
 let verifying = 0
 
+/** The edit of a large frame, worked out on a worker. */
+async function preparedOnWorker(input: PropertyInput, lane: Lane) {
+  const { canvasId, components } = input.snapshot
+  const patch = await jobOutput(canvasId, 'prepareProperty', input, lane)
+  if (patch.kind !== 'ready' && patch.kind !== 'unchanged') return patch
+  /* the definitions themselves, not the worker's copies: a commit checks that these still stand */
+  const ids = new Set(patch.required.map((def) => def.id))
+  return { ...patch, required: components.filter((def) => ids.has(def.id)) }
+}
+
+interface PropertyHost extends PropertySnapshot, Pick<Dependencies, 'isCurrent' | 'beforeCommit'> {
+  principal: string
+  lane?: Lane
+  /** of the frame's HTML as it is shown, which its source may stand for in a few references */
+  length?: number
+  busy?: () => boolean
+  /** what the write needs worked out first, while no row is locked */
+  beforeLocks?: (patch: PropertyPatch) => Promise<void>
+}
+
 /** Internal adapter. The authorized host writes the frame and its history on
  * tx, returning the new frame version. Recheck the receipt after lock races,
  * including when the winning edit made this snapshot stale. */
 export async function commitServerPropertyEdit(
-  host: PropertySnapshot &
-    Pick<Dependencies, 'isCurrent' | 'beforeCommit'> & { principal: string; busy?: () => boolean },
+  host: PropertyHost,
   input: unknown,
   write: (tx: Transaction, patch: PropertyPatch) => Promise<number>,
 ) {
@@ -173,9 +194,15 @@ export async function commitServerPropertyEdit(
     }
     if (!isCurrent()) return (await previous()) ?? ({ kind: 'conflict' } as const)
   }
-  const patch = request.prepare(host, prior, verified)
+  const large = Math.max(source.length, host.length ?? 0) >= WORKER_THRESHOLD
+  const { version, components } = host
+  const snapshot = { canvasId, frameId, version, source, components }
+  const patch = large
+    ? await preparedOnWorker({ snapshot, principal, command: input, prior, verified }, host.lane ?? 'editor')
+    : request.prepare(host, prior, verified)
   if (patch.kind !== 'ready' && patch.kind !== 'unchanged')
     return targetRequestId ? ((await previous()) ?? patch) : patch
+  if (patch.kind === 'ready') await host.beforeLocks?.(patch)
   const race = new Error('Property request already committed')
   try {
     const dependencies = { ...patch, baseSource: source, isCurrent, beforeCommit: host.beforeCommit }

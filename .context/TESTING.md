@@ -4,6 +4,21 @@ How the test suite is laid out and run: projects, the browser fixtures, the CI b
 demand (not auto-imported): open it before writing or debugging a server or browser test. The tools and versions are in
 [TECHSTACK.md](TECHSTACK.md#8-testing-stack).
 
+## Which tests to run
+
+- `bunx vitest run --changed origin/main` runs the tests that import what you changed, directly or through other files.
+- It misses most server and browser tests: they start the server or load the built app, which Vitest does not see as an
+  import (a change to `server/folders.ts` does not pick `folders.server.test.ts`). Search `tests/` for the module, route
+  or component you changed and run those files too.
+- Run `bun install` first in a new checkout. It generates `server/optionalEnv.ts`, and without that file `--changed`
+  selects most of the suite.
+- The whole suite (`bun run test`) can take over 20 minutes on a machine that is doing other work. Leave it to CI.
+- If a test hits a time limit, run its file once more on its own before looking for a bug: other work on the machine
+  may have slowed it down.
+- Say in the PR which tests you ran and which you left to CI.
+
+## How the suite is laid out
+
 - Vitest 5 - unit/integration tests across `server/` and `src/`; run via `bun run test`
   (`vitest run`). Tests live in `tests/`, sorted into projects by name (`vite.config.ts`): a file
   that starts a server is `*.server.test.ts`, one that drives Chromium `*.browser.test.ts`, one that

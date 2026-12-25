@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto'
 import WebSocket from 'ws'
 import { actors, type SocketGrant } from './actorClient.ts'
 import { env } from './env.ts'
-import { unloadHtml } from './frameHtml.ts'
+import { storedCopy, type StoredCopies } from './frameCopies.ts'
+import { frameMeta, unloadHtml } from './frameHtml.ts'
 import { CANVAS_ACTORS, featureFlags } from './featureFlags.ts'
 import { chunksBySize } from './chunks.ts'
 import type {
@@ -159,14 +160,22 @@ function stop(state: Followed) {
 /** A copied canvas into its fresh actor: its frames, components, tokens and themes, in parts
  *  small enough for the actor's request limit (`CanvasActor.seed`), the last part committing
  *  revision 1. Refused when the actor already holds something, and then nothing was
- *  written; a later part refused (the actor written meanwhile) rejects. */
-export async function seedActorCanvas(canvas: Canvas, limit = BATCH_BYTES): Promise<SeedResult> {
+ *  written; a later part refused (the actor written meanwhile) rejects. `stored` is the text of
+ *  the frames memory does not hold. */
+export async function seedActorCanvas(
+  canvas: Canvas,
+  stored: StoredCopies = new Map(),
+  limit = BATCH_BYTES,
+): Promise<SeedResult> {
   const { components, revisions, tokens, settings } = seedContent(canvas)
   /* each thing its own piece, sized as it is sent: only one thing larger than the limit goes over it, alone */
   type Piece = Omit<ActorSeed, 'settings'>
   const none: Piece = { frames: [], components: [], revisions: [], tokens: [] }
   const pieces: Piece[] = [
-    ...canvas.frames.map((frame) => ({ ...none, frames: [toActorFrame(frame)] })),
+    ...canvas.frames.map((frame) => ({
+      ...none,
+      frames: [toActorFrame({ ...frameMeta(frame), html: storedCopy(frame, stored).html })],
+    })),
     ...components.map((component) => ({ ...none, components: [component] })),
     ...revisions.map((revision) => ({ ...none, revisions: [revision] })),
     ...tokens.map((token) => ({ ...none, tokens: [token] })),

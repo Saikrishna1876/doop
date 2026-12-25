@@ -11,8 +11,6 @@ import { contentLoaded, setContent, setContentMissHandler, type LoadedContent } 
 import { pickPreviewFrame, preferredPreview } from '../shared/canvasPreview.ts'
 import type { CanvasRole, LinkAccess } from '../shared/canvasRole.ts'
 import { MAX_GUIDES } from '../shared/guides.ts'
-import { remapFrameTargets } from '../shared/prototype.ts'
-import { withoutImportIdentity } from './communityOrigins.ts'
 import {
   findComponent,
   markRenderRev,
@@ -53,6 +51,7 @@ import { accessWrite } from './accessReads.ts'
 import { appliedRevision, requireFeeder } from './actorWriters.ts'
 import { retainCompactRead, type ResidentRefresh } from './compactResident.ts'
 import { unpackMap } from '../shared/frameMap.ts'
+import { componentsWithoutImports, copyFrames, copySources } from './frameCopies.ts'
 import { keepFrameMap } from './frameMaps.ts'
 import { noteStoredLength } from './storedText.ts'
 import { reportRender } from './componentRenderReports.ts'
@@ -60,7 +59,6 @@ import { noteRefsUnknown, refsHtmlLoaded } from './actorRefs.ts'
 import { env } from './env.ts'
 import { sameDefinitions } from './actorRender.ts'
 import { framePool, TURN_TIMEOUT_MS } from './frameThread.ts'
-import { writtenFrames } from './writeOut.ts'
 import type preparePageFrame from './pageFrameWorker.ts'
 import { needsWaking, wakeFrame, readsKeptRevisions, type ReadIds, type WakeReport } from './frameRest.ts'
 import { forgetCounts } from './componentUsage.ts'
@@ -1218,23 +1216,12 @@ class Store {
     if (!source) return undefined
     /* the copy keeps the components' earlier revisions */
     await this.loadRevisions(id)
-    const written = await writtenFrames(id, () => source.frames)
+    const copying = await this.copySources(source, () =>
+      options.community ? source.frames.filter((frame) => !frame.demo) : source.frames,
+    )
     const now = Date.now()
     const canvasId = nanoid(10)
-    const sourceFrames = options.community ? source.frames.filter((frame) => !frame.demo) : source.frames
-    const frameIds = new Map(sourceFrames.map((frame) => [frame.id, nanoid(10)]))
-    /* the copies share one createdAt, so each keeps its place in the stack */
-    const frames = sourceFrames.map(written.whole).map((frame) => ({
-      ...frame,
-      id: frameIds.get(frame.id)!,
-      html: remapFrameTargets(options.community ? withoutImportIdentity(frame.html) : frame.html, frameIds),
-      approval: null,
-      z: stackOf(frame),
-      canvasId,
-      createdAt: now,
-      updatedAt: now,
-      updatedBy: by,
-    }))
+    const frameIds = new Map(copying.frames.map((frame) => [frame.id, nanoid(10)]))
     const guidelines = source.guidelines?.map((doc) => ({ ...doc, updatedAt: now, updatedBy: by }))
     const tokens = source.tokens?.map((token) => ({ ...token, updatedAt: now, updatedBy: by }))
     const canvas: Canvas = {
@@ -1243,7 +1230,7 @@ class Store {
       ownerId,
       createdAt: now,
       updatedAt: now,
-      frames,
+      frames: [],
       pages: canvasPages(source).map(({ startFrameId, ...page }) => {
         if (options.community) delete page.figmaSource
         const start = startFrameId && frameIds.get(startFrameId)
@@ -1259,17 +1246,6 @@ class Store {
         ? {
             components: source.components.map((def) => ({
               ...def,
-              ...(options.community
-                ? {
-                    template: withoutImportIdentity(def.template),
-                    head: def.head.map(withoutImportIdentity),
-                    history: def.history.map((version) => ({
-                      ...version,
-                      template: withoutImportIdentity(version.template),
-                      head: version.head.map(withoutImportIdentity),
-                    })),
-                  }
-                : {}),
               mainFrameId: def.mainFrameId ? (frameIds.get(def.mainFrameId) ?? null) : null,
               updatedAt: now,
               updatedBy: by,
@@ -1279,9 +1255,26 @@ class Store {
       ...(tokens?.length ? { tokens } : {}),
       ...(source.tokenThemes?.length ? { tokenThemes: [...source.tokenThemes] } : {}),
     }
+    /* the source as it was up to here: it may change while its frames are copied */
+    const { frames, stored } = await copyFrames(copying, {
+      ids: frameIds,
+      withoutImports: options.community,
+      /* the copies share one createdAt, so each keeps its place in the stack */
+      fields: (frame) => ({
+        id: frameIds.get(frame.id)!,
+        approval: null,
+        z: stackOf(frame),
+        canvasId,
+        createdAt: now,
+        updatedAt: now,
+        updatedBy: by,
+      }),
+    })
+    canvas.frames = frames
+    if (options.community && canvas.components) canvas.components = await componentsWithoutImports(canvas.components)
     /* by the copier's flags, whatever the source is kept in */
     const backend = placeCanvas(canvas)
-    const copied = await persist.saveCanvasCopy(canvas)
+    const copied = await persist.saveCanvasCopy(canvas, stored)
     this.canvases.set(canvas.id, canvas)
     backend.begin(canvas.id, copied)
     this.lifecycle.touchPages(
@@ -1320,15 +1313,16 @@ class Store {
 
   /** What copying a page would make, from the canvas as it stands (no frame's HTML is read):
    *  undefined when the canvas or the page is gone. Throws PageLimitError on a full canvas and
-   *  GuideLimitError when the page's guides would not fit. */
-  planPageCopy(canvasId: string, pageId: string): PageCopyPlan | undefined {
+   *  GuideLimitError when the page's guides would not fit. `copied`: the frames to copy, for a caller
+   *  that has them already. */
+  planPageCopy(canvasId: string, pageId: string, copied?: readonly Frame[]): PageCopyPlan | undefined {
     const canvas = this.getCanvas(canvasId)
     if (!canvas) return undefined
     const pages = canvasPages(canvas)
     const source = pages.find((page) => page.id === pageId)
     if (!source) return undefined
     if (pages.length >= MAX_PAGES) throw new PageLimitError()
-    const frameIds = new Map(pageFrames(canvas, pageId).map((frame) => [frame.id, nanoid(10)]))
+    const frameIds = new Map((copied ?? pageFrames(canvas, pageId)).map((frame) => [frame.id, nanoid(10)]))
     const start = source.startFrameId && frameIds.get(source.startFrameId)
     const page: CanvasPageInfo = {
       id: nanoid(10),
@@ -1349,33 +1343,41 @@ class Store {
   async copyPage(canvasId: string, pageId: string, by: string): Promise<PageCopy | undefined> {
     const canvas = await this.loadPages(canvasId, [pageId])
     if (!canvas) return undefined
-    const written = await writtenFrames(canvasId, () => pageFrames(canvas, pageId))
-    const plan = this.planPageCopy(canvasId, pageId)
+    const copying = await this.copySources(canvas, () => pageFrames(canvas, pageId))
+    const plan = this.planPageCopy(canvasId, pageId, copying.frames)
     if (!plan) return undefined
     const { source, page, frameIds, guides } = plan
-    const pages = canvasPages(canvas)
     const now = Date.now()
-    const sourceFrames = pageFrames(canvas, pageId)
     /* a canvas on an actor has its pages copied there (server/actorHostCommands.ts) */
     requireFeeder(canvasId, 'store.copyPage')
     /* links within the page follow the copy; links to other pages stay */
-    const frames: Frame[] = sourceFrames.map(written.whole).map((frame) => ({
-      ...frame,
-      id: frameIds.get(frame.id)!,
-      html: remapFrameTargets(frame.html, frameIds),
-      pageId: page.id,
-      approval: null,
-      z: stackOf(frame),
-      createdAt: now,
-      updatedAt: now,
-      updatedBy: by,
-    }))
-    /* by id: a canvas with no page list saved makes its default page anew on every read */
-    const next = [...pages]
-    next.splice(pages.findIndex((candidate) => candidate.id === source.id) + 1, 0, page)
+    const { frames, stored } = await copyFrames(copying, {
+      ids: frameIds,
+      fields: (frame) => ({
+        id: frameIds.get(frame.id)!,
+        pageId: page.id,
+        approval: null,
+        z: stackOf(frame),
+        createdAt: now,
+        updatedAt: now,
+        updatedBy: by,
+      }),
+    })
+    if (this.canvases.get(canvasId) !== canvas) return undefined
+    /* the canvas as it is now, changed or not while its frames were copied: this write comes after
+       those changes'. By id: a canvas with no page list saved makes its default page anew on every read */
+    const next = [...canvasPages(canvas)]
+    const at = next.findIndex((candidate) => candidate.id === source.id)
+    next.splice(at === -1 ? next.length : at + 1, 0, page)
     await persist.savePageCopy(
-      { ...canvas, pages: next, guides: [...(canvas.guides ?? []), ...guides], updatedAt: now },
+      {
+        ...canvas,
+        pages: next,
+        guides: [...(canvas.guides ?? []), ...guides],
+        updatedAt: Math.max(canvas.updatedAt, now),
+      },
       frames,
+      stored,
     )
     if (this.canvases.get(canvasId) !== canvas) return undefined
     /* a page save may have landed during the write */
@@ -1388,6 +1390,12 @@ class Store {
        lands after the copy's own write (persist's row order) */
     persist.saveCanvas(canvas)
     return { source, page, pages: live, frames, guides }
+  }
+
+  /** The frames of a loaded canvas `select` names, ready to copy (server/frameCopies.ts). */
+  private copySources(canvas: Canvas, select: () => readonly Frame[]) {
+    const { isStored } = backendFor(canvas)
+    return copySources(canvas.id, select, isStored, () => this.getComponents(canvas.id))
   }
 
   /** Put a copied page into the list as it is now: after its source wherever that is (or

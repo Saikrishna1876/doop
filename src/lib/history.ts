@@ -4,7 +4,7 @@ import { editorSession } from './editorSession'
 import { stackOf, type StackWrite } from '../../shared/frameStack'
 import { samePages } from '../../shared/pages'
 import { relinkHistory } from './history/frameCommands'
-import type { CanvasGuide, CanvasPageInfo, Frame } from '../../shared/types'
+import type { CanvasGuide, CanvasPageInfo, Frame, WireFrame } from '../../shared/types'
 import type { Entry, Patch, Recreation, Snapshot, Direction } from './history/entries'
 import { apply, PrerequisiteFailed, recreateFailed, recreates } from './history/replay'
 import { t } from './i18n'
@@ -33,7 +33,7 @@ export function clearHistory() {
   editorSession().dispose()
 }
 
-function snapshot(f: Frame, html = f.html): Snapshot {
+function snapshot(f: WireFrame, html = f.html ?? ''): Snapshot {
   return {
     canvasId: f.canvasId,
     pageId: f.pageId,
@@ -326,7 +326,7 @@ export function recordPageCopy(
   after: CanvasPageInfo[],
   activeBefore: string | null,
   activeAfter: string | null,
-  frames: Frame[],
+  frames: WireFrame[],
 ) {
   if (samePages(before, after)) return
   push({
@@ -341,7 +341,12 @@ export function recordPageCopy(
         activeBefore,
         activeAfter,
       },
-      ...frames.map((f): Entry => ({ type: 'create', frameId: f.id, snapshot: snapshot(f) })),
+      ...frames.map((f): Entry => ({
+        type: 'create',
+        frameId: f.id,
+        snapshot: snapshot(f),
+        ...(f.html === undefined ? { unread: true } : {}),
+      })),
     ],
   })
 }

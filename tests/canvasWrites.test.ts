@@ -1,7 +1,17 @@
 import { Piscina } from 'piscina'
 import { DEFAULT_FRAME_STATUSES } from '../shared/frameStatuses.ts'
 import { activityOf, saveActivity } from './support/activityLog.ts'
-import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi, type MockInstance } from 'vitest'
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  expectTypeOf,
+  it,
+  onTestFinished,
+  vi,
+  type MockInstance,
+} from 'vitest'
 import type { WriteFrameCommand } from '../server/canvasWrites.ts'
 import type { FrameRunner } from '../server/propagation.ts'
 import { RetryLaterError } from '../server/retryLater.ts'
@@ -61,6 +71,7 @@ const { restingHtml } = await import('../shared/frameRest.ts')
 const { ComponentError, compactFrameHtml, createComponentFromHtml, instancesIn, updateComponent } =
   await import('../server/componentActions.ts')
 const { openTransaction, transaction } = await import('../server/journal.ts')
+const { setActorCanvas } = await import('../server/actorCanvasRegistry.ts')
 const { runOperation, usage, WorkBudgetError } = await import('../server/workBudget.ts')
 const { withArgsCanvases } = await import('../server/toolLoads.ts')
 const propagation = await import('../server/propagation.ts')
@@ -91,6 +102,12 @@ beforeEach(() => {
 const types = () => sent.map((message) => message.type)
 const doc = (body: string) =>
   `<!doctype html><html><head><title>Writes</title></head><body><main>${body}</main></body></html>`
+
+/** An actor writes the canvas from here on, for the rest of the test. */
+function handToActor(id: string) {
+  setActorCanvas(id, true)
+  onTestFinished(() => setActorCanvas(id, false))
+}
 
 /** The store refuses the next frame write, as storage or a work budget might. */
 const refuseNextWrite = () =>
@@ -225,6 +242,30 @@ describe('browser saves', () => {
     await next
     expect(run).toHaveBeenCalledOnce()
     expect(frame).toMatchObject({ name: 'Screen', html: doc('small') })
+  })
+
+  it('writes nothing once an actor writes the canvas, neither what a worker has nor what waits behind it', async () => {
+    const frame = screen()
+    const writes = [
+      save(frame, { html: large('out') }),
+      save(frame, { html: doc('waiting') }),
+      runCanvasWrite(canvasId, {
+        type: 'edit-frame-html',
+        frameId: frame.id,
+        find: 'before',
+        replace: 'after',
+        actor: agent,
+        inline: 'mcp',
+      }),
+    ]
+    handToActor(canvasId)
+    const refusals = (await Promise.allSettled(writes)).map((write) => write.status === 'rejected' && `${write.reason}`)
+    expect(refusals).toEqual([
+      expect.stringContaining('a change worked out on a worker'),
+      expect.stringContaining('a write that waited its turn'),
+      expect.stringContaining('a write that waited its turn'),
+    ])
+    expect(frame.html).toBe(doc('before'))
   })
 })
 
@@ -1662,6 +1703,20 @@ describe('design tokens through the canvas write entry', () => {
     } finally {
       run.mockRestore()
     }
+  })
+
+  it('stops restyling once an actor writes the canvas, before any token changes', async () => {
+    const frame = largeTokenFrame()
+    actions.createTokens(canvasId, [ink], user)
+    const rename = runCanvasWrite(canvasId, {
+      type: 'set-tokens',
+      edits: [{ name: ink.name, newName: '--text' }],
+      actor: user,
+    })
+    handToActor(canvasId)
+    await expect(rename).rejects.toThrow('a token restyle')
+    expect(names()).toEqual([ink.name])
+    expect(frame.html).toContain('var(--color-ink)')
   })
 
   it('answers each token command with what its action answers', async () => {

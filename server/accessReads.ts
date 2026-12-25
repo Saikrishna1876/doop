@@ -14,6 +14,7 @@ import {
   type FolderRole,
 } from '../shared/folders.ts'
 import { isWorkspaceRole, type LinkSharingPolicy, type WorkspaceRole } from '../shared/types.ts'
+import { mustSave, NotSaved } from './notSaved.ts'
 
 /**
  * What an access decision (server/access.ts) reads, from Postgres: a person's side (the
@@ -69,11 +70,9 @@ export function pendingActorRevoke() {
 }
 
 /** An access change that Postgres did not store: nothing changed, and the request says so. */
-export class AccessNotSaved extends Error {
-  constructor(cause: unknown) {
-    super("Couldn't save that change. Try again.", { cause })
-    this.name = 'AccessNotSaved'
-  }
+export class AccessNotSaved extends NotSaved {
+  override readonly code = 'access_not_saved'
+  override name = 'AccessNotSaved'
 }
 
 /** moves on with every access write, so a read that began before one is not cached after it */
@@ -83,10 +82,7 @@ let generation = 0
  *  rejects with `AccessNotSaved` when it was not stored. The caller changes memory after. */
 export async function accessWrite<T>(write: PromiseLike<T>): Promise<T> {
   try {
-    return await write
-  } catch (error) {
-    console.error('[access] a write was not stored', error)
-    throw new AccessNotSaved(error)
+    return await mustSave('access.write', write, AccessNotSaved)
   } finally {
     forgetPeopleAccess()
   }

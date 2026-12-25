@@ -234,9 +234,20 @@ export async function applyUpdate(e: Command<'update'>, direction: Direction, gu
 export async function applyExistence(e: Command<'create' | 'delete'>, direction: Direction, guarded: boolean) {
   const session = editorSession()
   if ((e.type === 'create') === (direction === 'redo')) {
+    /* deleted by someone else before undo could read it: there is nothing to make again */
+    if (e.type === 'create' && e.unread) return e
     const frame = await createFromSnapshot(e)
     if (!session.disposed) acceptFrame(e, frame)
   } else {
+    if (e.type === 'create' && e.unread) {
+      await loadFramePages([e.frameId])
+      if (session.disposed) return e
+      const frame = useStore.getState().canvas?.frames.find((f) => f.id === e.frameId)
+      if (frame) {
+        e.snapshot = { ...e.snapshot, html: frame.html }
+        e.unread = false
+      }
+    }
     const expected = expectedVersion(e, guarded)
     await (expected === undefined ? api.deleteFrame(e.frameId) : api.deleteFrame(e.frameId, expected))
     if (!session.disposed) useStore.getState().removeFrame(e.frameId)

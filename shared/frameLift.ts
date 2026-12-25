@@ -77,7 +77,7 @@ export function moveFrameMap(
 ): FrameMap | undefined {
   if (!rendersFrom(map, defs, options)) return undefined
   if (view === map.view) return map
-  const mixed = mixedDocument(map, view)
+  const mixed = mixedDocument(map, view, undefined, maxParse)
   if (!mixed) return undefined
   return liftMixed(map, view, mixed, defs, { maxParse, ...options })
 }

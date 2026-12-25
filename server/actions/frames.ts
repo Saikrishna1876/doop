@@ -22,7 +22,8 @@ import {
 } from '../../shared/frameStatuses.ts'
 import { repairEscapedHtml } from '../../shared/escapedHtml.ts'
 import { WriteRefusedError } from '../writeRefusal.ts'
-import { frameMeta, unloadHtml } from '../frameHtml.ts'
+import { frameMeta, loadedHtmlLength, unloadHtml } from '../frameHtml.ts'
+import { WORKER_THRESHOLD } from '../frameThread.ts'
 import { keepFrameMap } from '../frameMaps.ts'
 import type { Actor, Frame, FramePatch } from '../../shared/types.ts'
 import { broadcast, emitEvent, logActivity, resolveActor, touch } from './effects.ts'
@@ -117,8 +118,10 @@ export const createFrame = atomic(function createFrame(
   assignComponentIssues(frame.id)
   startFrameHistory(frame, actor)
   if (opts.copied) {
-    /* a copy is shown whole at once, whoever made it, and said by its page's line */
-    broadcast(canvasId, { type: 'frame:created', frame, actor })
+    /* a copy is shown whole at once, whoever made it, and said by its page's line. A large one goes
+       without its HTML, as from this server's own copies: its page is read when it is shown */
+    const sent = loadedHtmlLength(frame) < WORKER_THRESHOLD ? frame : (frameMeta(frame) as Frame)
+    broadcast(canvasId, { type: 'frame:created', frame: sent, actor })
     emitEvent(canvasId, { type: 'frame.created', frame, actor })
     return frame
   }

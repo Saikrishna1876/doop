@@ -1,4 +1,6 @@
 import { eq } from 'drizzle-orm'
+import { DOOP_ATTR } from '../../../shared/doopAttrs.ts'
+import type { FrameMap } from '../../../shared/frameMap.ts'
 import type { Frame } from '../../../shared/types.ts'
 import { extractAssetIds } from '../../assets.ts'
 import type { FrameOutline } from '../../storedText.ts'
@@ -36,7 +38,17 @@ export function viewAssetsThrough(view: (canvasId: string, html: string) => stri
 }
 
 /** The assets this HTML shows on its canvas. */
-export const assetsShown = (canvasId: string, html: string) => extractAssetIds(assetView(canvasId, html))
+const assetsShown = (canvasId: string, html: string) => extractAssetIds(assetView(canvasId, html))
+
+/** The assets a frame held as its references can show, without writing it out. All it shows is in its
+ *  source, its components' markup and the values of their props, and what the canvas composes in for
+ *  those. One that every instance overrides is among them. */
+export function assetsNamed(canvasId: string, { source, defs }: Pick<FrameMap, 'source' | 'defs'>): Set<string> {
+  const markup = defs.map(
+    ({ id, template, props }) => `<i ${DOOP_ATTR.instance}="${id}"></i>${template}${JSON.stringify(props)}`,
+  )
+  return assetsShown(canvasId, [source, ...markup].join('\n'))
+}
 
 /** Make a frame's `asset_refs` those of this HTML, the frame as it renders. They are recomputed whole
  *  on every durable write (never increment/decrement, so nothing drifts). A change to a component's

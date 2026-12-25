@@ -4,8 +4,8 @@ import type { CanvasSupplies } from '../shared/frameCommands.ts'
 import type { Canvas, Frame } from '../shared/types.ts'
 import { restylesNoFrame, runTokenCommand, type TokenCommand } from '../shared/tokenCommands.ts'
 import { streamState } from './actions/playback.ts'
-import { isActorCanvas } from './actorCanvasRegistry.ts'
 import { sameDefinitions } from './actorRender.ts'
+import { requireFeeder } from './actorWriters.ts'
 import { chunksBySize } from './chunks.ts'
 import { canvasSupplies } from './canvasFaces.ts'
 import { env } from './env.ts'
@@ -164,8 +164,7 @@ async function restyle(canvas: Canvas, passes: RestylePass[], stands: () => bool
         const done = await restyleDocuments(canvas.id, passes, rest)
         done.forEach((after, i) => restyled.set(rest[i]!.id, { from: rest[i]!.from, passes: after }))
         at += done.length
-        if (isActorCanvas(canvas.id) || store.canvasIfLoaded(canvas.id)?.frameStore === 'actor')
-          throw new Error('Canvas moved to an actor during token restyling')
+        requireFeeder(canvas.id, 'a token restyle')
         if (!stands()) return undefined
       }
     }

@@ -34,6 +34,12 @@ in the `local-app` skill.
 
 Always use the `clean-code:typescript` skill when writing or reviewing TypeScript code in this repo.
 
+## Running tests
+
+Run only the tests your change can affect: `bunx vitest run --changed origin/main` for unit tests, plus the server and
+browser files it can't see, found by searching `tests/` for what you changed. Don't run the whole suite, or tests
+without your change as a baseline: CI does both. More in [TESTING.md](.context/TESTING.md#which-tests-to-run).
+
 ## Optional add-ons
 
 Core must work without the separate `addons/` checkout. Run `bun run setup` in new worktrees

@@ -15,6 +15,7 @@ import { noteActorCanvasOpened, pendingSeed, seedNewActorCanvas } from './actorC
 import { actorFeeding, applyCommittedWrite, catchUpTo, runOnActor } from './actorHost.ts'
 import { onActorMade, onActorOpened } from './actorLoad.ts'
 import { wireEditSettings } from './actorEditSettings.ts'
+import { requireFeeder } from './actorWriters.ts'
 import { deliverBrowserCommit, editPropertyThroughActor } from './actorBrowserEdits.ts'
 import { browserEditSettingsFor } from './actorDryRun.ts'
 import type { ComponentDef } from '../shared/components.ts'
@@ -850,22 +851,23 @@ export function runCanvasWrite<const C extends CanvasWrite>(
        a revision: the canvas's components' earlier revisions are read first, once */
     const revisions = store.revisionsGate(canvasId)
     if (revisions) return revisions.then(() => runCanvasWrite(canvasId, command))
+    /* made on an actor by the operation still running: its actor is followed and seeded once
+       that commits, and written from then on, never here */
+    const onActor = isActorCanvas(canvasId)
+    if (!onActor && store.getCanvas(canvasId)?.frameStore === 'actor')
+      throw new Error(`canvas ${canvasId} is on an actor: write it once the operation that made it commits`)
     if ((command.type === 'create-frame' || command.type === 'write-frame') && !command.inline) {
-      const pending = prepareFrameWrite(canvasId, command)
+      const pending = prepareFrameWrite(canvasId, command, onActor)
       if (pending) return pending as Promise<CanvasWriteResult<C>>
     }
     /* canvas-actors: a canvas kept in an actor is written there, once a new one's seed is in,
        and memory is fed from what it committed (server/actorHost.ts); the
        answer is the local host's, read after */
-    if (isActorCanvas(canvasId)) {
+    if (onActor) {
       const seed = pendingSeed(canvasId)
       if (seed) return seed.then(() => runCanvasWrite(canvasId, command))
       return runOnActor(canvasId, command) as Promise<CanvasWriteResult<C>>
     }
-    /* made on an actor by the operation still running: its actor is followed and seeded once
-       that commits, and written from then on, never here */
-    if (store.getCanvas(canvasId)?.frameStore === 'actor')
-      throw new Error(`canvas ${canvasId} is on an actor: write it once the operation that made it commits`)
     /* the dispatch is the one place types are asserted: TypeScript cannot follow a command's
        type into the handler of that type (a correlated union). `satisfies` above checks each
        handler against its command, and `CanvasWriteResults` is read off the handlers, so what
@@ -924,14 +926,14 @@ function takeTurn(canvasId: string, frame: Frame, command: CanvasWrite, write: (
     /* what was so when it was submitted may not be so any more */
     checkCommand(canvasId, command)
     checkPlace?.()
-    if (isActorCanvas(canvasId)) throw new Error('Canvas moved to an actor during frame save')
+    requireFeeder(canvasId, 'a write that waited its turn')
     return write()
   })
 }
 
 /** Store inline files before dispatch. Local browser saves do this inside
  * their per-frame queue so each save compares against the previous one. */
-function prepareFrameWrite(canvasId: string, command: CreateFrameCommand | WriteFrameCommand) {
+function prepareFrameWrite(canvasId: string, command: CreateFrameCommand | WriteFrameCommand, onActor: boolean) {
   const frame = command.type === 'write-frame' ? store.getFrame(command.frameId) : undefined
   if (
     command.type === 'write-frame' &&
@@ -939,7 +941,7 @@ function prepareFrameWrite(canvasId: string, command: CreateFrameCommand | Write
     command.browser &&
     command.actor.kind === 'user' &&
     !command.replace &&
-    !isActorCanvas(canvasId)
+    !onActor
   )
     return Promise.resolve(saveBrowserFrame(canvasId, frame, command))
   const html = command.type === 'create-frame' ? command.input.html : command.patch.html
@@ -1008,8 +1010,7 @@ function saveBrowserFrame(canvasId: string, frame: Frame, command: WriteFrameCom
   return inOrder(frame, () => {
     checkCommand(canvasId, command)
     if (store.getFrame(frameId) !== frame) return undefined
-    if (isActorCanvas(canvasId) || store.getCanvas(canvasId)?.frameStore === 'actor')
-      throw new Error('Canvas moved to an actor during frame save')
+    requireFeeder(canvasId, 'a write that waited its turn')
     const version = frame.updatedAt
     if (version !== submitted && version !== lastBrowserSave.get(frame)) throw new FrameVersionConflict(frame)
     const overtaken = () => {

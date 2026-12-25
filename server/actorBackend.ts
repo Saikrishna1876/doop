@@ -55,6 +55,7 @@ export const actorBackend: CanvasBackend = {
   rowsCurrent: actorRowsAligned,
   /* they come with the components from the actor, whose copy is compared with memory's whole history */
   revisionsStored: () => false,
+  isStored: allStored,
 
   writeFrameRow,
   versionAtRest: (version, map, standing) => restingVersion(version, allStored, map, standing),
@@ -72,19 +73,19 @@ export const actorBackend: CanvasBackend = {
   /** The copy's actor is filled first, frames, components, tokens and themes, and written by the
    *  actor from then on. A failure of either step destroys it again, unless the actor refused the
    *  seed, which wrote nothing. */
-  async saveCopy(canvas) {
+  async saveCopy(canvas, stored) {
     // Actors keep the measured height but only support one-time fits.
     for (const frame of canvas.frames) {
       delete frame.heightMode
       delete frame.heightFitFailed
     }
-    const seeded = await seedActorCanvas(canvas).catch((error: unknown) => {
+    const seeded = await seedActorCanvas(canvas, stored).catch((error: unknown) => {
       destroyActorCanvas(canvas.id)
       throw error
     })
     if (seeded.refused) throw new Error(`canvas ${canvas.id}'s actor already holds a canvas: the copy was not made`)
     try {
-      await insertCopyRows(canvas, () => '')
+      await insertCopyRows(canvas, stored, 'without HTML')
     } catch (error) {
       destroyActorCanvas(canvas.id)
       throw error

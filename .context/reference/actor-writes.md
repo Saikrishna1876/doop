@@ -187,7 +187,8 @@ page: [INDEX.md](INDEX.md).
 - A copied canvas (`store.duplicateCanvas` → `persist.saveCanvasCopy` → `saveCopy` in `server/actorBackend.ts` →
   `seedActorCanvas`) has its fresh actor filled with the copy's frames, components with their revisions, tokens and themes
   (`CanvasActor.seed`) before the copy is answered, in parts of at most 4M characters under one seed id, each part
-  one transaction; the last part commits revision 1. A seed is refused, writing nothing, unless the actor holds
+  one transaction, a large copy's from the text it is stored as ([frame-storage.md](frame-storage.md), Copied frames);
+  the last part commits revision 1. A seed is refused, writing nothing, unless the actor holds
   nothing and has committed nothing, or only this seed's earlier parts. The copy's rows are written after the seed:
   frame rows without HTML, no component or token rows. The server notes the seed's revision
   (`noteAppliedBaseline`), follows the actor and sends its browser-edit settings. A copy whose seed or row fails has

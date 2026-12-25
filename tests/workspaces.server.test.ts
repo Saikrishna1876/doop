@@ -215,9 +215,15 @@ describe('workspaces (self-hosted, billing off)', () => {
   })
 
   it('survives a restart', async () => {
+    const billing = { status: 'active', plan: 'team', interval: 'year', seats: 5, seatsBought: 4 }
+    await server.sql(
+      `update workspaces set status = 'active', plan = 'team', interval = 'year', seats = 5, seats_bought = 4
+       where id = '${workspaceId}'`,
+    )
     await server.stop({ keepData: true })
     server = await startServer({}, server.dataDir)
     const detail = await (await owner.get(`/api/workspaces/${workspaceId}`)).json()
+    expect(detail).toMatchObject(billing)
     expect(detail.name).toBe('Acme Design')
     expect(detail.memberCount).toBe(2)
     expect(detail.canvasCount).toBe(2)

@@ -6,6 +6,7 @@ import { getWorkspace, isActive, linkSharingAllowed, personalCanvasHome, planReq
 import { isCommunityCategory, type Canvas, type CommunityItem } from '../shared/types.ts'
 import { componentThumbnail } from './componentThumbnails.ts'
 import { withoutImportIdentity } from './communityOrigins.ts'
+import { answeredCopies } from './frameCopies.ts'
 import { activeComponents, withWireComponents } from '../shared/components.ts'
 import { readPublishedCanvases, type PublishedRow } from './canvasRows.ts'
 
@@ -131,7 +132,7 @@ communityRouter.post('/:id/copy', async (req, res) => {
     })
     if (!copy) return res.status(404).json({ error: 'not in the gallery' })
     store.recordCommunityCopy(source.id)
-    res.json(withWireComponents(copy))
+    res.json({ ...withWireComponents(copy), frames: answeredCopies(copy.frames) })
   } catch (error) {
     reportError(error, { where: 'community.copy', req })
     res.status(500).json({ error: 'could not copy this design' })

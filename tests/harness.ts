@@ -53,7 +53,8 @@ export interface Server {
   settleWrites(): Promise<void>
   /** Drops from memory what nobody is using, as the idle sweep does, and resolves with whether the
    *  canvas named (every canvas, when none is) is gone. The next request reads it from storage:
-   *  what a test uses to check stored state, instead of a restart (POST /test/drop-idle). */
+   *  what a test uses to check stored state, instead of a restart. Agents' presence ends too, and
+   *  the next edit starts a new entry in the design history (POST /test/drop-idle). */
   dropIdle(canvasId?: string): Promise<boolean>
   /** Runs one SQL statement on the server's database and resolves with its rows: a test looks at
    *  what is stored, or stands in for someone changing it by hand (POST /test/sql). */

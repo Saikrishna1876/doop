@@ -143,3 +143,8 @@ export function startFrameHistory(frame: Frame, actor: Actor) {
 export function forgetFrameHistory(frameId: string) {
   dropKey(bursts, frameId)
 }
+
+/** For tests only (POST /test/drop-idle): ends every burst, as BURST_IDLE_MS without an edit does. */
+export function endBursts() {
+  bursts.clear()
+}

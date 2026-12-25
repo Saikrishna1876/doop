@@ -20,11 +20,13 @@ const ON_WORKERS: readonly RegExp[] = [
   /^(?:POST \/api\/frames\/[^/]+\/(?:comments|element-id)|PATCH \/api\/comments\/[^/]+\/anchor|element id backfill)$/,
   /^(?:mcp|resident) export_layer$/,
   /^(?:(?:mcp|resident) (?:insert_instance|update_instances)|(?:POST|PATCH) \/api\/frames\/[^/]+\/instances)$/,
+  /^PATCH \/api\/frames\/[^/]+\/component-property$/,
   /^(?:mcp|resident) (?:create_component|update_component|restore_component|restore_component_version)$/,
   /^(?:POST \/api\/canvases\/[^/]+\/components|PATCH \/api\/canvases\/[^/]+\/components\/[^/]+)$/,
   /^POST \/api\/canvases\/[^/]+\/components\/[^/]+\/(?:undelete|restore)$/,
   /^queue (?:detach|propagate) frame .*$/,
   /^GET \/api\/canvases\/[^/]+\/frame-views$/,
+  /^(?:mcp duplicate_canvas|POST \/api\/(?:canvases\/[^/]+(?:\/pages\/[^/]+)?\/duplicate|community\/[^/]+\/copy))$/,
   /^(?:mcp|resident) (?:create_tokens|set_tokens|set_token_themes)$/,
   /^(?:POST|PUT|DELETE) \/api\/canvases\/[^/]+\/(?:tokens|token-themes)(?:\/[^/]+)?$/,
 ]

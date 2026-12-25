@@ -2,17 +2,16 @@ import { isDeepStrictEqual } from 'node:util'
 import type { ComponentDef } from '../../shared/components.ts'
 import type { CanvasSupplies } from '../../shared/frameCommands.ts'
 import type { Canvas, Frame } from '../../shared/types.ts'
-import { isActorCanvas } from '../actorCanvasRegistry.ts'
 import { sameDefinitions } from '../actorRender.ts'
+import { requireFeeder } from '../actorWriters.ts'
 import { canvasSupplies } from '../canvasFaces.ts'
 import { htmlKey, keepWrittenHtml } from '../frameHtml.ts'
 import { RetryLaterError } from '../retryLater.ts'
 import { store } from '../store.ts'
-import { chargeWorkerWork, currentOperation, noteCanvas, WorkBudgetError } from '../workBudget.ts'
+import { noteCanvas } from '../workBudget.ts'
 import type { FrameTurn } from '../propagation.ts'
-import { workerError, type WorkerReply } from '../workerOperation.ts'
 import type { JobInput, JobName, JobOutput } from './jobs.ts'
-import { runJob, type Lane } from './run.ts'
+import { jobOutput, type Lane } from './run.ts'
 
 /** What a change is worked out from, at one moment. */
 export interface Basis {
@@ -72,8 +71,7 @@ export async function changeFrames<Name extends JobName, Result>(change: FrameCh
     const stands = watch(basis, change.frameAlone)
     const output = await workOut(change, change.input(basis))
     change.turn?.signal.throwIfAborted()
-    if (!change.readOnly && (isActorCanvas(canvasId) || store.canvasIfLoaded(canvasId)?.frameStore === 'actor'))
-      throw new Error(`Canvas ${canvasId} moved to an actor while a change to it was worked out`)
+    if (!change.readOnly) requireFeeder(canvasId, 'a change worked out on a worker')
     if (stands()) {
       const prior = priorOf(output)
       if (basis.frame && prior !== undefined) keepWrittenHtml(basis.frame, prior)
@@ -90,21 +88,6 @@ async function workOut<Name extends JobName>(
   const output = await jobOutput(change.canvasId, change.job, input, change.lane, change.turn)
   const completed = change.complete?.(output, input)
   return completed ? workOut(change, completed) : output
-}
-
-/** What a job answers, its work charged to the operation in progress. By itself, for work that changes nothing. */
-export async function jobOutput<Name extends JobName>(
-  canvasId: string,
-  job: Name,
-  input: JobInput<Name>,
-  lane: Lane,
-  turn?: FrameTurn,
-): Promise<JobOutput<Name>> {
-  const reply: WorkerReply<JobOutput<Name>> = await runJob(job, input, lane, turn)
-  chargeWorkerWork(reply)
-  if (reply.ok) return reply.output
-  if (reply.reason) throw new WorkBudgetError(currentOperation()?.name ?? 'change a frame', canvasId, reply.reason)
-  throw workerError(reply)
 }
 
 /** The frame before the change, where the job had to write it out (`writtenOut`, server/workerDocument.ts). */
