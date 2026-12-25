@@ -149,7 +149,7 @@ export function dryRunOf(command: CanvasWrite, before: Known): DryRunCommand | u
     case 'frame-meta': {
       // Actors store dimensions only. Keep the measured height as a one-time fit.
       const { heightMode: _mode, ...patch } = command.patch
-      return { type: 'frame-meta', frameId: command.frameId, patch, by: by! }
+      return { ...pick(command, ['type', 'frameId', 'ifUpdatedAt']), patch, by: by! }
     }
     case 'restack-frames':
       return { type: 'restack-frames', frames: command.frames, by: by! }

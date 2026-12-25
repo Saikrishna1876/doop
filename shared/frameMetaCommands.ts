@@ -65,7 +65,7 @@ import { remapFrameTargets } from './prototype.ts'
 
 /** The commands, as a host that keeps the canvas takes them. `by` is the writer's name. */
 export type FrameMetaCommand =
-  | { type: 'frame-meta'; frameId: string; patch: FrameMetaPatch; by: string }
+  | { type: 'frame-meta'; frameId: string; patch: FrameMetaPatch; by: string; ifUpdatedAt?: number }
   | { type: 'restack-frames'; frames: StackWrite[]; by: string }
   /** a person's sign-off (`ready`) or its withdrawal; `by` is the name it is written under */
   | {
@@ -227,8 +227,8 @@ type Of<T extends FrameMetaCommandType> = Extract<FrameMetaCommand, { type: T }>
 function frameMeta(store: FrameMetaCommandStore, command: Of<'frame-meta'>, now: () => number): FrameMetaOutcome {
   const checked = checkFrameMetaPatch(command.patch, store.pages())
   if ('refusal' in checked) return { ok: false, refusal: checked.refusal }
-  const before = store.frame(command.frameId)
-  if (!before) return { ok: false, missing: true }
+  const before = current(store, command.frameId, command.ifUpdatedAt)
+  if ('ok' in before) return before
   const { patch } = checked
   const next = fieldsAfter(store, before, patch, command.by, now, isDesignChange(patch, { ...before, html: '' }))
   store.updateFrame(next)
