@@ -10,11 +10,12 @@ import type { Frame } from '../shared/types.ts'
 /* access reads from the server's memory: there is no database here */
 vi.mock('../server/accessReads.ts', () => import('./memoryAccess.ts'))
 const savedHtml = vi.hoisted(() => new Map<string, string>())
+vi.mock('../server/db/frameHtmlRows.ts', () => ({
+  loadFrameHtml: async (ids: readonly string[]) =>
+    new Map(ids.flatMap((id) => (savedHtml.has(id) ? [[id, savedHtml.get(id)!]] : []))),
+}))
 vi.mock('../server/db/persist.ts', () => ({
   readTasks: async () => ({ tasks: [], feedback: [] }),
-  loadFrameHtml: async (ids: string[]) =>
-    new Map(ids.flatMap((id) => (savedHtml.has(id) ? [[id, savedHtml.get(id)!]] : []))),
-  loadOneFrameHtml: async (id: string) => savedHtml.get(id),
   refreshAssetRefs: () => {},
   saveComponent: () => {},
   saveToken: () => {},
@@ -320,7 +321,7 @@ describe.skipIf(!findBrowserPath())('fit_to_content for Hug frames', () => {
       component,
       html: footer(block(120)),
     })
-    expect(updated.isError).toBeFalsy()
+    expect(updated.isError, texts(updated)).toBeFalsy()
     await vi.waitFor(() => expect([home.height, contact.height, fixed.height]).toEqual([180, 264, 144]), {
       timeout: 12_000,
     })
