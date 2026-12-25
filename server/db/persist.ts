@@ -1,10 +1,7 @@
 import { awaited, swallow, stopRetryDelays, writeCounts, waitForWrites } from './writes/lifecycle.ts'
-import {
-  queueComponentWrite,
-  pendingComponentWrites,
-  componentWritePending,
-  componentCount,
-} from './writes/componentQueue.ts'
+import { componentCount, componentWritePending, pendingComponentWrites } from './writes/componentQueue.ts'
+import { forgetRevisionsFiled, noteStored } from './writes/componentRows.ts'
+import { canvasColumns, holdFolder, insertColumns } from './writes/canvasRow.ts'
 import {
   queueRowWrite,
   pendingRowWrites,
@@ -23,67 +20,42 @@ import {
   hasVersionWrites,
 } from './writes/versionQueue.ts'
 import { createFrameQueue } from './writes/frameQueue.ts'
+import { syncAssetRefs } from './writes/frameRow.ts'
 export { writeFailureCounts } from './writes/lifecycle.ts'
 export { componentWritePending, pendingComponentWrites } from './writes/componentQueue.ts'
+export { forgetRevisionsFiled, readComponentRevisions } from './writes/componentRows.ts'
+export { viewAssetsThrough } from './writes/frameRow.ts'
+export { restFramesThrough } from './writes/restingHtml.ts'
 import { parseCardScope } from '../../shared/cardScope.ts'
-import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { nanoid } from 'nanoid'
-import {
-  and,
-  desc,
-  eq,
-  getTableColumns,
-  inArray,
-  isNotNull,
-  isNull,
-  lt,
-  ne,
-  notExists,
-  notInArray,
-  sql,
-} from 'drizzle-orm'
+import { and, desc, eq, getTableColumns, inArray, isNotNull, isNull, ne, notExists, notInArray, sql } from 'drizzle-orm'
 import type { PgTable } from 'drizzle-orm/pg-core'
 import { db, type Db } from './index.ts'
 import { pendingActorRevoke } from '../accessReads.ts'
+import { fileActorOutline } from '../actorBackend.ts'
 import {
   actorCanvasOf,
-  destroyActorCanvas,
-  isActorCanvas,
   loadActorFrameOneHtml,
   noteActorCanvases,
   openActorCanvas,
   readActorFrames,
-  resumeActorCleanups as resumeActorDestroys,
-  seedActorCanvas,
 } from '../actorFrames.ts'
-import type { SeedResult } from '../../actors/actor.ts'
-import { noteCanvasSaved } from '../actorEditSettings.ts'
-import { componentRow, frameRow, revisionRows, tokenRow } from './contentRows.ts'
+import { backendNamed, backendOf } from '../canvasBackend.ts'
+import { frameRow } from './contentRows.ts'
 import * as t from './schema.ts'
 import { extractAssetIds } from '../assets.ts'
 import { AGENT_ROLES, isJobWorker, roleByAgentName } from '../../shared/agents.ts'
 import { isCommunityCategory } from '../../shared/types.ts'
 import { storedLinkAccess, type CanvasRole, type LinkAccess } from '../../shared/canvasRole.ts'
-import { MAX_COMPONENT_HISTORY } from '../../shared/components.ts'
-import type { ComponentDef, ComponentSnapshot, LibraryComponent } from '../../shared/components.ts'
+import type { ComponentDef, LibraryComponent } from '../../shared/components.ts'
 import type { DesignToken, TokenType } from '../../shared/designTokens.ts'
 import { parseRunnerPick } from '../../shared/agentRunner.ts'
 import { byStack } from '../../shared/frameStack.ts'
 import { normalizeFrameFields } from '../../shared/frameFields.ts'
-import { htmlLoaded, residentSource, unloadHtml } from '../frameHtml.ts'
-import { writtenFrames, type WrittenFrames } from '../writeOut.ts'
-import { MAX_PARSE_HERE, frameMapOf, keepFrameMap, standingMap } from '../frameMaps.ts'
-import { describedStill, filedOutline, keepOutline, outlineToFile, type FrameOutline } from '../storedText.ts'
-import { fileOutline, outlineColumns, outlineMovedTo, writeOutlined } from './writes/frameOutline.ts'
-import { definitionSerial } from '../frameRest.ts'
-import { moveFrameMap, rendersFrom, restingMap } from '../../shared/frameLift.ts'
-import { unpackMap, type FrameMap } from '../../shared/frameMap.ts'
-import { workerOperation, type WorkerReply } from '../workerOperation.ts'
-import { DOOP_ATTR } from '../../shared/doopAttrs.ts'
-import { frameThread, WORKER_THRESHOLD } from '../frameThread.ts'
-import type compactFrame from '../compactFrameWorker.ts'
+import { htmlLoaded, unloadHtml } from '../frameHtml.ts'
+import type { FrameMap } from '../../shared/frameMap.ts'
 import type {
   ActivityItem,
   ActorKind,
@@ -107,187 +79,9 @@ import type {
  * Nothing on the live path (presence, cursors, reveal ticks) awaits the DB.
  */
 
-/* Frames at rest (server/frameRest.ts): the HTML of a frame's row, and of a version of it,
-   holds each component instance as a reference, rendered from its component when the frame
-   is read. What a frame is stored as depends on its canvas's components, which the store
-   holds: the server hands them over (server/wiring.ts). Without that (a script, a test of
-   this file alone) HTML is stored as given. */
-let componentsOf: ((canvasId: string) => readonly ComponentDef[] | undefined) | undefined
-
-/** Store frames at rest as references into these components: `components(canvasId)` is
- *  what the canvas has now, undefined for a canvas whose frames are stored as given (one
- *  the store does not hold, compact storage switched off). */
-export function restFramesThrough(components: (canvasId: string) => readonly ComponentDef[] | undefined) {
-  componentsOf = components
-}
-
-/* Definitions the database holds as they stand: what boot read, and every one whose write
-   has landed. A reference is only as good as the row it renders from after a restart, so
-   an instance of a definition not in here is stored written out. */
-const storedDefs = new WeakSet<ComponentDef>()
-
-const isStored = (def: ComponentDef) => storedDefs.has(def)
-
-/** What "stored" means for a canvas's definitions. An actor canvas, whose components live in its
- *  actor alone (server/actorContent.ts), holds in memory only what its actor committed or keeps:
- *  every one is stored. */
-const storedFor = (canvasId: string) => (isActorCanvas(canvasId) ? heldByActor : isStored)
-const heldByActor = () => true
-
-/* What HTML with no map was last stored as, by a hash of it and the state of its canvas's
-   definitions: a write that changed no HTML (a move, a rename, a sign-off, a version of the
-   same document) does not parse the frame again. */
-const MAX_KEPT_RESTING = 300
-const keptResting = new Map<string, string>()
-
-function restingKey(
-  canvasId: string,
-  html: string,
-  defs: readonly ComponentDef[],
-  stored: (def: ComponentDef) => boolean,
-) {
-  const state = defs.map((def) => `${definitionSerial(def)}${stored(def) ? '' : '!'}`).join(',')
-  return createHash('sha1').update(`${canvasId}\u0000${state}\u0000${html}`).digest('base64')
-}
-
-/* One worker for every canvas, one frame at a time. Only a frame with no map waits for it: one
-   made or rewritten whole, or one whose components have changed since it was read. */
-const compact = frameThread<Parameters<typeof compactFrame>[0], ReturnType<typeof compactFrame>>(
-  new URL('../compactFrameWorker.ts', import.meta.url),
-)
-
-/** What a frame's row holds for some HTML, and how the two line up when that is known. */
-interface Resting {
-  html: string
-  map?: FrameMap
-}
-
-function keepResting(key: string, resting: Resting): Resting {
-  if (resting.map) return resting
-  keptResting.set(key, resting.html)
-  if (keptResting.size > MAX_KEPT_RESTING) keptResting.delete(keptResting.keys().next().value ?? '')
-  return resting
-}
-
-function compactFailed(canvasId: string, html: string, error: unknown): Resting {
-  console.error('[db] a frame could not be made compact', canvasId, error)
-  return { html }
-}
-
-/** A frame's HTML as its row keeps it. `prior` lines up an earlier state of the frame with what
- *  was stored for it (server/frameMaps.ts): then only what changed since is converted, here.
- *  Without one the whole frame is, on a worker once it is large, and the save waits its turn
- *  there: a busy worker makes a row late, never another form of it. The definitions may change
- *  meanwhile, and what comes back stands: it is what the frame would have been stored as had
- *  its turn come sooner, and a reference renders from the component as it is when read.
- *
- *  Each conversion is an operation of its own (server/workerOperation.ts). The edit that caused
- *  the save has been answered by now, but its async context reaches here through the save's
- *  timer and queue: charged to it, a conversion that had succeeded was refused for the time the
- *  edit had used.
- *
- *  Never fails a save: over that budget, or on anything the engine trips over, the rendered HTML
- *  is stored, which is always a form a read accepts. */
-function atRest(canvasId: string, html: string, prior?: FrameMap): Resting | Promise<Resting> {
-  const defs = componentsOf?.(canvasId)
-  if (!defs || !html) return { html }
-  const stored = storedFor(canvasId)
-  try {
-    /* one that fails is no worse than none: the whole conversion below has the say */
-    const moved =
-      prior &&
-      workerOperation('compact frame', canvasId, () =>
-        moveFrameMap(prior, html, defs, { stored, maxParse: MAX_PARSE_HERE }),
-      )
-    if (moved?.ok && moved.output) return { html: moved.output.source, map: moved.output }
-    const key = restingKey(canvasId, html, defs, stored)
-    const kept = keptResting.get(key)
-    if (kept !== undefined) return { html: kept }
-    if (html.length < WORKER_THRESHOLD || !html.includes(DOOP_ATTR.instance)) {
-      const { source, map } = convert(canvasId, () => restingMap(html, defs, { stored }))
-      return keepResting(key, { html: source, map })
-    }
-    const list = [...defs]
-    return compact({ canvasId, html, defs: list, storedIds: list.filter(stored).map((def) => def.id) })
-      .then((reply) => {
-        const { source, map } = converted(reply)
-        return keepResting(key, { html: source, map: map && unpackMap(source, html, map, list) })
-      })
-      .catch((error: unknown) => compactFailed(canvasId, html, error))
-  } catch (error) {
-    return compactFailed(canvasId, html, error)
-  }
-}
-
-function convert<T>(canvasId: string, work: () => T): T {
-  return converted(workerOperation('compact frame', canvasId, work))
-}
-
-/** What a conversion answered, on either thread. */
-function converted<T>(reply: WorkerReply<T>): T {
-  if (reply.ok) return reply.output
-  throw new Error(reply.message)
-}
-
-/** every mutable canvas column but the access and listing ones, so insert and upsert can't drift apart */
-function canvasColumns(c: Canvas) {
-  return {
-    name: c.name,
-    pages: c.pages ?? null,
-    guides: c.guides?.length ? c.guides : null,
-    printColors: c.printColors?.length ? c.printColors : null,
-    tokenThemes: c.tokenThemes?.length ? c.tokenThemes : null,
-    decisionCaptureEnabled: c.decisionCaptureEnabled ?? true,
-    copyCount: c.copyCount ?? 0,
-    thumbnailFrameId: c.thumbnailFrameId ?? null,
-    previewFrameId: c.previewFrameId ?? null,
-    updatedAt: c.updatedAt,
-  }
-}
-
-/** Who may open the canvas: written when the row is made and when one of them changes
- *  (`writeCanvasAccess`), never by a content save, so a change made in the database is not put
- *  back by the next edit. */
-function accessColumns(c: Canvas) {
-  return {
-    ownerId: c.ownerId ?? null,
-    linkAccess: storedLinkAccess(c.linkAccess) ?? null,
-    workspaceId: c.workspaceId ?? null,
-    folderId: c.folderId ?? null,
-  }
-}
-
-/** Its Community listing: written when the row is made and when the listing changes
- *  (`writeCanvasListing`, `writeCanvasAccess`), never by a content save, like the access columns. */
-function listingColumns(c: Canvas) {
-  return {
-    publishedAt: c.publishedAt ?? null,
-    description: c.description ?? null,
-    category: c.category ?? null,
-  }
-}
-
-/** Where a canvas's frames live is set once, when its row is made: a later save never writes
- *  it back, so `bun run flags move-back` sticks even while a server that still has the canvas
- *  on its actor keeps saving it. */
-function insertColumns(c: Canvas) {
-  return {
-    id: c.id,
-    ...canvasColumns(c),
-    ...listingColumns(c),
-    ...accessColumns(c),
-    frameStore: c.frameStore ?? null,
-    createdAt: c.createdAt,
-  }
-}
-
-/** canvas-actors: a browser's edit there runs with its pages and fonts (server/actorEditSettings.ts) */
+/** The canvas's pages, owner or workspace may have changed: its backend may work from them. */
 export function noteActorSettings(c: Canvas) {
-  if (isActorCanvas(c.id))
-    noteCanvasSaved(
-      c.id,
-      JSON.stringify([c.workspaceId ?? null, c.ownerId ?? null, (c.pages ?? []).map((page) => page.id)]),
-    )
+  backendOf(c.id).noteSettings(c)
 }
 
 /** The canvas's content columns; its row is made with every column the first time. */
@@ -403,13 +197,6 @@ function insertCanvasRow(row: ReturnType<typeof insertColumns>): Promise<unknown
   })
 }
 
-/** Hold a folder's row for the transaction, so it is not deleted under a canvas being filed in it
- *  (server/folders.ts `deleteFolder` takes the same row); one already gone fails the write. */
-async function holdFolder(tx: Pick<Db, 'select'>, folderId: string): Promise<void> {
-  const [folder] = await tx.select({ id: t.folders.id }).from(t.folders).where(eq(t.folders.id, folderId)).for('share')
-  if (!folder) throw new Error(`folder ${folderId} is gone`)
-}
-
 /** List a canvas in the Community gallery or describe it again (keeping its first listing date),
  *  or take it out (null), now: the listing columns only, awaited by the store before memory
  *  changes (server/accessReads.ts `accessWrite`). Returns when it was first listed. A canvas with
@@ -464,89 +251,10 @@ export async function deleteCanvasRow(canvasId: string): Promise<void> {
 }
 
 /** Persist a newly duplicated canvas as one unit. Unlike ordinary live edits,
- * duplication must not report success until every copied row is durable. A copy on an actor
- * answers what its actor's seed did (the revision it left). */
-export function saveCanvasCopy(c: Canvas): Promise<SeedResult | undefined> {
-  return awaited(copyCanvas(c))
-}
-
-async function copyCanvas(c: Canvas): Promise<SeedResult | undefined> {
-  if (c.frameStore !== 'actor') {
-    await writeCanvasCopy(c)
-    return undefined
-  }
-  /* canvas-actors: the copy's actor is filled first, frames, components, tokens and themes,
-     and written by the actor from then on (server/actorFrames.ts). A failure of either step
-     destroys it again, unless the actor refused the seed, which wrote nothing */
-  const seeded = await seedActorCanvas(c).catch((error: unknown) => {
-    destroyActorCanvas(c.id)
-    throw error
-  })
-  if (seeded.refused) throw new Error(`canvas ${c.id}'s actor already holds a canvas: the copy was not made`)
-  try {
-    await writeCanvasCopy(c)
-  } catch (error) {
-    destroyActorCanvas(c.id)
-    throw error
-  }
-  return seeded
-}
-
-async function writeCanvasCopy(c: Canvas): Promise<void> {
-  /* a copy's frames are stored as they are in memory, written out: making every frame of a
-     canvas compact in one turn is the whole-canvas work this server never does at once
-     (2026-11-11). Each goes compact on its own first write; a read takes either form */
-  await db.transaction(async (tx) => {
-    if (c.folderId) await holdFolder(tx, c.folderId)
-    await tx.insert(t.canvases).values(insertColumns(c))
-
-    if (c.frames.length) {
-      /* a copy on an actor keeps its frames' HTML there: its rows carry none */
-      const onActor = c.frameStore === 'actor'
-      await tx.insert(t.frames).values(c.frames.map((frame) => frameRow(frame, onActor ? '' : frame.html)))
-    }
-
-    if (c.guidelines?.length) {
-      await tx.insert(t.guidelines).values(
-        c.guidelines.map((doc) => ({
-          canvasId: c.id,
-          name: doc.name,
-          markdown: doc.markdown,
-          title: doc.title ?? null,
-          updatedAt: doc.updatedAt,
-          updatedBy: doc.updatedBy,
-          x: doc.x ?? null,
-          y: doc.y ?? null,
-        })),
-      )
-    }
-
-    /* a copy on an actor keeps its components and tokens there alone */
-    const content = c.frameStore !== 'actor'
-    if (content && c.components?.length) {
-      await tx.insert(t.components).values(c.components.map((def) => componentRow(c.id, def)))
-      const revisions = c.components.flatMap((def) => revisionRows(c.id, def.id, def.history))
-      for (let at = 0; at < revisions.length; at += REVISION_INSERT_BATCH) {
-        await tx
-          .insert(t.componentRevisions)
-          .values(revisions.slice(at, at + REVISION_INSERT_BATCH))
-          .onConflictDoNothing()
-      }
-    }
-    if (content && c.tokens?.length) {
-      await tx.insert(t.designTokens).values(c.tokens.map((token) => tokenRow(c.id, token)))
-    }
-
-    const refs = c.frames.flatMap((frame) =>
-      [...extractAssetIds(frame.html)].map((assetId) => ({ assetId, frameId: frame.id })),
-    )
-    if (refs.length) await tx.insert(t.assetRefs).values(refs)
-  })
-  if (c.frameStore === 'actor') return
-  for (const def of c.components ?? []) {
-    noteRevisionsFiled(c.id, def.id, def.history)
-    storedDefs.add(def)
-  }
+ * duplication must not report success until every copied row is durable. Answers the revision
+ * the copy is at, from a backend that counts them. */
+export function saveCanvasCopy(c: Canvas): Promise<{ revision: number } | undefined> {
+  return awaited(backendNamed(c.frameStore).saveCopy(c))
 }
 
 /** An invite's role: null stands for edit. */
@@ -625,9 +333,8 @@ export async function deleteCanvasRowOnlyFor(
     const [row] = deleted
     if (!row) return undefined
     await tx.delete(t.canvasMembers).where(eq(t.canvasMembers.canvasId, canvasId))
-    const onActor = row.frameStore === 'actor'
-    if (onActor) await tx.insert(t.actorCleanups).values({ canvasId, createdAt: Date.now() }).onConflictDoNothing()
-    return { onActor }
+    await backendNamed(row.frameStore).noteDeletion(tx, canvasId)
+    return { onActor: row.frameStore === 'actor' }
   })
 }
 
@@ -640,133 +347,14 @@ export async function deleteMemberships(userId: string): Promise<string[]> {
   return rows.map((row) => row.canvasId)
 }
 
-/*
- * A component's earlier revisions are rows of component_revisions, written once each: a
- * save sends the small `components` row and only the revisions not yet filed, where the
- * row used to carry all twenty and was rewritten whole on every change (2026-11: 1 GB of
- * table for 135 MB of content). `revisionsFiled` is the newest revision of each component
- * known to be a row (what was read when its canvas's revisions were loaded, then every write
- * that landed); the inserts are ON CONFLICT DO NOTHING besides, so a revision is never
- * written over.
- *
- * Revisions are read per canvas when something needs them (`readComponentRevisions`, through
- * `store.loadRevisions`), not at boot. Until a canvas's are read, memory's history of its
- * components holds only what was added since, and the store says so (`historyWhole` false): a
- * save then files what it carries and nothing else. It neither prunes the older rows nor drops
- * them for a definition made again under its id, both of which judge by a whole history.
- */
-const revisionsFiled = new Map<string, number>()
-
-/** most revision rows in one insert: nine parameters each, well under the protocol's 65,535 */
-const REVISION_INSERT_BATCH = 500
-
-const componentKey = (canvasId: string, id: string) => `${canvasId}\0${id}`
-
-function noteRevisionsFiled(canvasId: string, id: string, history: readonly ComponentSnapshot[]) {
-  const newest = history.at(-1)
-  if (newest) revisionsFiled.set(componentKey(canvasId, id), newest.rev)
-  else revisionsFiled.delete(componentKey(canvasId, id))
-}
-
-export function forgetRevisionsFiled(canvasId: string) {
-  const prefix = componentKey(canvasId, '')
-  for (const key of revisionsFiled.keys()) if (key.startsWith(prefix)) revisionsFiled.delete(key)
-}
-
-/** A canvas's component revisions as the table keeps them: component id -> its revisions,
- *  oldest first, the newest `MAX_COMPONENT_HISTORY` of each. */
-export async function readComponentRevisions(canvasId: string): Promise<Map<string, ComponentSnapshot[]>> {
-  const rows = await db
-    .select()
-    .from(t.componentRevisions)
-    .where(eq(t.componentRevisions.canvasId, canvasId))
-    .orderBy(t.componentRevisions.rev)
-  const histories = new Map<string, ComponentSnapshot[]>()
-  for (const { canvasId: _canvasId, componentId, renderRev, ...kept } of rows) {
-    const entry: ComponentSnapshot = renderRev == null ? kept : { ...kept, renderRev }
-    const history = histories.get(componentId)
-    if (history) history.push(entry)
-    else histories.set(componentId, [entry])
-  }
-  forgetRevisionsFiled(canvasId)
-  for (const [id, history] of histories) {
-    const kept = history.slice(-MAX_COMPONENT_HISTORY)
-    histories.set(id, kept)
-    noteRevisionsFiled(canvasId, id, kept)
-  }
-  return histories
-}
-
-const ofComponent = (canvasId: string, id: string) =>
-  and(eq(t.componentRevisions.canvasId, canvasId), eq(t.componentRevisions.componentId, id))
-
 /** `historyWhole`: the definition's history holds every revision the table keeps (its canvas's
  *  revisions were read, or it has none); false files what it carries and leaves the rest. */
 export function saveComponent(canvasId: string, def: ComponentDef, historyWhole: boolean) {
-  /* canvas-actors: its actor alone keeps what its frames are rendered from (server/actorContent.ts) */
-  if (isActorCanvas(canvasId)) return
-  const row = componentRow(canvasId, def)
-  const { canvasId: _canvasId, id: _id, createdAt: _createdAt, ...set } = row
-  const { history } = def
-  const key = componentKey(canvasId, def.id)
-  /* inside the row's queue, so revisions are filed in the order their saves were made */
-  queueComponentWrite(canvasId, def.id, async () => {
-    const upsert = (on: Pick<typeof db, 'insert'>) =>
-      on
-        .insert(t.components)
-        .values(row)
-        .onConflictDoUpdate({ target: [t.components.canvasId, t.components.id], set })
-    if (!historyWhole) {
-      /* the canvas's revisions are not in memory: what this history added is filed, the rest left as it is */
-      await db.transaction(async (tx) => {
-        await upsert(tx)
-        if (history.length)
-          await tx
-            .insert(t.componentRevisions)
-            .values(revisionRows(canvasId, def.id, history))
-            .onConflictDoNothing()
-      })
-      storedDefs.add(def)
-      return
-    }
-    const filed = revisionsFiled.get(key)
-    /* at or behind a revision already filed: this is not the definition those rows were
-       kept for (one made again under its id), so they go rather than answer for it */
-    const restarted = filed !== undefined && def.rev <= filed
-    const added = restarted || filed === undefined ? history : history.filter((entry) => entry.rev > filed)
-    if (!added.length && !restarted) {
-      await upsert(db)
-      storedDefs.add(def)
-      return
-    }
-    await db.transaction(async (tx) => {
-      await upsert(tx)
-      if (restarted) await tx.delete(t.componentRevisions).where(ofComponent(canvasId, def.id))
-      if (!added.length) return
-      await tx
-        .insert(t.componentRevisions)
-        .values(revisionRows(canvasId, def.id, added))
-        .onConflictDoNothing()
-      /* memory keeps the newest MAX_COMPONENT_HISTORY: the table keeps the same ones */
-      const oldest = history[0]!.rev
-      await tx
-        .delete(t.componentRevisions)
-        .where(and(ofComponent(canvasId, def.id), lt(t.componentRevisions.rev, oldest)))
-    })
-    noteRevisionsFiled(canvasId, def.id, history)
-    storedDefs.add(def)
-  })
+  backendOf(canvasId).saveComponent(canvasId, def, historyWhole)
 }
 
 export function deleteComponent(canvasId: string, id: string) {
-  if (isActorCanvas(canvasId)) return
-  queueComponentWrite(canvasId, id, async () => {
-    await db.transaction(async (tx) => {
-      await tx.delete(t.components).where(and(eq(t.components.canvasId, canvasId), eq(t.components.id, id)))
-      await tx.delete(t.componentRevisions).where(ofComponent(canvasId, id))
-    })
-    revisionsFiled.delete(componentKey(canvasId, id))
-  })
+  backendOf(canvasId).deleteComponent(canvasId, id)
 }
 
 export function saveLibraryComponent(snapshot: LibraryComponent) {
@@ -828,39 +416,12 @@ export function deleteGuideline(canvasId: string, name: string) {
   )
 }
 
-/* Writes to one token run in order (queueRowWrite): a rename followed by an edit of the
-   same row must not let the earlier write land last on a pooled connection. */
-function queueTokenWrite(canvasId: string, name: string, write: () => Promise<unknown>) {
-  queueRowWrite(t.designTokens, `${canvasId}\0${name}`, canvasId, write)
-}
-
 export function saveToken(canvasId: string, token: DesignToken) {
-  if (isActorCanvas(canvasId)) return
-  const row = tokenRow(canvasId, token)
-  queueTokenWrite(canvasId, token.name, () =>
-    db
-      .insert(t.designTokens)
-      .values(row)
-      .onConflictDoUpdate({
-        target: [t.designTokens.canvasId, t.designTokens.name],
-        set: {
-          type: row.type,
-          value: row.value,
-          themes: row.themes,
-          description: row.description,
-          order: row.order,
-          updatedAt: row.updatedAt,
-          updatedBy: row.updatedBy,
-        },
-      }),
-  )
+  backendOf(canvasId).saveToken(canvasId, token)
 }
 
 export function deleteToken(canvasId: string, name: string) {
-  if (isActorCanvas(canvasId)) return
-  queueTokenWrite(canvasId, name, () =>
-    db.delete(t.designTokens).where(and(eq(t.designTokens.canvasId, canvasId), eq(t.designTokens.name, name))),
-  )
+  backendOf(canvasId).deleteToken(canvasId, name)
 }
 
 /* Append-only doc history: a snapshot per save, '' marks a deletion. */
@@ -989,118 +550,14 @@ async function writePageCopy(c: Canvas, frames: Frame[]): Promise<void> {
   })
 }
 
-const frameQueue = createFrameQueue(writeFrameRow)
+const frameQueue = createFrameQueue((frame, mustLand, saves) =>
+  backendOf(frame.canvasId).writeFrameRow(frame, mustLand, saves),
+)
 export const { saveFrameNow, frameWritePending, frameWriteBusy, retryFrameWrite } = frameQueue
 
-/** canvas-actors: a browser's edit its actor already holds; only the frame's row
- *  (no html) and asset refs are left to keep. */
-export function adoptActorFrame(f: Frame) {
-  frameQueue.queueFrameRow(f)
-}
-
+/** Save the frame's row, and its HTML where that is kept here. `immediate` skips the debounce. */
 export function saveFrame(f: Frame, immediate = false) {
-  /* canvas-actors: a canvas kept in an actor is written there (server/canvasWrites.ts); only its
-     row (no html) and asset refs are kept here */
   frameQueue.queueFrameRow(f, immediate)
-}
-
-/** `mustLand`: the caller needs a row of the frame as it is or newer on disk when this resolves,
- *  so a save made meanwhile is written too rather than left to its own turn. */
-async function writeFrameRow(f: Frame, mustLand: boolean): Promise<void> {
-  const onActor = isActorCanvas(f.canvasId)
-  let written: WrittenFrames | undefined
-  /* a reference needs its definition's row: the canvas's queued component writes go first,
-     and the frame is read once they have landed, as it stands then */
-  if (!onActor && componentsOf?.(f.canvasId)?.length) {
-    const before = frameQueue.generation(f.id)
-    await pendingComponentWrites(f.canvasId)
-    /* a large frame held as references its row cannot store as they are. A component change can
-       leave a whole canvas of them, all saved at once: a worker writes them out */
-    if (standingMap(f) && !restingAlready(f)) written = await writtenFrames(f.canvasId, () => [f])
-    /* A delete and a later save under the same id must not revive this frame. */
-    if (!componentsOf(f.canvasId) || (before && !frameWritePending(f.id))) return
-    if (!mustLand && frameQueue.generation(f.id) !== before) return
-  }
-  const generation = frameQueue.generation(f.id)
-  /* canvas-actors: the row carries everything but the HTML, which lives on the actor; a frame
-     whose page is out of memory (an actor canvas's feeder files its fields alone) is never read */
-  const standing = onActor ? undefined : restingAlready(f)
-  const html = standing || (onActor && !htmlLoaded(f)) ? undefined : (written?.whole(f) ?? f).html
-  // Capture the fields and the document together, before any worker wait.
-  const row = frameRow(f, '')
-  const prior = frameMapOf(f)
-  let resting = onActor
-    ? { html: '' }
-    : standing
-      ? { html: standing.source, map: standing }
-      : atRest(f.canvasId, html ?? '', prior)
-  if (resting instanceof Promise) {
-    resting = await resting
-    if (!componentsOf?.(f.canvasId) || isActorCanvas(f.canvasId)) return
-    if (frameQueue.generation(f.id) !== generation) {
-      /* what was converted is the frame a moment ago: the next conversion starts from it */
-      if (resting.map && htmlLoaded(f) && frameMapOf(f) === prior) keepFrameMap(f, resting.map)
-      // A later save owns its own debounce. A deleted or already flushed row must stay gone.
-      return mustLand && frameWritePending(f.id) ? writeFrameRow(f, mustLand) : undefined
-    }
-  }
-  /* a component change that rendered the frame again meanwhile saved nothing, and left the map of
-     what the frame shows now: that one stands */
-  if (!onActor && htmlLoaded(f) && frameMapOf(f) === prior) keepFrameMap(f, resting.map)
-  /* an actor's row is written as soon as its actor has the frame: with what it says already, or
-     what it uses is filed below */
-  const outline = onActor ? filedOutline(f) : outlineToFile(f, resting.html, componentsOf?.(f.canvasId))
-  row.html = resting.html
-  await saveRow(row, outline, onActor && html === undefined && describedStill(f))
-  if (outline && f.updatedAt === row.updatedAt) keepOutline(f, outline)
-  /* a save made while this one was in flight keeps the frame dirty */
-  frameQueue.saved(f.id, generation)
-  if (standing) await syncAssetRefs(f, namesAssets(f.canvasId, standing) ? standing.view : '')
-  else if (html !== undefined) await syncAssetRefs(f, html)
-  if (onActor && !outline && html !== undefined) await fileActorOutline(f, html, row.updatedAt)
-}
-
-/** A frame's row, and the components it uses with it where its outline is known. `sameText`: the
- *  row is of the HTML it already describes, whose fields alone changed. */
-async function saveRow(row: ReturnType<typeof frameRow>, outline: FrameOutline | undefined, sameText: boolean) {
-  const values = { ...row, ...(outline ? outlineColumns(outline, row.updatedAt) : {}) }
-  const { id: _id, createdAt: _createdAt, ...columns } = values
-  const set = sameText && !outline ? { ...columns, outlineAt: outlineMovedTo(row.updatedAt) } : columns
-  const write = db.insert(t.frames).values(values).onConflictDoUpdate({ target: t.frames.id, set })
-  if (outline) await writeOutlined(db, write.returning({ id: t.frames.id }), outline)
-  else await write
-}
-
-/** canvas-actors: file what a frame uses, whose row is written. `html` is the frame as it renders;
- *  its actor stores it as references, and those are what is described. */
-async function fileActorOutline(frame: Frame, html: string, at: number): Promise<void> {
-  const text = standingMap(frame)?.source ?? residentSource(frame) ?? (await atRest(frame.canvasId, html)).html
-  const outline = outlineToFile(frame, text, componentsOf?.(frame.canvasId))
-  if (!outline) return
-  await fileOutline(frame.id, at, outline)
-  if (frame.updatedAt === at) keepOutline(frame, outline)
-}
-
-/** The map of a frame held as its references, when those are what its row stores: every
- *  definition they need is current and in the database. */
-function restingAlready(frame: Frame): FrameMap | undefined {
-  const map = standingMap(frame)
-  return map && storesAs(frame.canvasId, map) ? map : undefined
-}
-
-function storesAs(canvasId: string, map: FrameMap): boolean {
-  const defs = componentsOf?.(canvasId)
-  return !!defs && rendersFrom(map, defs, { stored: storedFor(canvasId) })
-}
-
-/** Can the frame show an asset? All it shows is in its source, its components' markup and the
- *  values of their props, and what the canvas composes in for those. It can say yes for one that
- *  every instance overrides. */
-function namesAssets(canvasId: string, { source, defs }: FrameMap): boolean {
-  const markup = defs.map(
-    ({ id, template, props }) => `<i ${DOOP_ATTR.instance}="${id}"></i>${template}${JSON.stringify(props)}`,
-  )
-  return extractAssetIds(assetView(canvasId, [source, ...markup].join('\n'))).size > 0
 }
 
 /** Move a frame to another page without touching its html, for a frame
@@ -1212,17 +669,12 @@ const MAX_FRAME_VERSIONS = 50
  *  HTML and not of an earlier one. */
 export function saveFrameVersion(version: FrameVersion, map?: FrameMap, standing = false) {
   void queueVersionWrite(version.frameId, version.canvasId, async () => {
-    if (!isActorCanvas(version.canvasId) && componentsOf?.(version.canvasId)?.length)
-      await pendingComponentWrites(version.canvasId)
-    const ready = map && standing && storesAs(version.canvasId, map)
-    const { html } = ready ? { html: map.source } : await atRest(version.canvasId, version.html, map)
+    const html = await backendOf(version.canvasId).versionAtRest(version, map, standing)
     await appendFrameVersion({ ...version, html })
   })
 }
 
-type FrameWriter = Pick<Db, 'select' | 'insert' | 'delete'>
-
-export async function appendFrameVersion(version: FrameVersion, writer: FrameWriter = db) {
+export async function appendFrameVersion(version: FrameVersion, writer: Pick<Db, 'select' | 'insert' | 'delete'> = db) {
   /* a burst that ended where it began (an edit typed and reverted) would
      snapshot the same state twice — the newest row already holds it. Size
      counts: the same document at another frame size is a state of its own */
@@ -1322,20 +774,6 @@ export async function getFrameVersion(frameId: string, versionId: string): Promi
   }
 }
 
-/* A frame's stored HTML is its source: an asset only a component's stylesheet names (a
-   background image) is in what the canvas composes into the frame, not in the row. The
-   server hands over that view (server/wiring.ts, `composedHtml`); without one, the HTML as
-   stored is read. */
-let assetView: (canvasId: string, html: string) => string = (_canvasId, html) => html
-
-export function viewAssetsThrough(view: (canvasId: string, html: string) => string) {
-  assetView = view
-}
-
-/* asset_refs is a projection of the frame as it renders: recompute this frame's full ref
-   set on every durable write (never increment/decrement — nothing to drift). A change to
-   a component's stylesheet writes no frame, so an asset it starts to name joins a frame's
-   refs with that frame's own next write. */
 /** canvas-actors: a frame's `asset_refs` and `component_refs` worked out from this HTML
  *  (server/actorRefs.ts, for a frame filed while its HTML was out of memory). Read there as a
  *  property of this module, which knip cannot follow.
@@ -1366,27 +804,20 @@ export function refreshAssetRefs(frame: Frame) {
   swallow(syncAssetRefs(frame, frame.html))
 }
 
-export async function syncAssetRefs(frame: Pick<Frame, 'id' | 'canvasId'>, html: string, writer: FrameWriter = db) {
-  const frameId = frame.id
-  const ids = [...extractAssetIds(assetView(frame.canvasId, html))]
-  await writer.delete(t.assetRefs).where(eq(t.assetRefs.frameId, frameId))
-  if (ids.length) {
-    await writer
-      .insert(t.assetRefs)
-      .values(ids.map((assetId) => ({ assetId, frameId })))
-      .onConflictDoNothing()
-  }
-}
-
 /** Saves of these frames still waiting their turn are not made: their canvas is deleted, and a
  *  row written after that would be of no canvas. */
 export function dropFrameSaves(frames: readonly Pick<Frame, 'id'>[]) {
   for (const { id } of frames) frameQueue.cancel(id)
 }
 
-/** `onActor`: whether its actor is cleared too, for a canvas this process never read. */
-export function deleteCanvas(canvasId: string, onActor = isActorCanvas(canvasId)) {
-  if (onActor) destroyOnActor(canvasId)
+/** `onActor`: what `deleteCanvasRowOnlyFor` answered, for a canvas this process never read. */
+export function deleteCanvas(canvasId: string, onActor?: boolean) {
+  const backend = onActor === undefined ? backendOf(canvasId) : backendNamed(onActor ? 'actor' : null)
+  const kept = backend.deleteDesign(canvasId)
+  /* a debounced row write must not put a frame of the deleted canvas back */
+  for (const frameId of kept) frameQueue.cancel(frameId)
+  /* by ID too: a canvas from before its frames had rows here has none for the purge below to find */
+  if (kept.length) swallow(db.delete(t.assetRefs).where(inArray(t.assetRefs.frameId, kept)))
   /* a row write of the canvas still queued (a run's reply, then its completion) would
      otherwise put its row back after the delete: every delete waits for them */
   const written = pendingRowWrites(canvasId)
@@ -2177,7 +1608,7 @@ const { legacyHistory: _legacyHistory, ...componentColumns } = getTableColumns(t
 export async function hydrate(): Promise<Hydrated> {
   const legacyCommentSelectors = await bootComments()
   /* earlier revisions are read per canvas when something needs them (store.loadRevisions) */
-  revisionsFiled.clear()
+  forgetRevisionsFiled()
   return { legacyCommentSelectors }
 }
 
@@ -2259,7 +1690,7 @@ export async function readCanvas(canvasId: string): Promise<Canvas | undefined> 
       ...(communityOrigin ? { communityOrigin } : {}),
       ...(status === 'deleted' ? { status, deletedAt: deletedAt ?? def.updatedAt, deletedBy: deletedBy ?? '' } : {}),
     }
-    storedDefs.add(read)
+    noteStored(read)
     ;(canvas.components ??= []).push(read)
   }
   for (const g of guidelineRows) {
@@ -2436,31 +1867,4 @@ export async function alignActorFrameRows(
     console.error('[canvas actors] could not align frame rows', canvasId, error)
     return false
   }
-}
-
-/** A deleted canvas on an actor: its actor drops the frames (durably noted,
- *  so a restart finishes the job); deleteCanvas drops its rows here. */
-function destroyOnActor(canvasId: string) {
-  /* noted first, so a restart before the actor confirms still finishes the job */
-  const noted = db
-    .insert(t.actorCleanups)
-    .values({ canvasId, createdAt: Date.now() })
-    .onConflictDoNothing()
-    .catch((error: unknown) => console.error('[db] could not note an actor cleanup', canvasId, error))
-  const frameIds = destroyActorCanvas(canvasId, () => {
-    swallow(noted.then(() => db.delete(t.actorCleanups).where(eq(t.actorCleanups.canvasId, canvasId))))
-  })
-  /* a debounced row write must not put a frame of the deleted canvas back */
-  for (const frameId of frameIds) frameQueue.cancel(frameId)
-  /* by ID too: a canvas from before its frames had rows here has none for deleteCanvas to find */
-  if (frameIds.length) swallow(db.delete(t.assetRefs).where(inArray(t.assetRefs.frameId, frameIds)))
-}
-
-/** canvas-actors: finish the actor deletions a restart interrupted (boot, with DURABLE_ACTORS_CONTROL_PLANE_URL set). */
-export async function resumeActorCleanups(): Promise<void> {
-  const rows = await db.select({ canvasId: t.actorCleanups.canvasId }).from(t.actorCleanups)
-  resumeActorDestroys(
-    rows.map((row) => row.canvasId),
-    (canvasId) => swallow(db.delete(t.actorCleanups).where(eq(t.actorCleanups.canvasId, canvasId))),
-  )
 }

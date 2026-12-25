@@ -235,13 +235,11 @@ export function registerFrameEditTools(server: McpServer, ctx: ToolContext): voi
       if (!appended.ok && 'inline' in appended) return err(appended.inline)
       if (!appended.ok) return noFrame(frame_id)
       const frame = appended.frame
+      const htmlBytes = loadedHtmlLength(frame)
       const result = withNotesFirst(
         done
-          ? textWithNudge(
-              { ok: true, streaming: false, htmlBytes: frame.html.length },
-              `Stream complete. ${REVIEW_NUDGE}`,
-            )
-          : text({ ok: true, streaming: true, htmlBytes: frame.html.length }),
+          ? textWithNudge({ ok: true, streaming: false, htmlBytes }, `Stream complete. ${REVIEW_NUDGE}`)
+          : text({ ok: true, streaming: true, htmlBytes }),
         await streamChunkNotes(frame, { start, done }),
       )
       /* nudge only on the first chunk — mid-stream results should stay lean.

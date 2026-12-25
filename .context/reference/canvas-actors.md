@@ -20,6 +20,21 @@ page: [INDEX.md](INDEX.md).
   actor stores it at rest like any write. Both forms are read; an actor's existing frames go to rest on their
   next write.
 
+## Backends
+
+- A canvas's design (frame HTML, components, tokens) is kept by its backend, `CanvasBackend` in
+  `server/canvasBackend.ts`: `postgresBackend` (`server/postgresBackend.ts`) or `actorBackend`
+  (`server/actorBackend.ts`, over the `server/actor*.ts` modules). Both are here to stay: Postgres is what
+  self-hosting runs on. `server/db/persist.ts` hands every save, copy and deletion to the backend and does not ask
+  which one it is. It keeps what is the same for both: the canvas row, the queue of frame rows, versions, history. A
+  backend imports neither persist.ts nor the store; what both use is in `server/db/writes/`.
+- There are two ways to find one, and they can differ. `backendOf(canvasId)` is the backend that takes the canvas's
+  writes now (`server/actorCanvasRegistry.ts`). `backendNamed(frameStore)` is the one the canvas or its row names, for
+  a canvas the first cannot know: a copy being stored, or an account's canvas this process never read. A new actor
+  canvas names its actor from the start and is Postgres's until the operation that makes it commits; `runCanvasWrite`
+  refuses to write its design meanwhile. Tests: `tests/canvasBackend.test.ts`.
+- Loading, closing and the write commands do not go through the backend yet: they check the canvas themselves.
+
 ## Rendered frames
 
 - The actor can also answer its frames rendered (`renderedFrames(ids)`):
@@ -235,9 +250,9 @@ page: [INDEX.md](INDEX.md).
   `evictIdle` drops its pages like any other canvas's, and
   once none is left `closeActorCanvas` closes the socket. `/healthz/store` counts actor canvases apart (`byStore.actor`, [frame-storage.md](frame-storage.md)). A load
   whose actor does not answer fails, never an empty canvas: a room join closes with 1011 and the browser
-  retries. The flag points are hooks in
-  `server/db/persist.ts` (saves, deletes, copies, loads, HTML reads), `placeCanvas` in `store.createCanvas` /
-  `duplicateCanvas`, and `api.updateFrame` on the client, which
+  retries. The flag points are the canvas's backend (saves, deletes, copies: Backends, above), hooks in
+  `server/db/persist.ts` (loads, HTML reads), `placeCanvas` in `store.createCanvas` / `duplicateCanvas`, and
+  `api.updateFrame` on the client, which
   sends plain edits on such a canvas straight to its actor (`src/lib/actorFrames.ts`, ticket from
   `GET /api/canvases/:id/actor?frameId=`, which loads that frame's page, the whole canvas when no frame is
   named), falling back to the app API in the same per-frame

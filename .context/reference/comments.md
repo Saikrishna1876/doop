@@ -94,5 +94,6 @@ page: [INDEX.md](INDEX.md).
   at that world point, so a thread changes kind either way (element → canvas comment and back).
   `PATCH /api/comments/:id/anchor` (comment role; `CommentAnchorInput` in `shared/comments.ts`)
   re-anchors the root and its replies together and broadcasts each; a drop on the same anchor
-  sends nothing, Esc mid-drag puts the pin back. Tests: `commentMove.fast.test.ts`,
+  sends nothing, Esc mid-drag puts the pin back. A move the server was too busy for is sent again only
+  while the thread is still where it was moved from. Tests: `commentMove.fast.test.ts`,
   `canvasCommentsRoute.server.test.ts`, `elementIds.fast.test.ts`, the drag case in `drawingGeometry.browser.test.ts`.

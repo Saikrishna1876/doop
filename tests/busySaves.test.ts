@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import type { Canvas, Frame } from '../shared/types'
+import type { Canvas, ElementComment, Frame } from '../shared/types'
 import { api } from '../src/lib/api'
+import { dropComment } from '../src/lib/commentMove'
 import { editorSession, openEditorSession } from '../src/lib/editorSession'
 import { useStore } from '../src/lib/store'
 import { noteTheirSave } from '../src/lib/theirSaves'
@@ -75,6 +76,59 @@ it('sends a new frame again until the server takes it', async () => {
   ;(await request(1)).take()
   expect(await created).toMatchObject({ name: 'New' })
   expect(requests.map(({ method }) => method)).toEqual(['POST', 'POST'])
+})
+
+it('sends a comment, a move, a link to an element, an instance and a restore again until the server takes them', async () => {
+  const input = { snippet: '<p>', text: 'Look', x: 1, y: 2 }
+  const sent = [
+    api.addComment(frame.id, input),
+    api.moveComment('comment-1', { frameId: frame.id, ...input }, () => true),
+    api.ensureElementId(frame.id, 'body > p'),
+    api.restoreFrameVersion(frame.id, 'version-1'),
+    api.insertInstance(frame.id, { component: 'Button' }),
+    api.changeInstances(frame.id, [{ instanceId: 'button', props: { label: 'Go' } }]),
+  ]
+  for (const n of sent.keys()) busy(await request(n))
+  for (const n of sent.keys()) (await request(sent.length + n)).take()
+  await Promise.all(sent)
+  expect(requests).toHaveLength(2 * sent.length)
+})
+
+it('sends a moved comment again only while its thread is where it was moved from', async () => {
+  const thread = { id: 'thread-1', canvasId: 'canvas-1', text: 'Look', x: 1, y: 1 } as ElementComment
+  const show = (comment: ElementComment) => useStore.setState({ comments: [comment] })
+  show(thread)
+  const moved = dropComment(thread, { x: 500, y: 500 })
+  busy(await request(0))
+  ;(await request(1)).take()
+  await moved
+  const overtaken = dropComment(thread, { x: 600, y: 600 })
+  show({ ...thread, x: 9 })
+  busy(await request(2))
+  await overtaken
+  show(thread)
+  const older = dropComment(thread, { x: 700, y: 700 })
+  const newer = dropComment(thread, { x: 800, y: 800 })
+  busy(await request(3))
+  await older
+  ;(await request(4)).take()
+  await newer
+  expect(requests.map(({ body }) => body.x)).toEqual([500, 500, 600, 700, 800])
+  expect(useStore.getState().notice).toBeNull()
+})
+
+it('sends an instance edit again only during the visit it was made in', async () => {
+  const visit = openEditorSession(frame.canvasId)
+  const changed = api.changeInstances(frame.id, [{ instanceId: 'button', props: { label: 'Go' } }])
+  busy(await request(0))
+  ;(await request(1)).take()
+  await changed
+  const left = api.changeInstances(frame.id, [{ instanceId: 'button', props: { label: 'Stay' } }])
+  busy(await request(2))
+  openEditorSession(frame.canvasId)
+  await expect(left).rejects.toThrow()
+  expect(requests).toHaveLength(3)
+  expect(requests.map(({ body }) => body.actor)).toEqual(Array(3).fill({ clientId: visit.instanceEditClientId }))
 })
 
 it('gives up after five tries, with what the server said', async () => {

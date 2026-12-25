@@ -1,5 +1,5 @@
 import { indexOfAscii } from './asciiSearch.ts'
-import { attrOf, compactEdits, escapeAttr, readInstance, type EngineContext } from './componentEngine.ts'
+import { attrOf, compactEdits, escapeAttr, findMarked, readInstance, type EngineContext } from './componentEngine.ts'
 import { USE_TAG, isDeleted, type ComponentDef } from './components.ts'
 import { DOOP_ATTR } from './doopAttrs.ts'
 import { componentClosure } from './frameCompose.ts'
@@ -86,6 +86,11 @@ export function describeInstance(
     props: state.overrides.props ?? {},
     overridden_parts: Object.keys(state.overrides.parts ?? {}),
   }
+}
+
+/** Every instance in a document, as `describeInstance` puts it. */
+export function describeInstances(html: string, ctx: EngineContext): AgentInstance[] {
+  return findMarked(html, DOOP_ATTR.instance).flatMap(({ el }) => describeInstance(el, ctx) ?? [])
 }
 
 /** The names of the components with no slot in them, at any depth, by id. */

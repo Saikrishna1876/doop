@@ -374,8 +374,7 @@ async function behindItsLibrary({ page, library, badgeMain }: Made) {
 /** A version of the page to go back to: its design is replaced, which files the one before. */
 function replaced({ page }: Made) {
   actions.updateFrame(page.id, { html: doc('<h1>Another design altogether</h1>') }, actor, { replace: true })
-  const version = [...db.versions.values()].at(-1) as FrameVersion
-  return version.id
+  return [...db.versions.values()].at(-1) as FrameVersion
 }
 
 interface Case {
@@ -422,7 +421,7 @@ const OPERATIONS: Record<string, Case> = {
   },
   'restoring a frame version': {
     prepare: replaced,
-    run: ({ page }, versionId) => actions.restoreFrameVersion(page.id, versionId as string, actor),
+    run: ({ page }, version) => actions.restoreFrameVersion(page.id, version as FrameVersion, actor),
   },
   /* ---- streams ---- */
   'a stream chunk that uses a canvas component': {

@@ -1,4 +1,5 @@
 import { env } from './env.ts'
+import { resumeActorCleanups } from './actorBackend.ts'
 import { hydrateLibraries } from './componentLibrary.ts'
 import { store } from './store.ts'
 import * as actions from './actions.ts'
@@ -33,9 +34,7 @@ export async function bootstrap(): Promise<persist.Hydrated> {
   let data = await persist.hydrate()
   /* canvas-actors: deletions a restart cut short, retried until each actor confirms */
   if (env.DURABLE_ACTORS_CONTROL_PLANE_URL)
-    persist
-      .resumeActorCleanups()
-      .catch((error: unknown) => console.error('[canvas actors] cleanup resume failed', error))
+    resumeActorCleanups().catch((error: unknown) => console.error('[canvas actors] cleanup resume failed', error))
   /* a first run: no canvas anywhere, so the pre-DB store.json is imported, or the welcome canvas made */
   const firstRun = !(await persist.anyCanvas())
   const imported = firstRun && (await persist.importLegacyJson()) !== null

@@ -249,55 +249,54 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
     await reboot(() => expect(uses()).toEqual(filed))
   }, 120_000)
 
-  it('edits an actor instance stored expanded before enabling compact storage and reopens the compact result', async () => {
-    await reboot(undefined, { DOOP_COMPACT_FRAME_STORAGE: 'false' })
-    try {
-      const canvas = await json<Canvas>(ada.post('/api/canvases', { name: 'Legacy storage' }))
-      expect(canvas.frameStore).toBe('actor')
-      const path = '/api/canvases/' + canvas.id
-      await json(ada.post(path + '/components', { name: 'Badge', html: '<b data-doop-prop="label">Hi</b>' }))
-      const page = await json<Frame>(
-        ada.post(path + '/frames', {
-          name: 'Badge copy',
-          html: '<main><doop-use component="Badge" label="Old"></doop-use><!-- keep --></main>',
-        }),
-      )
-      const actor = actors.CanvasActor.get(canvas.id)
-      const stored = async () => (await actor.frames([page.id]))[0]!
-      const before = await stored()
-      expect(before.html).toContain('data-doop-instance=')
-      const instanceId = /data-doop-id="([a-z0-9]{6})"/.exec(before.html)![1]
-      await reboot()
-      const def = (await json<Canvas>(ada.get(path))).components!.find((d) => d.name === 'Badge')!
-      expect((await stored()).html).toBe(before.html)
-      const command = {
-        type: 'set-component-property',
-        canvasId: canvas.id,
-        frameId: page.id,
-        baseVersion: before.updatedAt,
-        requestId: 'actor:' + Date.now() + ':upgrade',
-        componentId: def.id,
-        revision: def.rev,
-        instanceId,
-        property: 'label',
-        expected: { kind: 'literal', value: 'Old' },
-        expectedValue: 'Old',
-        next: { kind: 'literal', value: 'New' },
-      }
-      const send = () =>
-        json<{ kind: string }>(
-          ada.patch('/api/frames/' + page.id + '/component-property', { command, actor: { clientId: 'tab' } }),
-        )
-      expect((await send()).kind).toBe('committed')
-      expect((await stored()).html).toContain('id="' + instanceId + '" label="New"')
-      await reboot()
-      expect((await send()).kind).toBe('repeated')
-      const reopened = (await json<Canvas>(ada.get(path))).frames.find((f) => f.id === page.id)!
-      expect(reopened.html).toContain('>New</b>')
-      expect(reopened.html).toContain('<!-- keep -->')
-    } finally {
-      await reboot()
+  it('edits an actor instance stored written out and reopens the compact result', async () => {
+    const original = await json<Canvas>(ada.post('/api/canvases', { name: 'Written out' }))
+    const from = '/api/canvases/' + original.id
+    await json(ada.post(from + '/components', { name: 'Badge', html: '<b data-doop-prop="label">Hi</b>' }))
+    await json<Frame>(
+      ada.post(from + '/frames', {
+        name: 'Badge copy',
+        html: '<main><doop-use component="Badge" label="Old"></doop-use><!-- keep --></main>',
+      }),
+    )
+    /* a copy's frames are stored written out until each is next written */
+    const canvas = await json<Canvas>(ada.post(from + '/duplicate', {}))
+    expect(canvas.frameStore).toBe('actor')
+    const path = '/api/canvases/' + canvas.id
+    const page = canvas.frames.find((frame) => frame.name === 'Badge copy')!
+    const actor = actors.CanvasActor.get(canvas.id)
+    const stored = async () => (await actor.frames([page.id]))[0]!
+    const before = await stored()
+    expect(before.html).toContain('data-doop-instance=')
+    const instanceId = /data-doop-id="([a-z0-9]{6})"/.exec(before.html)![1]
+    await reboot()
+    const def = (await json<Canvas>(ada.get(path))).components!.find((d) => d.name === 'Badge')!
+    expect((await stored()).html).toBe(before.html)
+    const command = {
+      type: 'set-component-property',
+      canvasId: canvas.id,
+      frameId: page.id,
+      baseVersion: before.updatedAt,
+      requestId: 'actor:' + Date.now() + ':upgrade',
+      componentId: def.id,
+      revision: def.rev,
+      instanceId,
+      property: 'label',
+      expected: { kind: 'literal', value: 'Old' },
+      expectedValue: 'Old',
+      next: { kind: 'literal', value: 'New' },
     }
+    const send = () =>
+      json<{ kind: string }>(
+        ada.patch('/api/frames/' + page.id + '/component-property', { command, actor: { clientId: 'tab' } }),
+      )
+    expect((await send()).kind).toBe('committed')
+    expect((await stored()).html).toContain('id="' + instanceId + '" label="New"')
+    await reboot()
+    expect((await send()).kind).toBe('repeated')
+    const reopened = (await json<Canvas>(ada.get(path))).frames.find((f) => f.id === page.id)!
+    expect(reopened.html).toContain('>New</b>')
+    expect(reopened.html).toContain('<!-- keep -->')
   })
 
   it('files a direct edit once, including an actor commit made while the server was down', async () => {
@@ -367,19 +366,14 @@ describe.skipIf(!ACTORS)('canvas-actors', { timeout: 60_000 }, () => {
     expect(await versions()).toHaveLength(2)
 
     // No room event or reply can reach this process. A cold history read
-    // must recover from the actor's own durable version, even after
-    // switching to expanded storage while the server is offline.
-    await reboot(
-      async () => {
-        const again = { ...edit, requestId: `actor:${Date.now()}:offline` }
-        expect(
-          await actor.propertyEdit(page.id, 'actor-test', again, { name: 'Ada', kind: 'user', color: '#123' }),
-        ).toMatchObject({ kind: 'committed' })
-        expect(await actor.pendingPropertyVersion(page.id)).toMatchObject({ requestId: again.requestId, html: source })
-      },
-      { DOOP_COMPACT_FRAME_STORAGE: 'false' },
-    )
-    expect((await send(edit)).status).toBe(422)
+    // must recover from the actor's own durable version.
+    await reboot(async () => {
+      const again = { ...edit, requestId: `actor:${Date.now()}:offline` }
+      expect(
+        await actor.propertyEdit(page.id, 'actor-test', again, { name: 'Ada', kind: 'user', color: '#123' }),
+      ).toMatchObject({ kind: 'committed' })
+      expect(await actor.pendingPropertyVersion(page.id)).toMatchObject({ requestId: again.requestId, html: source })
+    })
     expect((await inMemory()).html).toContain('>New</b>')
     const recovered = await versions()
     expect(recovered).toHaveLength(3)

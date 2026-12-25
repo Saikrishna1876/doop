@@ -1,0 +1,104 @@
+import { eq } from 'drizzle-orm'
+import { storedLinkAccess } from '../../../shared/canvasRole.ts'
+import type { Canvas, Frame } from '../../../shared/types.ts'
+import { extractAssetIds } from '../../assets.ts'
+import { frameRow } from '../contentRows.ts'
+import { db, type Db } from '../index.ts'
+import * as t from '../schema.ts'
+
+/** every mutable canvas column but the access and listing ones, so insert and upsert can't drift apart */
+export function canvasColumns(c: Canvas) {
+  return {
+    name: c.name,
+    pages: c.pages ?? null,
+    guides: c.guides?.length ? c.guides : null,
+    printColors: c.printColors?.length ? c.printColors : null,
+    tokenThemes: c.tokenThemes?.length ? c.tokenThemes : null,
+    decisionCaptureEnabled: c.decisionCaptureEnabled ?? true,
+    copyCount: c.copyCount ?? 0,
+    thumbnailFrameId: c.thumbnailFrameId ?? null,
+    previewFrameId: c.previewFrameId ?? null,
+    updatedAt: c.updatedAt,
+  }
+}
+
+/** Who may open the canvas: written when the row is made and when one of them changes
+ *  (`writeCanvasAccess`), never by a content save, so a change made in the database is not put
+ *  back by the next edit. */
+function accessColumns(c: Canvas) {
+  return {
+    ownerId: c.ownerId ?? null,
+    linkAccess: storedLinkAccess(c.linkAccess) ?? null,
+    workspaceId: c.workspaceId ?? null,
+    folderId: c.folderId ?? null,
+  }
+}
+
+/** Its Community listing: written when the row is made and when the listing changes
+ *  (`writeCanvasListing`, `writeCanvasAccess`), never by a content save, like the access columns. */
+function listingColumns(c: Canvas) {
+  return {
+    publishedAt: c.publishedAt ?? null,
+    description: c.description ?? null,
+    category: c.category ?? null,
+  }
+}
+
+/** Where a canvas's frames live is set once, when its row is made: a later save never writes
+ *  it back, so `bun run flags move-back` sticks even while a server that still has the canvas
+ *  on its actor keeps saving it. */
+export function insertColumns(c: Canvas) {
+  return {
+    id: c.id,
+    ...canvasColumns(c),
+    ...listingColumns(c),
+    ...accessColumns(c),
+    frameStore: c.frameStore ?? null,
+    createdAt: c.createdAt,
+  }
+}
+
+/** Hold a folder's row for the transaction, so it is not deleted under a canvas being filed in it
+ *  (server/folders.ts `deleteFolder` takes the same row); one already gone fails the write. */
+export async function holdFolder(tx: Pick<Db, 'select'>, folderId: string): Promise<void> {
+  const [folder] = await tx.select({ id: t.folders.id }).from(t.folders).where(eq(t.folders.id, folderId)).for('share')
+  if (!folder) throw new Error(`folder ${folderId} is gone`)
+}
+
+/** A copied canvas's rows, all of them or none: what every canvas keeps in Postgres, wherever its
+ *  design is kept. `frameHtml` is what a frame's row holds, and `design` writes the rows of a
+ *  design that is kept here too. */
+export async function insertCopyRows(
+  c: Canvas,
+  frameHtml: (frame: Frame) => string,
+  design?: (tx: Pick<Db, 'insert'>) => Promise<void>,
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    if (c.folderId) await holdFolder(tx, c.folderId)
+    await tx.insert(t.canvases).values(insertColumns(c))
+
+    if (c.frames.length) await tx.insert(t.frames).values(c.frames.map((frame) => frameRow(frame, frameHtml(frame))))
+
+    if (c.guidelines?.length) {
+      await tx.insert(t.guidelines).values(
+        c.guidelines.map((doc) => ({
+          canvasId: c.id,
+          name: doc.name,
+          markdown: doc.markdown,
+          title: doc.title ?? null,
+          updatedAt: doc.updatedAt,
+          updatedBy: doc.updatedBy,
+          x: doc.x ?? null,
+          y: doc.y ?? null,
+        })),
+      )
+    }
+
+    await design?.(tx)
+
+    const refs = c.frames.flatMap((frame) =>
+      [...extractAssetIds(frame.html)].map((assetId) => ({ assetId, frameId: frame.id })),
+    )
+    if (refs.length) await tx.insert(t.assetRefs).values(refs)
+  })
+}

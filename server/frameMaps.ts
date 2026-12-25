@@ -57,7 +57,7 @@ function viewLength({ source, spans }: FrameMap): number {
 function compacted(frame: Frame, map: FrameMap): FrameMap | undefined {
   const standing = readers.get(map)
   if (standing && readsThrough(frame, standing)) return map
-  if (!env.DOOP_COMPACT_FRAME_STORAGE || !env.DOOP_LEAN_FRAME_STORAGE || !map.exact || resident(frame)) return undefined
+  if (!env.DOOP_LEAN_FRAME_STORAGE || !map.exact || resident(frame)) return undefined
   const { view, source, defs } = map
   if (frame.html !== view || source.length * 2 > view.length) return undefined
   const { id, canvasId } = frame

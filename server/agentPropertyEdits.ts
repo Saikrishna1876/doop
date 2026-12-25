@@ -41,7 +41,6 @@ import {
 import type { Actor, Frame } from '../shared/types.ts'
 import { runPropertyWrite } from './canvasWrites.ts'
 import { contextFor } from './components.ts'
-import { env } from './env.ts'
 import { htmlLoaded } from './frameHtml.ts'
 import { store } from './store.ts'
 
@@ -258,7 +257,6 @@ export function inspectFrameInstances(frame: Frame, raw: unknown) {
   } = parsed.data
   if (field && !part) return { error: 'Supply a part key with field.' }
   const ctx = contextFor(frame.canvasId)
-  const enabled = env.DOOP_COMPACT_FRAME_STORAGE
   const { refs, slots, mixed } = inspectReferences(frame.html)
   if (
     id === undefined &&
@@ -285,10 +283,9 @@ export function inspectFrameInstances(frame: Frame, raw: unknown) {
         }
       }),
       ...(offset + batchSize < refs.length ? { next_offset: offset + batchSize } : {}),
-      property_edits: enabled,
+      property_edits: true,
     }
   }
-  if (!enabled) return { error: 'Guarded property edits are disabled on this canvas.' }
   if (
     !isElementId(id) ||
     [part, slot, property, reset_instance, detach_instance, reset_slot_owner, edit_overrides, swap_to].filter(Boolean)

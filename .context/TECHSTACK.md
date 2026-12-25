@@ -124,7 +124,7 @@ One line each; the reference page has the detail.
   projects, the browser fixtures and the canvas page fixture work: [TESTING.md](TESTING.md).
 - Chrome for Testing, the build named in `.chrome-version` - the browser CI runs the browser tests on.
   `bun run test:linux [vitest args]` runs the suite in a two-CPU Linux container (needs Docker).
-- `bun run test:actors` - canvas actor tests that need the local actor runtime.
+- `bun run test:actors` - the tests that need the local actor runtime, found by their gate ([TESTING.md](TESTING.md)).
 
 ## 9. CI/CD and Delivery
 

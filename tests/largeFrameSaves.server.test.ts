@@ -21,7 +21,8 @@ const plain = (title: string) =>
   `<!doctype html><html><head></head><body><h1>${title}</h1>${'<div class="card"><p>Text</p></div>'.repeat(9000)}</body></html>`
 
 beforeAll(async () => {
-  server = await startServer({ SYNC_PAGE_INTERVAL_MS: '0' })
+  /* making a component of an element parses its large frame against the clock, which a busy machine runs down */
+  server = await startServer({ SYNC_PAGE_INTERVAL_MS: '0', DOOP_WORK_BUDGET_MS: '0' })
   owner = await new Client(server).signUp('large-saves@test.dev', 'Ada')
   canvas = (await (await owner.post('/api/canvases', { name: 'Large' })).json()) as Canvas
   key = ((await (await owner.post('/api/agent-keys', { name: 'saves' })).json()) as { secret: string }).secret
@@ -166,6 +167,95 @@ it('over MCP', async () => {
   expect((await frameNow(id)).html).toContain('<h1>Set</h1>')
   expect(await tool('set_frame_html', { frame_id: id, html: screen('Set again') })).not.toContain('REUSE')
   expect((await frameNow(id)).html).toContain('<h1>Set again</h1>')
+})
+
+it('streamed over MCP, section by section', async () => {
+  const { id } = await made(screen('Replaced'))
+  const append = (html_chunk: string, more = {}) => tool('append_frame_html', { frame_id: id, html_chunk, ...more })
+  await append('<!doctype html><html><head></head><body><h1>Streamed</h1>', { start: true })
+  await append(ROW.repeat(190))
+  await append('<p>more</p>')
+  await append('</body></html>', { done: true })
+  const { html } = await frameNow(id)
+  expect(html).toContain('<p>more</p></body>')
+  expect(html.length).toBeGreaterThan(600_000)
+  const versions = (await (await owner.get(`/api/frames/${id}/versions`)).json()) as unknown[]
+  expect(versions).toHaveLength(1)
+})
+
+it('an earlier version, shown and then restored by a person and by an agent', async () => {
+  const { id } = await made(screen('Earlier'))
+  await save(id, screen('Later'))
+  const [version] = (await (await owner.get(`/api/frames/${id}/versions`)).json()) as { id: string }[]
+  const path = `/api/frames/${id}/versions/${version!.id}`
+  const shown = (await (await owner.get(path)).json()) as { html: string }
+  expect(shown.html).toContain('<h1>Earlier</h1>')
+  expect(shown.html.length).toBeGreaterThan(600_000)
+  const response = await owner.post(`${path}/restore`)
+  expect(response.status).toBe(200)
+  const { frame, replaced } = (await response.json()) as { frame: Frame; replaced: { html: string } }
+  expect(frame.html).toContain('<h1>Earlier</h1>')
+  expect(replaced.html).toContain('<h1>Later</h1>')
+  await save(id, screen('Latest'))
+  await tool('restore_frame_version', { frame_id: id, version_id: version!.id })
+  expect((await frameNow(id)).html).toContain('<h1>Earlier</h1>')
+})
+
+it('comments on its elements, links to them and layer exports', async () => {
+  const { id } = await made(screen('Discussed', '<p class="lead">First</p><p class="note">Second</p>'))
+  const link = async (selector: string, snippet: string) =>
+    (await (await owner.post(`/api/frames/${id}/element-id`, { selector, snippet })).json()) as { elementId?: string }
+  const { elementId } = await link('body > p:nth-of-type(1)', '<p class="lead">First</p>')
+  expect((await frameNow(id)).html).toContain(`<p class="lead" data-doop-id="${elementId}">`)
+  /* another element by now, as the client saw it */
+  expect((await link('body > p:nth-of-type(2)', '<p class="lead">First</p>')).elementId).toBeUndefined()
+  const comment = async (input: object) => {
+    const response = await owner.post(`/api/frames/${id}/comments`, { text: 'Look', x: 5, y: 5, ...input })
+    expect(response.status).toBe(200)
+    return (await response.json()) as { id: string; elementId?: string }
+  }
+  expect(await comment({ elementId, snippet: '<p class="lead">' })).toMatchObject({ elementId })
+  const note = await comment({ selector: 'body > p:nth-of-type(2)', snippet: '<p class="note">Second</p>' })
+  expect((await frameNow(id)).html).toContain(`<p class="note" data-doop-id="${note.elementId}">`)
+  const moved = await owner.patch(`/api/comments/${note.id}/anchor`, { frameId: id, elementId, x: 1, y: 1 })
+  expect(await moved.json()).toMatchObject({ elementId })
+  expect(await tool('export_layer', { frame_id: id, element_id: elementId })).toContain(`element=${elementId}`)
+})
+
+it('instances placed in it, changed and cut loose', async () => {
+  const { id } = await made(screen('Composed', '<p data-doop-id="para01">Text</p>'))
+  const path = `/api/frames/${id}/instances`
+  const placed = await owner.post(path, {
+    component: 'Tag',
+    target: 'para01',
+    position: 'after',
+    props: { label: 'A' },
+  })
+  expect(placed.status).toBe(200)
+  const { frame, instanceId } = (await placed.json()) as { frame: Frame; instanceId: string }
+  expect(frame.html).toMatch(/Text<\/p><b class="tag"[^>]*><i[^>]*><\/i><span[^>]*>A</)
+  const changed = await owner.patch(path, { changes: [{ instanceId, props: { label: 'B' } }] })
+  expect(changed.status).toBe(200)
+  expect(((await changed.json()) as { frame: Frame }).frame.html).toMatch(/<span[^>]*>B</)
+  const refused = await owner.post(path, { component: 'Tag', target: 'gone01' })
+  expect(refused.status).toBe(400)
+  expect(await refused.text()).toContain('no element “gone01” in this frame')
+  await tool('insert_instance', { canvas_id: canvas.id, frame_id: id, component: 'Tag', props: { label: 'C' } })
+  const instances = [{ instance_id: instanceId, props: { label: 'D' } }]
+  expect(await tool('update_instances', { canvas_id: canvas.id, frame_id: id, instances })).toContain(instanceId)
+  expect((await frameNow(id)).html).toMatch(/<span[^>]*>D<[\s\S]*<span[^>]*>C</)
+})
+
+it('every instance of a component cut loose, in every frame', async () => {
+  await component('Stamp', '<em class="stamp">Paid</em>')
+  const stamp = (await read()).components!.find((def) => def.name === 'Stamp')!
+  const { id } = await made(screen('Paid', '<doop-use component="Stamp"></doop-use>'))
+  const marked = `data-doop-instance="${stamp.id}"`
+  expect((await frameNow(id)).html).toContain(marked)
+  const asked = await owner.post(`/api/canvases/${canvas.id}/components/${stamp.id}/detach-instances`)
+  expect(await asked.json()).toMatchObject({ queued: true, instances: 1, frames: 1 })
+  await expect.poll(async () => (await frameNow(id)).html, { timeout: 20_000 }).not.toContain(marked)
+  expect((await frameNow(id)).html).toMatch(/<em class="stamp"[^>]*>Paid<\/em>/)
 })
 
 it('from a person’s editor', async () => {

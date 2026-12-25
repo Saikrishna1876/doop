@@ -275,6 +275,83 @@ describe('a large frame edited again', () => {
     }
   })
 
+  it('leaves a design replaced whole to the worker, not written out to be compared', async () => {
+    const wide = { ...def, template: def.template.replace('<button ', `<button class="${'wide '.repeat(90)}" `) }
+    restFramesThrough(() => [wide])
+    saveComponent('canvas', wide, true)
+    const conversions = countConversions()
+    const written: string[] = []
+    const stop = onOperation({ begin: ({ name }) => written.push(name), end: () => {} })
+    try {
+      const { view, map } = wakingMap(source, [wide], 'replaced')
+      const frame: Frame = { ...large('replaced'), html: view }
+      keepFrameMap(frame, map)
+      expect(standingMap(frame)).toBeDefined()
+      forgetView(frame)
+      frame.html = view.replace('Before', 'After')
+      saveFrame(frame, true)
+      await settleWrites(() => frame)
+      expect(lastRow()).toBe(source.replace('Before', 'After'))
+      expect(conversions).toHaveBeenCalledTimes(1)
+      expect(written).not.toContain('write out frame replaced')
+    } finally {
+      stop()
+      restFramesThrough(() => [def])
+    }
+  })
+
+  describe('held as references to a component that has changed since', () => {
+    const wide = { ...def, template: def.template.replace('<button ', `<button class="${'wide '.repeat(90)}" `) }
+    const next = { ...wide, rev: 2, template: wide.template.replace('wide ', 'wider ') }
+
+    beforeAll(() => {
+      restFramesThrough(() => [next])
+      saveComponent('canvas', next, true)
+    })
+    afterAll(() => restFramesThrough(() => [def]))
+
+    function behind(id: string) {
+      const { view, map } = wakingMap(source, [wide], id)
+      const frame: Frame = { ...large(id), html: view }
+      keepFrameMap(frame, map)
+      expect(standingMap(frame)).toBeDefined()
+      forgetView(frame)
+      return { frame, view }
+    }
+
+    it('is written out by the worker, and stored as it shows', async () => {
+      const { frame, view } = behind('behind')
+      const written: string[] = []
+      const stop = onOperation({ begin: ({ name }) => written.push(name), end: () => {} })
+      try {
+        saveFrame(frame, true)
+        await settleWrites(() => frame)
+        expect(lastRow()).toBe(restingHtml(view, [next]))
+        expect(written).not.toContain('write out frame behind')
+      } finally {
+        stop()
+      }
+    })
+
+    it('stays deleted when that happens while the worker writes it out', async () => {
+      const { frame } = behind('deleted meanwhile')
+      let finish!: () => void
+      const paused = new Promise<void>((resolve) => (finish = resolve))
+      const worker = vi.spyOn(Piscina.prototype, 'run').mockImplementation(async () => {
+        await paused
+        throw new Error('nobody needs it now')
+      })
+      vi.spyOn(console, 'error').mockReturnValue()
+      saveFrame(frame, true)
+      await vi.waitFor(() => expect(worker).toHaveBeenCalled())
+      insert.mockClear()
+      deleteFrame(frame.id, frame.canvasId)
+      finish()
+      await settleWrites(() => undefined)
+      expect(insert).not.toHaveBeenCalled()
+    })
+  })
+
   it('holds a map no longer than the page it is of', () => {
     const frame = { ...large('left'), html: wakingHtml(source, [def], 'left') }
     keepFrameMap(frame, wakingMap(source, [def], 'left').map)

@@ -39,6 +39,7 @@ vi.mock('../server/db/persist.ts', () => ({
   readCanvas: async () => undefined,
 }))
 vi.mock('../server/fonts.ts', () => ({ fontsForCanvas: () => [] }))
+vi.mock('../shared/partialHtml.ts', { spy: true })
 
 const actions = await import('../server/actions.ts')
 const { store } = await import('../server/store.ts')
@@ -52,6 +53,7 @@ const {
   wireCanvasWrites,
 } = await import('../server/canvasWrites.ts')
 const { newInlineData } = await import('../shared/inlineData.ts')
+const { healPartialHtml } = await import('../shared/partialHtml.ts')
 const { blankComponent, prepareFrameHtml } = await import('../server/components.ts')
 const { frameMapOf, keepFrameMap } = await import('../server/frameMaps.ts')
 const { restingMap } = await import('../shared/frameLift.ts')
@@ -1223,6 +1225,182 @@ describe('streams through the canvas write entry', () => {
   })
 })
 
+describe('streams into large frames', () => {
+  const filler = 'plain text '.repeat(3500)
+  const opening = '<!doctype html><html><head><title>Live</title></head><body><main>'
+  let run: MockInstance<typeof Piscina.prototype.run>
+  let badge: string
+
+  beforeEach(() => {
+    actions.createTokens(canvasId, [{ name: '--ink', type: 'color', value: '#123456' }], user)
+    badge = component('Badge', '<b class="badge">New</b>')
+    run = vi.spyOn(Piscina.prototype, 'run')
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+    /* with its frames go the streams still open into them */
+    for (const frame of [...store.getCanvas(canvasId)!.frames]) actions.deleteFrame(frame.id, user)
+  })
+
+  /** A component with its main in a frame of its own. */
+  function component(name: string, html: string) {
+    const def = createComponentFromHtml(canvasId, { name, html }, user).component
+    return def.id
+  }
+  const screen = () => actions.createFrame(canvasId, { name: 'Screen', html: doc('<p>before</p>') }, user)!
+  const append = (frame: Frame, chunk: string, more: { start?: boolean; done?: boolean; actor?: Actor } = {}) =>
+    runCanvasWrite(canvasId, {
+      type: 'append-frame-html',
+      frameId: frame.id,
+      chunk,
+      actor: agent,
+      inline: 'mcp',
+      ...more,
+    })
+  /** A frame with a stream open in it, large by now. */
+  async function streamed(more = '') {
+    const frame = screen()
+    await append(frame, opening + more + filler, { start: true })
+    return frame
+  }
+  /** Something else happens while the next steps are on the worker, each time until told to stop. */
+  function meanwhile(happens: () => void, times = 1) {
+    run.mockRestore()
+    const real = Piscina.prototype.run
+    run = vi.spyOn(Piscina.prototype, 'run').mockImplementation(async function (this: Piscina, ...args) {
+      const reply = await real.apply(this, args)
+      if (times-- > 0) happens()
+      return reply
+    })
+  }
+
+  it('leaves what a stream taken on this thread leaves, and shows the room the same', async () => {
+    const chunks = [
+      `${opening}<style>p{color:var(--ink)}</style><p>One</p>${filler}`,
+      `<doop-use component="${badge}"></doop-use><doop-use component="Nobody"></doop-use><script>half(`,
+      ')</script><p>Two</p>',
+      '</main></body></html>',
+    ]
+    const steps = chunks.map((chunk, i) => [chunk, { start: i === 0, done: i === chunks.length - 1 }] as const)
+    async function outcome(take: (frame: Frame, ...step: (typeof steps)[number]) => unknown) {
+      const frame = screen()
+      sent = []
+      const room = canvasId
+      actions.wire(
+        (to, message) => void (to === room && sent.push(message)),
+        () => {},
+      )
+      for (const step of steps) await take(frame, ...step)
+      const told = sent.map((message) =>
+        'frame' in message ? { type: message.type, html: message.frame?.html } : message,
+      )
+      const issues = actions.takeComponentIssues(frame.id)
+      const open = actions.isFrameMidStream(frame.id)
+      /* ids and times are each stream's own */
+      return JSON.stringify({ html: frame.html, by: frame.updatedBy, told, issues, open }, null, 1)
+        .replaceAll(frame.id, 'FRAME')
+        .replace(/(data-doop-(?:id|part-key|key)=\\?")[\w-]+/g, '$1ID')
+        .replace(/"(id|at|createdAt|updatedAt|startedAt|endedAt)": ("[^"]*"|\d+)/g, '"$1": 0')
+    }
+    const here = await outcome((frame, chunk, opts) => actions.appendFrameHtml(frame.id, chunk, agent, opts))
+    expect(run).not.toHaveBeenCalled()
+    vi.mocked(healPartialHtml).mockClear()
+    const away = await outcome((frame, chunk, opts) => append(frame, chunk, opts))
+    /* that takes a search of the whole document, which the worker makes */
+    expect(healPartialHtml).not.toHaveBeenCalled()
+    /* one more than the chunks: the name no component has is asked for */
+    expect(run.mock.calls.map(([task]) => (task as { job: string }).job)).toEqual(Array(5).fill('streamFrame'))
+    expect(away).toBe(here)
+    expect(here).toContain('unknown_component')
+  })
+
+  it('refuses a last chunk that leaves a tag open, and takes it when it comes again', async () => {
+    const frame = await streamed()
+    const html = frame.html
+    await expect(append(frame, `<doop-use component="${badge}">`, { done: true })).rejects.toThrow(WriteRefusedError)
+    expect(frame.html).toBe(html)
+    expect(actions.isFrameMidStream(frame.id)).toBe(true)
+    await append(frame, `<doop-use component="${badge}"></doop-use></main></body></html>`, { done: true })
+    expect(frame.html).toContain('class="badge"')
+    expect(actions.isFrameMidStream(frame.id)).toBe(false)
+  })
+
+  it('refuses inline data split across two chunks', async () => {
+    const frame = await streamed()
+    await append(frame, '<img src="data:image/png;ba')
+    const html = frame.html
+    const rest = await append(frame, `se64,${'A'.repeat(64)}">`)
+    expect(rest).toMatchObject({ ok: false, inline: expect.stringMatching(/^Refused, this chunk was not written:/) })
+    expect(frame.html).toBe(html)
+  })
+
+  it('takes a step again when a component changed while the worker had it', async () => {
+    const frame = await streamed(`<doop-use component="${badge}"></doop-use>`)
+    meanwhile(() => updateComponent(canvasId, badge, { html: '<b class="badge">Fresh</b>' }, user))
+    await append(frame, '<p>end</p></main></body></html>', { done: true })
+    expect(run).toHaveBeenCalledTimes(2)
+    expect(frame.html).toContain('>Fresh</b>')
+    expect(frame.html.match(/<p>end<\/p>/g)).toHaveLength(1)
+  })
+
+  it('writes nothing on a canvas that keeps changing, and keeps the stream open', async () => {
+    const frame = await streamed()
+    const html = frame.html
+    let value = 1
+    meanwhile(() => actions.setTokens(canvasId, [{ name: '--ink', value: `#00000${value++}` }], user), 3)
+    await expect(append(frame, '<p>late</p>')).rejects.toThrow(RetryLaterError)
+    expect(frame.html).toBe(html)
+    expect(await append(frame, '<p>late</p>')).toMatchObject({ ok: true })
+    expect(frame.html).toContain('<p>late</p>')
+  })
+
+  it('puts chunks sent at once in their order, and answers one whose frame is gone', async () => {
+    const frame = await streamed()
+    await Promise.all(['one', 'two', 'three'].map((word) => append(frame, `<p>${word}</p>`)))
+    expect(frame.html).toMatch(/<p>one<\/p><p>two<\/p><p>three<\/p>/)
+    meanwhile(() => actions.deleteFrame(frame.id, user))
+    expect(await append(frame, '<p>four</p>')).toEqual({ ok: false, missing: true })
+  })
+
+  it('carries a main written in the stream to its other instances', async () => {
+    const other = actions.createFrame(
+      canvasId,
+      { name: 'Other', html: doc(`<doop-use component="${badge}"></doop-use>`) },
+      user,
+    )!
+    const main = store.getFrame(store.getComponents(canvasId)[0]!.mainFrameId!)!
+    await append(main, `${opening}<b class="badge" ${DOOP_ATTR.component}="${badge}">Streamed</b>${filler}`, {
+      start: true,
+    })
+    await append(main, '</main></body></html>', { done: true })
+    expect(store.getComponents(canvasId)[0]!.template).toContain('Streamed')
+    await vi.waitFor(() => expect(store.getFrame(other.id)!.html).toContain('Streamed'))
+  })
+
+  it('settles one nobody sends to any more, and lets a chunk that comes meanwhile wait for it', async () => {
+    const frame = await streamed(`<doop-use component="${badge}"></doop-use><script>half(`)
+    updateComponent(canvasId, badge, { html: '<b class="badge">Fresh</b>' }, user)
+    run.mockClear()
+    sent = []
+    let late: Promise<unknown> | undefined
+    meanwhile(() => (late = append(frame, '<p>late</p>')))
+    await settleIdleStreams(Date.now() + 60_000)
+    await late
+    expect(run.mock.calls[0]?.[0]).toMatchObject({ job: 'streamFrame', input: { step: { kind: 'settle' } } })
+    const ofFrame = sent.filter((message) => 'frameId' in message && message.frameId === frame.id)
+    /* closed, and begun again by the chunk that waited */
+    expect(ofFrame.flatMap((message) => (message.type === 'frame:streaming' ? [message.active] : []))).toEqual([
+      false,
+      true,
+    ])
+    const settled = sent.find((message) => message.type === 'frame:updated' && message.frame.id === frame.id)
+    expect(settled).toMatchObject({ frame: { html: expect.stringContaining('>Fresh</b>') } })
+    expect(settled).not.toMatchObject({ frame: { html: expect.stringContaining('half(') } })
+    expect(frame.html).toContain('>Fresh</b>')
+    expect(frame.html).toContain('<p>late</p>')
+  })
+})
+
 describe('settling idle streams', () => {
   /** A stream whose settling rewrites its frame: it uses a component that changed since. */
   function streamBehindItsComponent(name: string) {
@@ -1443,8 +1621,10 @@ describe('design tokens through the canvas write entry', () => {
     actions.createTokens(canvasId, [ink], user)
     sent = []
     const run = vi.spyOn(Piscina.prototype, 'run').mockResolvedValueOnce({
-      restyleMs: Number.MAX_SAFE_INTEGER,
-      changes: [[frame.html.replace('--color-ink', '--text')]],
+      ok: true,
+      parsedBytes: 0,
+      parseMs: 0,
+      output: { restyleMs: Number.MAX_SAFE_INTEGER, frames: [[frame.html.replace('--color-ink', '--text')]] },
     })
     try {
       const pending = runOperation('rename', canvasId, () =>

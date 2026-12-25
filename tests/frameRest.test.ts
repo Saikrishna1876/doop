@@ -52,7 +52,7 @@ const { prepareFrameHtml } = await import('../server/components.ts')
 const { changeInstances, createComponentFromHtml, deleteComponent, detachAllInstances, updateComponent } =
   await import('../server/componentActions.ts')
 const { sourceHtml, stampRender } = await import('../server/frameCompose.ts')
-const { forgetKeptReferences, restingHtml, storesCompactly, wakingHtml } = await import('../server/frameRest.ts')
+const { forgetKeptReferences, restingHtml, wakingHtml } = await import('../server/frameRest.ts')
 const { forgetKeptTemplates, lostUsePlaceholder, reviveLostUses } = await import('../server/componentEngine.ts')
 const { renderStamp, stampCurrent } = await import('../server/styleVersion.ts')
 const { transaction } = await import('../server/journal.ts')
@@ -369,21 +369,6 @@ describe('a frame at rest', () => {
     })
     expect(used).toBe(0)
   })
-
-  it('stores instances written out again with DOOP_COMPACT_FRAME_STORAGE=false, and still reads references', () => {
-    const { canvas, frame } = setup()
-    const page = frame('<doop-use component="Button" label="A"></doop-use>')
-    const compact = atRest(page.id)
-    stubEnv('DOOP_COMPACT_FRAME_STORAGE', 'false')
-    expect(atRest(page.id)).toBe(html(page.id))
-    expect(storesCompactly(canvas)).toBe(false)
-    expect(awake(canvas.id, compact)).toBe(html(page.id))
-    unstubAllEnvs()
-    expect(storesCompactly(canvas)).toBe(true)
-    /* a canvas on an actor keeps its frames there by the same rule (server/actorFrames.ts) */
-    const onActor = { ...canvas, frameStore: 'actor' as const }
-    expect(storesCompactly(onActor)).toBe(true)
-  })
 })
 
 describe('the round trip, for frames made at random through the real write paths', () => {
@@ -534,9 +519,6 @@ describe('a definition that is damaged or gone', () => {
       `<div data-doop-id="abc123" ${DOOP_ATTR.lostUse}=`,
     )
     expect(restingHtml(roundTripped, without(canvas, 'Button'))).toContain(reference)
-    stubEnv('DOOP_COMPACT_FRAME_STORAGE', 'false')
-    expect(awake(canvas.id, restingHtml(broken, without(canvas, 'Button')))).toBe(html(page.id))
-    unstubAllEnvs()
 
     /* the definition is back: a read renders it, and so does a write of the frame as it stands */
     expect(awake(canvas.id, stored)).toBe(html(page.id))
@@ -742,25 +724,6 @@ describe('a main that changes its markup', () => {
     expect(html(page.id)).toContain('btn fresh')
     expect(store.getFrame(page.id)!.updatedAt).toBeGreaterThan(before)
     expect(rows.saved).toContain(page.id)
-  })
-
-  it('writes every frame with DOOP_COMPACT_FRAME_STORAGE=false, still only the ones in memory', async () => {
-    stubEnv('DOOP_COMPACT_FRAME_STORAGE', 'false')
-    const { canvas, open, closed, second, release } = await twoPages()
-    const before = store.getFrame(open.id)!.updatedAt
-    rows.saved.length = 0
-    const main = (await store.loadFrame(def(canvas.id, 'Button').mainFrameId!))!
-    actions.updateFrame(main.id, { html: main.html.replace('class="btn"', 'class="btn fresh"') }, human)
-    await propagation.whenIdle()
-    expect(rows.saved).toContain(open.id)
-    expect(rows.saved).not.toContain(closed.id)
-    expect(store.getFrame(open.id)!.updatedAt).toBeGreaterThan(before)
-    expect(rows.frames.get(open.id)).toContain(DOOP_ATTR.instance)
-    /* the frame that was not in memory was stored written out, at the old markup: read, it is current */
-    expect(rows.frames.get(closed.id)).not.toContain('btn fresh')
-    await store.loadPages(canvas.id, [second.id])
-    expect(html(closed.id)).toContain('btn fresh')
-    release()
   })
 
   it('still detaches every instance on every page, which writes real markup', async () => {

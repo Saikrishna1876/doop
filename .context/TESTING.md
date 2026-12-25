@@ -48,7 +48,14 @@ demand (not auto-imported): open it before writing or debugging a server or brow
   `tests/linux.Dockerfile`, needs Docker) runs the suite in a two-CPU Linux container, for a
   test that fails on CI and passes on a Mac, and for the clipboard tests a Mac skips; on Apple
   Silicon the container uses Debian's Chromium, since Chrome for Testing has no Linux arm64 build.
-- Canvas actor tests that need the local actor runtime run with `bun run test:actors`.
+- A test that needs the local actor runtime skips itself on `process.env.DURABLE_ACTORS_CONTROL_PLANE_URL`, so the
+  ordinary run needs none. `bun run test:actors` starts a runtime and runs every test file that names a
+  `DURABLE_ACTORS_*` setting (`scripts/actorTests.ts`); CI's `test-actors` job is that command, its browser tests on
+  a runner of their own. So the gate itself puts a file in the job, in any project, for the whole file or one test of
+  it, with no name or list to keep up. Write it in the test file: a gate in a helper under `tests/` is refused, by the
+  command and by `tests/actorTests.fast.test.ts`.
+  Such a file runs in the ordinary shards too, with what it does not gate. Name files to run only those, or `tests/`
+  for the whole suite with a runtime.
 - A run sweeps what killed runs left (`tests/leftovers.ts`): `doop-test-*` folders unused for three hours, old
   PGlite dumps and, if it starts servers or Chromium, orphaned Chromiums and unused puppeteer profiles.
   `bun run test:clean` sweeps all.

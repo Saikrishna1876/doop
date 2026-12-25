@@ -1,5 +1,4 @@
-import { env } from '../env.ts'
-import { deliveryMode } from '../frameViews.ts'
+import { viewMode } from '../../shared/frameViews.ts'
 import { frameStatusesOf } from '../workspaces.ts'
 import { landingPageOf } from '../componentLibrary.ts'
 import { canvasPages } from '../../shared/pages.ts'
@@ -184,10 +183,7 @@ export async function joinRoom(
     if (canvas) release = store.hold(msg.canvasId, NO_PAGES)
     // Guests use the existing room transport. The bounded REST endpoint
     // requires a session, so a guest could not retrieve a negotiated view.
-    const frameViews =
-      session && msg.frameViews && (!msg.frameViews.ifEnabled || env.DOOP_COMPACT_FRAME_STORAGE)
-        ? deliveryMode(msg.frameViews)
-        : undefined
+    const frameViews = session && msg.frameViews ? viewMode(msg.frameViews) : undefined
     const onDemand = !!frameViews || msg.pagesOnDemand === true
     const composes = frameViews ? frameViews === 'source' : msg.composesFrames === true
     if (!session) {

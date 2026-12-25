@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { Piscina } from 'piscina'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type MockInstance } from 'vitest'
+import { blankComponent } from '../shared/framePipeline.ts'
 import type { Canvas, ElementComment, Frame } from '../shared/types.ts'
 
 /**
@@ -42,6 +44,7 @@ vi.mock('../server/db/persist.ts', () => ({
 vi.mock('../server/distill.ts', () => ({ onDecision: () => {} }))
 
 const actions = await import('../server/actions.ts')
+const { setActorCanvas } = await import('../server/actorCanvasRegistry.ts')
 const { store } = await import('../server/store.ts')
 
 const frame = (id: string, html: string): Frame => ({
@@ -265,5 +268,112 @@ describe('stamping an element for a new comment', () => {
     expect(sent).not.toContain('comment')
     /* the stamp's write landed after the delete: the row goes again */
     expect(writes).toEqual(['delete:f1', 'frame:f1', 'delete:f1'])
+  })
+})
+
+describe('an element of a large frame, which a worker reads', () => {
+  const FILLER = 'plain text '.repeat(3500)
+  const user = { name: 'carol', kind: 'user', color: '#000' } as const
+  let run: MockInstance<typeof Piscina.prototype.run>
+
+  beforeEach(() => {
+    actions.updateFrame('f1', { html: `<h1>Hi</h1><p>One</p><p>Two</p>${FILLER}` }, user)
+    writes.length = 0
+    broadcast.mockClear()
+    run = vi.spyOn(Piscina.prototype, 'run')
+  })
+  afterEach(() => vi.restoreAllMocks())
+
+  const jobsRun = () => run.mock.calls.map(([task]) => (task as { job: string }).job)
+  const html = () => store.getFrame('f1')!.html
+
+  /** Something else happens once the worker has answered the next job. */
+  function meanwhile(happens: () => void) {
+    run.mockRestore()
+    const real = Piscina.prototype.run
+    let once = false
+    run = vi.spyOn(Piscina.prototype, 'run').mockImplementation(async function (this: Piscina, ...args) {
+      const reply = await real.apply(this, args)
+      if (!once) happens()
+      once = true
+      return reply
+    })
+  }
+
+  it('is stamped once for a comment, which is written after its frame', async () => {
+    const input = { selector: 'body > p:nth-of-type(1)', snippet: '<p>One</p>', text: 'Bigger' }
+    const c = (await actions.addElementComment('f1', input, 'bob'))!
+    expect(html()).toContain(`<p data-doop-id="${c.elementId}">One</p>`)
+    expect(writes).toEqual(['frame:f1', `comment:${c.id}`])
+    /* it has its id now: the next comment only asks whether it is there */
+    const again = await actions.addElementComment('f1', { elementId: c.elementId, text: 'And bolder' }, 'bob')
+    expect(again!.elementId).toBe(c.elementId)
+    expect(jobsRun()).toEqual(['stampElement', 'holdsElement'])
+  })
+
+  it('is looked for again in a frame that changed meanwhile, and one that is gone leaves its comment on the frame', async () => {
+    const { id } = (await actions.ensureElementId('f1', 'body > p:nth-of-type(1)', 'bob'))!
+    const post = () => actions.addElementComment('f1', { elementId: id, text: 'Bigger', x: 5, y: 6 }, 'bob')
+    meanwhile(() => actions.updateFrame('f1', { html: html().replace('Two', 'Dos') }, user))
+    expect(await post()).toMatchObject({ elementId: id })
+    meanwhile(() => actions.updateFrame('f1', { html: `<h1>None left</h1>${FILLER}` }, user))
+    const c = await post()
+    expect(c).toMatchObject({ frameId: 'f1', x: 5, y: 6 })
+    expect(c!.elementId).toBeUndefined()
+  })
+
+  it('is looked for on a canvas an actor writes too', async () => {
+    const { id } = (await actions.ensureElementId('f1', 'body > p:nth-of-type(1)', 'bob'))!
+    setActorCanvas('c1', true)
+    onTestFinished(() => setActorCanvas('c1', false))
+    const c = await actions.addElementComment('f1', { elementId: id, text: 'Bigger' }, 'bob')
+    expect(c!.elementId).toBe(id)
+    expect(jobsRun().at(-1)).toBe('holdsElement')
+  })
+
+  it('is stamped in the frame as someone left it meanwhile, or not at all where it is gone', async () => {
+    meanwhile(() => actions.updateFrame('f1', { html: `<p>Uno</p>${FILLER}<p>Dos</p>` }, user))
+    const stamped = (await actions.ensureElementId('f1', 'body > p:nth-of-type(2)', 'bob'))!
+    expect(jobsRun()).toEqual(['stampElement', 'stampElement'])
+    expect(html()).toBe(`<p>Uno</p>${FILLER}<p data-doop-id="${stamped.id}">Dos</p>`)
+    meanwhile(() => actions.updateFrame('f1', { html: `<h1>None left</h1>${FILLER}` }, user))
+    const seen = html()
+    expect(await actions.ensureElementId('f1', 'body > p:nth-of-type(1)', 'bob')).toBeUndefined()
+    expect(html()).not.toBe(seen)
+    meanwhile(() => actions.deleteFrame('f1', user))
+    expect(await actions.ensureElementId('f1', 'body > h1', 'bob')).toBeUndefined()
+  })
+
+  it('is stamped once however much else changes on the canvas meanwhile', async () => {
+    meanwhile(() => {
+      canvas.tokens = [{ name: '--ink', type: 'color', value: '#111111', order: 0, updatedAt: 1, updatedBy: 'carol' }]
+      canvas.components = [blankComponent(() => 'cbadge0000', { name: 'Badge', by: 'carol', now: 1 })]
+    })
+    const { id } = (await actions.ensureElementId('f1', 'body > h1', 'bob'))!
+    expect(html()).toContain(`<h1 data-doop-id="${id}">`)
+    expect(jobsRun()).toEqual(['stampElement'])
+  })
+
+  it('has one id for two people who point at it at once', async () => {
+    const [a, b] = await Promise.all([
+      actions.ensureElementId('f1', 'body > p:nth-of-type(1)', 'bob'),
+      actions.ensureElementId('f1', 'body > p:nth-of-type(1)', 'dora'),
+    ])
+    expect(a!.id).toBe(b!.id)
+    expect(html().match(/data-doop-id/g)).toHaveLength(1)
+  })
+
+  it('is stamped by the backfill, a few to a write where the frame is very large', async () => {
+    actions.updateFrame('f1', { html: `<h1>Hi</h1><p>One</p><p>Two</p>${FILLER.repeat(30)}` }, user)
+    const counts = await actions.backfillElementIds(
+      new Map([
+        ['k1', 'body > p:nth-of-type(1)'],
+        ['k2', 'body > p:nth-of-type(2)'],
+        ['k3', 'body > p:nth-of-type(9)'],
+      ]),
+    )
+    expect(counts).toEqual({ stamped: 2, lost: 1, failed: 0 })
+    expect(jobsRun()).toEqual(['stampElements', 'stampElements'])
+    expect(html().slice(0, 200)).toMatch(/<p data-doop-id="\w{6}">One<\/p><p data-doop-id="\w{6}">Two<\/p>/)
   })
 })

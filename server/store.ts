@@ -800,7 +800,21 @@ class Store {
       return
     }
 
-    const snapshot = [...defs]
+    const woken = await this.wakeOnWorker(canvasId, id, stored)
+    if (this.getFrame(id) !== frame || htmlLoaded(frame) || frame.updatedAt !== updatedAt || !woken.current()) return
+    takeWoken(frame, stored, woken)
+    refsHtmlLoaded(frame)
+    // A written-out instance upgraded on read needs saving on local canvases only.
+    if (woken.prepared.upgraded && !isActorCanvas(canvasId)) persist.saveFrame(frame)
+    const canvas = this.canvases.get(canvasId)
+    if (canvas && woken.prepared.view !== undefined) forgetCounts(canvas, id)
+    noteStoredLength(frame, stored)
+  }
+
+  /** Stored HTML read by a worker, as `wakeHtml` reads it here. `current` answers whether every component it looked
+   *  at is still the one it saw. */
+  private async wakeOnWorker(canvasId: string, id: string, stored: string) {
+    const snapshot = [...this.getComponents(canvasId)]
     const withHistory = readsKeptRevisions(stored, snapshot)
     const prepared = await pageFramesPool.run(
       {
@@ -812,27 +826,16 @@ class Store {
       },
       { signal: AbortSignal.timeout(TURN_TIMEOUT_MS) },
     )
-    if (this.getFrame(id) !== frame || htmlLoaded(frame) || frame.updatedAt !== updatedAt) return
-    const current = this.getComponents(canvasId)
-    if (!sameDefinitions(current, snapshot)) {
+    const current = () => {
+      const now = this.getComponents(canvasId)
+      if (sameDefinitions(now, snapshot)) return true
       // A hollow definition can change whether the worker receives history.
-      if (!prepared.lookups || withHistory !== readsKeptRevisions(stored, current)) return
+      if (!prepared.lookups || withHistory !== readsKeptRevisions(stored, now)) return false
       // Replay even missed and nested lookups. Exact id wins over name, so
       // this also covers the id-only lookups for earlier revisions.
-      for (const ref of prepared.lookups) if (findComponent(current, ref) !== findComponent(snapshot, ref)) return
+      return [...prepared.lookups].every((ref) => findComponent(now, ref) === findComponent(snapshot, ref))
     }
-    for (const [reason, componentId] of prepared.notices) reportRender(canvasId, id, reason, componentId)
-    setHtml(frame, prepared.view ?? stored)
-    refsHtmlLoaded(frame)
-    // A written-out instance upgraded on read needs saving on local canvases only.
-    if (prepared.upgraded && !isActorCanvas(canvasId)) persist.saveFrame(frame)
-    const canvas = this.canvases.get(canvasId)
-    if (canvas && prepared.view !== undefined) {
-      forgetCounts(canvas, id)
-      retainCompactRead(frame, stored, prepared.view, snapshot, prepared.verified)
-      if (prepared.map) keepFrameMap(frame, unpackMap(stored, prepared.view, prepared.map, snapshot))
-    }
-    noteStoredLength(frame, stored)
+    return { prepared, snapshot, current }
   }
 
   /** Stored HTML as memory holds it: its component references written out, and instances
@@ -902,7 +905,7 @@ class Store {
     )
     /* a new canvas's seed is in before anything is read: memory then holds what it committed */
     await this.actorCanvasReady(canvasId)
-    const metadataOnly = !pageIds.length && !frameIds.length && env.DOOP_COMPACT_FRAME_STORAGE
+    const metadataOnly = !pageIds.length && !frameIds.length
     const { frames, held, aligned } = await persist.openActorFrames(canvasId, before.frames, wanted, metadataOnly)
     const repair: Frame[] = []
     /* rows not written: no preview is stored either, until a load writes them */
@@ -1078,8 +1081,10 @@ class Store {
 
   /** Opening a cold actor through the ordinary page loader reconciles
    * every out-of-date row. A view read needs only the requested documents.
-   * Return a resolver so a bounded response renders just its prefix. */
-  async frameViewReader(canvas: Canvas, ids: readonly string[]) {
+   * Return a resolver so a bounded response renders just its prefix. An
+   * actor's documents are woken in order until they fill a page (`full`):
+   * `reached` says whether a frame was. */
+  async frameViewReader(canvas: Canvas, ids: readonly string[], full: (frames: readonly Frame[]) => boolean) {
     const canvasId = canvas.id
     const current = (id: string) => {
       const frame = this.getFrame(id)
@@ -1091,7 +1096,7 @@ class Store {
         [],
         ids.filter((id) => current(id)),
       )
-      return { read: current, revision: () => appliedRevision(canvasId) }
+      return { read: current, reached: () => true, revision: () => appliedRevision(canvasId) }
     }
     await this.actorCanvasReady(canvasId)
     const { rows, revision } = await readActorViews(canvasId, ids)
@@ -1099,21 +1104,39 @@ class Store {
       canvasId,
       rows.map((row) => row.html),
     )
-    const byId = new Map(rows.map((row) => [row.id, row]))
-    const read = (id: string) => {
-      const row = byId.get(id)
+    const byId = new Map(rows.filter((row) => row.canvasId === canvasId).map((row) => [row.id, row]))
+    // A regular open or a write completed while the standalone read
+    // waited. Prefer that snapshot, including deletions and streams.
+    const liveIsNewer = (id: string) => {
       const live = current(id)
-      // A regular open or a write completed while the standalone read
-      // waited. Prefer that snapshot, including deletions and streams.
-      if (this.actorsOpen.has(canvasId) || (live && htmlLoaded(live) && (!row || live.updatedAt >= row.updatedAt)))
-        return live
-      if (!row || row.canvasId !== canvasId) return
-      const view = this.wakeHtml(canvasId, row.html, id)
-      const copy = withHtml(row, view)
-      if (row.html !== view) retainCompactRead(copy, row.html, view, canvas.components ?? [])
-      return copy
+      const row = byId.get(id)
+      return this.actorsOpen.has(canvasId) || (!!live && htmlLoaded(live) && (!row || live.updatedAt >= row.updatedAt))
     }
-    return { read, revision: () => (this.actorsOpen.has(canvasId) ? appliedRevision(canvasId) : revision) }
+    const copies = new Map<string, Frame>()
+    const ahead: Frame[] = []
+    for (const id of ids) {
+      if (full(ahead)) break
+      const row = byId.get(id)
+      if (row && !liveIsNewer(id)) copies.set(id, await this.standaloneCopy(row))
+      const frame = copies.get(id) ?? current(id)
+      if (frame) ahead.push(frame)
+    }
+    const read = (id: string) =>
+      liveIsNewer(id) ? current(id) : (copies.get(id) ?? (byId.has(id) ? current(id) : undefined))
+    const reached = (id: string) => liveIsNewer(id) || copies.has(id) || !byId.has(id)
+    return { read, reached, revision: () => (this.actorsOpen.has(canvasId) ? appliedRevision(canvasId) : revision) }
+  }
+
+  /** A frame as its actor stores it, for a reader who does not open the canvas. One whose components changed while a
+   *  worker read it has no HTML: its reader asks again. */
+  private async standaloneCopy(row: Frame): Promise<Frame> {
+    const { id, canvasId, html } = row
+    const copy = withHtml(row, html)
+    if (!needsWaking(html, this.getComponents(canvasId))) return copy
+    const woken = await this.wakeOnWorker(canvasId, id, html)
+    if (woken.current()) takeWoken(copy, html, woken)
+    else unloadHtml(copy)
+    return copy
   }
 
   /** A standalone copy of a frame with its HTML, for a render: from memory
@@ -2469,12 +2492,7 @@ class Store {
       })
     /* an annotation changed nothing anyone sees: the canvas is no more recent for it */
     if (!opts.annotation) this.touchCanvas(c, stamp)
-    if (opts.adopted && !opts.adopted.stored) {
-      /* canvas-actors: in the actor already; only the frame's row here (no html) follows */
-      afterCommit(() => {
-        if (this.getFrame(frame.id) === frame) persist.adoptActorFrame(frame)
-      }, `frame:${frame.id}`)
-    } else if (!opts.adopted) this.saveFrameLater(frame) // debounced: streaming appends land as one write per burst
+    if (!opts.adopted?.stored) this.saveFrameLater(frame) // debounced: streaming appends land as one write per burst
     this.saveCanvasLater(c)
     if (refit) requestHeightFit(frame)
     return frame
@@ -2560,6 +2578,20 @@ class Store {
 }
 
 export const store = new Store()
+
+/** Give the frame the HTML a worker read for it (`wakeOnWorker`). */
+function takeWoken(
+  frame: Frame,
+  stored: string,
+  { prepared, snapshot }: { prepared: ReturnType<typeof preparePageFrame>; snapshot: readonly ComponentDef[] },
+) {
+  const { view, verified, map, notices } = prepared
+  for (const [reason, componentId] of notices) reportRender(frame.canvasId, frame.id, reason, componentId)
+  setHtml(frame, view ?? stored)
+  if (view === undefined) return
+  retainCompactRead(frame, stored, view, snapshot, verified)
+  if (map) keepFrameMap(frame, unpackMap(stored, view, map, snapshot))
+}
 
 /** canvas-actors: a frame's metadata as its actor holds it, over what its row gave
  *  (fillFromActor). Its HTML is taken in awake (`takeStoredHtml`). */

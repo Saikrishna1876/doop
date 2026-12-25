@@ -51,7 +51,8 @@ export interface PreparedEdit {
   icons?: string
 }
 
-function takePrepared(canvasId: string, frameId: string, by: string, { prepared, saved, icons }: PreparedEdit) {
+/** File what the preparation of an edit found and wrote, just before the edit itself. */
+export function takePrepared(canvasId: string, frameId: string, by: string, { prepared, saved, icons }: PreparedEdit) {
   for (const def of saved) store.saveComponent(canvasId, def)
   if (icons) warmHostedIcons(icons)
   recordPrepared(canvasId, frameId, by, prepared)

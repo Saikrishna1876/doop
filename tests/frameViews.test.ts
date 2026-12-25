@@ -9,10 +9,9 @@ import { frameView, viewQuery, viewPage } from '../server/frameViews.ts'
 import { viewMode, type FrameView } from '../shared/frameViews.ts'
 
 it('negotiates only supported views and bounds the number of frame ids', () => {
-  expect(viewMode({ mode: 'source', version: 1 }, true)).toBe('source')
-  expect(viewMode({ mode: 'source', version: 1 }, false)).toBe('fallback')
-  expect(viewMode({ mode: 'composed', version: 1 }, false)).toBe('composed')
-  expect(viewMode({ mode: 'composed', version: 2 }, true)).toBe('fallback')
+  expect(viewMode({ mode: 'source', version: 1 })).toBe('source')
+  expect(viewMode({ mode: 'composed', version: 1 })).toBe('composed')
+  expect(viewMode({ mode: 'composed', version: 2 })).toBe('fallback')
   expect(viewQuery.parse({ frameId: 'one' })).toEqual({ mode: 'composed', version: 1, frameId: ['one'] })
   for (const frameId of ['', [], ['repeated', 'repeated'], Array.from({ length: 33 }, (_, i) => 'f' + i)])
     expect(viewQuery.safeParse({ frameId }).success).toBe(false)
@@ -110,7 +109,7 @@ it.each(['<main>plain</main>', '<main><b data-doop-instance="old">Old</b><i>besi
     const frame = { id: 'f', canvasId: 'c', html, updatedAt: 2, rendered: 3 } as Frame
     const resources = { tokens: [], themes: [], components: [] }
     for (const renderer of ['worker', 'server'] as const) {
-      const mode = viewMode({ mode: 'source', version: 1 }, true)
+      const mode = viewMode({ mode: 'source', version: 1 })
       expect(frameView(frame, resources, mode, false, renderer)).toEqual({
         frameId: 'f',
         html,
@@ -124,7 +123,7 @@ it.each(['<main>plain</main>', '<main><b data-doop-instance="old">Old</b><i>besi
         streaming: true,
         html,
       })
-      const outside = viewMode({ mode: 'source', version: 1 }, false)
+      const outside = viewMode({ mode: 'source', version: 2 })
       expect(frameView(frame, resources, outside, false, renderer)).toMatchObject({
         kind: 'fallback',
         readOnly: true,

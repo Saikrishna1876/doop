@@ -1,8 +1,8 @@
 import type { Page } from 'puppeteer-core'
 import { beforeEach, describe, expect, it } from 'vitest'
-import type { Frame } from '../shared/types'
+import type { Canvas, Frame } from '../shared/types'
 import { findBrowserPath } from '../server/screenshot'
-import { pagePerTest } from './browser'
+import { pagePerTest, waitForFrameZoom } from './browser'
 import { canvasFrame, openCanvasPage } from './canvasPageFixture'
 
 function captureFrameUpdates(page: Page) {
@@ -13,6 +13,12 @@ function captureFrameUpdates(page: Page) {
       updates.push({ path, patch: JSON.parse(request.postData()!) })
   })
   return updates
+}
+
+/** Open the canvas and wait until its frames are sharp: a press made while they are being sharpened can miss them. */
+async function openSharp(page: Page, frames: Frame[], canvas?: Partial<Canvas>) {
+  await openCanvasPage(page, frames, '', canvas)
+  await waitForFrameZoom(page, frames.length)
 }
 
 describe.skipIf(!findBrowserPath())('Design panel drafts', () => {
@@ -27,7 +33,7 @@ describe.skipIf(!findBrowserPath())('Design panel drafts', () => {
     const board = canvasFrame({ id: 'f', name: 'Board', x: 0, y: 0, width: 320, height: 240 })
     board.html =
       '<body><div id="a" style="height:60px;background:red">A</div><div id="b" style="height:80px;background:blue">B</div></body>'
-    await openCanvasPage(page, [board])
+    await openSharp(page, [board])
     await page.click('[data-row-key="f"]')
     await page.click('[data-row-key="f|#a"]')
     const fill = 'input[aria-label="Fill color"]'
@@ -56,7 +62,7 @@ describe.skipIf(!findBrowserPath())('Design panel drafts', () => {
   })
 
   it('commits a width before a middle-button pan and returns shortcuts to the canvas', async () => {
-    await openCanvasPage(page, [canvasFrame({ id: 'one', name: 'One', x: 0, y: 0, width: 200, height: 120 })])
+    await openSharp(page, [canvasFrame({ id: 'one', name: 'One', x: 0, y: 0, width: 200, height: 120 })])
     await page.locator('[data-frame-title]').click()
     const width = 'input[aria-label="Width"]'
     await page.waitForSelector(width)
@@ -76,7 +82,7 @@ describe.skipIf(!findBrowserPath())('Design panel drafts', () => {
   it('keeps the inspector open and saves the width to the original frame when switching frames', async () => {
     const one = canvasFrame({ id: 'one', name: 'One', x: 0, y: 40, width: 200, height: 120 })
     const two = canvasFrame({ id: 'two', name: 'Two', x: 280, y: 40, width: 240, height: 120 })
-    await openCanvasPage(page, [one, two])
+    await openSharp(page, [one, two])
     const title = (name: string) => `div:has(iframe[title="${name}"]) > [data-frame-title]`
     await page.click(title('One'))
     const width = 'input[aria-label="Width"]'
@@ -100,7 +106,7 @@ describe.skipIf(!findBrowserPath())('Design panel drafts', () => {
     async (where) => {
       const one = canvasFrame({ id: 'one', name: 'One', x: 0, y: 40, width: 200, height: 120 })
       const two = canvasFrame({ id: 'two', name: 'Two', x: 280, y: 40, width: 240, height: 120 })
-      await openCanvasPage(page, [one, two])
+      await openSharp(page, [one, two])
       await page.click('[data-row-key="one"]', { count: 2 })
       const rename = '[role="tree"] input'
       await page.waitForSelector(rename)
@@ -120,7 +126,7 @@ describe.skipIf(!findBrowserPath())('Design panel drafts', () => {
 
   it('saves the page background when a frame title closes the Page panel', async () => {
     const frame = canvasFrame({ id: 'f', name: 'Board', x: 0, y: 40, width: 200, height: 120 })
-    await openCanvasPage(page, [frame], '', { pages: [{ id: 'home', name: 'Home' }] })
+    await openSharp(page, [frame], { pages: [{ id: 'home', name: 'Home' }] })
     await page.click('[aria-label="Page settings"]')
     const background = 'input[aria-label="Background"]'
     await page.waitForSelector(background)

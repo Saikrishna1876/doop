@@ -1,7 +1,5 @@
-import { findComponent, USE_TAG } from '../shared/components.ts'
 import { repairEscapedHtml } from '../shared/escapedHtml.ts'
 import { newInlineData, type InlineData, type Surface } from '../shared/inlineData.ts'
-import { nestedRefs } from '../shared/libraryCommands.ts'
 import type { Actor, Canvas, Frame } from '../shared/types.ts'
 import { refusesUnclosed, updateFrame, type PreparedEdit } from './actions/frames.ts'
 import type {
@@ -11,22 +9,18 @@ import type {
   InlineRefusal,
   WriteFrameCommand,
 } from './canvasWrites.ts'
-import { findInLibraries } from './componentLibrary.ts'
-import { writeStoreFor } from './components.ts'
+import { answered } from './frameChange/answers.ts'
 import { changeFrames, type Basis } from './frameChange/change.ts'
 import type { EditInput } from './frameChange/editFrame.ts'
 import type { JobOutput } from './frameChange/jobs.ts'
 import type { Lane } from './frameChange/run.ts'
-import { keepWrittenHtml, loadedHtmlLength } from './frameHtml.ts'
+import { isLarge } from './frameChange/size.ts'
 import { mapAtHand } from './frameMaps.ts'
 import { editAgentFrame, patchFrame } from './framePatch.ts'
 import { frameSnapshots } from './frameSnapshot.ts'
-import { WORKER_THRESHOLD } from './frameThread.ts'
 import { describeInlineData } from './inlineData.ts'
-import { withLibraryAttached } from './libraryAttachment.ts'
 import { store } from './store.ts'
 import { noteCanvas } from './workBudget.ts'
-import { WriteRefusedError } from './writeRefusal.ts'
 
 /**
  * Writes of a frame's whole HTML and find-and-replace edits in it, prepared where they cost least. A small one is
@@ -37,7 +31,7 @@ import { WriteRefusedError } from './writeRefusal.ts'
 
 type Edited = NonNullable<JobOutput<'editFrame'>['edited']>
 /** why an edit was not made: its text was not there to replace, or it adds inline data */
-type Refused = Exclude<Edited, { ok: true } | { refused: string }>
+type Refused = Exclude<Edited, { ok: true }>
 
 interface Rewrite<Result> {
   canvasId: string
@@ -133,7 +127,8 @@ function inlineRefusal(found: readonly InlineData[] | undefined, surface: Surfac
 function rewrite<Result>(write: Rewrite<Result>): Result | Promise<Result> {
   const { canvasId, frame, actor, change } = write
   const canvas = store.getCanvas(canvasId)
-  if (!canvas || !isLarge(canvas, frame, change)) return write.here()
+  const texts = 'find' in change ? [change.find, change.replace] : [change.incoming]
+  if (!canvas || !isLarge(canvas, frame, texts)) return write.here()
   noteCanvas(canvasId)
   /* also throws for a write that must wait for another agent's stream */
   const refuseUnclosed = () => refusesUnclosed(frame?.id ?? '', actor, write.replace === true)
@@ -146,14 +141,9 @@ function rewrite<Result>(write: Rewrite<Result>): Result | Promise<Result> {
     lane: write.lane,
     input: (basis) => editInput(basis, change, actor.name, refuseUnclosed()),
     complete: ({ needs }, input) => needs && answered(input, needs),
-    commit({ edited, prior }, { frame: current }) {
+    commit({ edited }) {
       if (!edited) throw new Error('A frame edit was committed before it was complete')
-      if (!edited.ok) {
-        if ('refused' in edited) throw new WriteRefusedError(edited.refused)
-        return write.refused(edited)
-      }
-      if (current && prior !== undefined) keepWrittenHtml(current, prior)
-      return write.commit(edited)
+      return edited.ok ? write.commit(edited) : write.refused(edited)
     },
     gone: write.gone,
     overtaken: write.overtaken,
@@ -192,42 +182,4 @@ function editInput(
     defs,
     supplies,
   }
-}
-
-type Needs = NonNullable<JobOutput<'editFrame'>['needs']>
-
-/** The input again, with the answers to what the job asked of the rest of the canvas and its libraries. */
-function answered(input: EditInput, { mains, names }: Needs): EditInput {
-  const { canvasId, defs } = input
-  const live = writeStoreFor(canvasId)
-  const homes = new Map(defs.map(({ id, mainFrameId }) => [id, mainFrameId]))
-  const asked = mains.map((id) => [id, live.frameHoldsMain(homes.get(id) ?? '', id)] as const)
-  const known = { ...input, mains: new Map([...(input.mains ?? []), ...asked]) }
-  return names.length ? withLibraryAttached(canvasId, known, names) : known
-}
-
-function isLarge(canvas: Canvas, frame: Frame | undefined, change: EditInput['change']): boolean {
-  if (frame && loadedHtmlLength(frame) >= WORKER_THRESHOLD) return true
-  const texts = 'find' in change ? [change.find, change.replace] : [change.incoming]
-  return texts.some((text) => text.length >= WORKER_THRESHOLD || writtenLength(canvas, text) >= WORKER_THRESHOLD)
-}
-
-const USED = new RegExp(`<${USE_TAG}\\b[^>]*?\\scomponent\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`, 'gi')
-
-/** About how long a text is with its references written out: a few of them can stand for a large document. */
-function writtenLength(canvas: Canvas, text: string): number {
-  const lengths = new Map<string, number>()
-  const lengthOf = (ref: string): number => {
-    const known = lengths.get(ref)
-    if (known !== undefined) return known
-    /* what nests itself is rendered nowhere */
-    lengths.set(ref, 0)
-    const template = (findComponent(canvas.components ?? [], ref) ?? findInLibraries(canvas, ref)[0])?.template ?? ''
-    const length = nestedRefs(template).reduce((sum, nested) => sum + lengthOf(nested), template.length)
-    lengths.set(ref, length)
-    return length
-  }
-  let length = text.length
-  for (const [, double, single, bare] of text.matchAll(USED)) length += lengthOf(double ?? single ?? bare ?? '')
-  return length
 }

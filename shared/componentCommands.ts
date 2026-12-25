@@ -181,6 +181,11 @@ export interface ComponentCommandStore extends FrameWriteStore {
   carryLibraryTokens(defs: readonly ComponentDef[]): void
 }
 
+/** What placing an instance in a frame and changing the ones in it take of the host: that frame alone, so a server
+ *  can run them on a copy of it (server/frameChange/changeInstances.ts). */
+export type InstanceCommandStore = FrameWriteStore &
+  Pick<ComponentCommandStore, 'agent' | 'frame' | 'readHtml' | 'writeFrame' | 'optional'>
+
 /** The ids a command writes under, minted by whoever sent it: definitions and frames in the
  *  order the command makes them, a Components page if it makes one, and the seed of the stream
  *  its element ids and part keys are drawn from (shared/elementId.ts `withIdStream`), so every
@@ -458,7 +463,7 @@ export function requireComponent(store: FrameWriteStore, ref: string): Component
 }
 
 /** A frame of this canvas with its HTML as memory holds it. */
-function requireFrame(store: ComponentCommandStore, frameId: string): Frame {
+function requireFrame(store: InstanceCommandStore, frameId: string): Frame {
   const fields = store.frame(frameId)
   const html = fields && store.readHtml(frameId)
   if (!fields || html === undefined) fail(`no frame ${frameId} on this canvas`)
@@ -1226,7 +1231,7 @@ function useFor(def: ComponentDef, props: Record<string, string> | undefined, in
 
 /** An instance of a component placed in a frame, and its id when that can be read back. */
 export function insertInstanceIn(
-  store: ComponentCommandStore,
+  store: InstanceCommandStore,
   input: InsertInput,
 ): { frame: Frame; instanceId: string } {
   const def = requireComponent(store, input.component)
@@ -1309,7 +1314,7 @@ function validateProps(def: ComponentDef, props: Record<string, string> | undefi
 /** Every instance of one component in this markup cut loose with its look, nested ones and
  *  ones without an id included: the background queue's detach turn (server/componentActions.ts
  *  `detachInFrame`), and `detachComponents` of `change-instances` on any host. */
-export function detachAllOf(html: string, def: ComponentDef): { html: string; count: number } {
+function detachAllOf(html: string, def: ComponentDef): { html: string; count: number } {
   let next = html
   let count = 0
   for (;;) {
@@ -1329,7 +1334,7 @@ export function detachAllOf(html: string, def: ComponentDef): { html: string; co
  *  components in the frame cut loose first, by component (a detach-all's turn), whether or not
  *  it carries an id; `detached` counts them. */
 export function changeInstancesIn(
-  store: ComponentCommandStore,
+  store: InstanceCommandStore,
   frameId: string,
   changes: readonly InstanceChange[],
   detachComponents: readonly string[] = [],
@@ -1353,7 +1358,7 @@ export function changeInstancesIn(
     detached += cut.count
   }
   /* innermost first, a pass at a time: a change inside an instance is read back by the one around it */
-  for (;;) {
+  while (pending.size) {
     const found = findAllMarked(html, DOOP_ATTR.instance).filter((el) => pending.has(attrOf(el.el, DOOP_ATTR.id) ?? ''))
     if (!found.length) break
     // A legacy row can contain two distinct instances with the same ID.

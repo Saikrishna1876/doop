@@ -27,7 +27,8 @@ export function dryRunSettingsFor(canvas: Canvas): DryRunSettings {
 export function browserEditSettingsFor(canvas: Canvas): DryRunSettings {
   return {
     leanFrames: env.DOOP_LEAN_FRAME_STORAGE,
-    compactFrames: env.DOOP_COMPACT_FRAME_STORAGE,
+    /* always so; still sent, since an actor on older code refuses settings without it */
+    compactFrames: true,
     parseMb: env.DOOP_WORK_BUDGET_PARSE_MB,
     parseMs: env.DOOP_WORK_BUDGET_MS,
     fonts: fontsForCanvas(canvas),

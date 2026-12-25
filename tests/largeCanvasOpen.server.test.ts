@@ -4,9 +4,9 @@ import type { Canvas, Frame, ServerMessage } from '../shared/types.ts'
 import { Client, startServer, type Server } from './harness.ts'
 
 /* A canvas whose frames of components are more than the server keeps written out. Whoever is sent
-   it whole, or copies it, gets every frame, and no turn of the event loop writes out more than a
+   it whole, copies it, or renames a token in all of it, gets every frame, and no turn of the event loop writes out more than a
    few of them: the harness makes that an error (DOOP_WRITE_OUT_GUARD, server/writeOutGuard.ts), so
-   a pass that does fails the join, the page or the copy here. */
+   a pass that does fails the join, the page, the copy or the rename here. */
 
 const FRAMES = 54
 
@@ -27,7 +27,7 @@ beforeAll(async () => {
   await component('Row', `<section>${'<doop-use component="Cell"></doop-use>'.repeat(8)}</section>`)
   const rows = '<doop-use component="Row"></doop-use>'.repeat(190)
   const make = async (n: number) => {
-    const html = `<!doctype html><html><head></head><body><p>frame ${n}</p>${rows}</body></html>`
+    const html = `<!doctype html><html><head><style>p{color:var(--ink)}</style></head><body><p>frame ${n}</p>${rows}</body></html>`
     const made = await owner.post(`/api/canvases/${canvas.id}/frames`, { name: `Screen ${n}`, html })
     expect(made.status).toBe(200)
     return (await made.json()) as Frame
@@ -104,4 +104,15 @@ it('copies its page and the whole canvas', async () => {
   const copy = (await (await owner.get(`/api/canvases/${((await copied.json()) as Canvas).id}`)).json()) as Canvas
   const words = copy.frames.map(({ html }) => /<p>(frame \d+)<\/p>/.exec(html)?.[1])
   expect(new Set(words.filter(Boolean))).toEqual(new Set(frames.map((_, n) => `frame ${n}`)))
+}, 60_000)
+
+it('renames a token in every frame', async () => {
+  const ink = { name: '--ink', type: 'color', value: '#111111' }
+  expect((await owner.post(`/api/canvases/${canvas.id}/tokens`, { tokens: [ink] })).status).toBe(200)
+  const renamed = await owner.put(`/api/canvases/${canvas.id}/tokens/--ink`, { newName: '--text' })
+  expect(renamed.status, await renamed.text()).toBe(200)
+  const now = (await (await owner.get(`/api/canvases/${canvas.id}`)).json()) as Canvas
+  expectWhole(now.frames)
+  for (const { html } of now.frames.filter(({ id }) => frames.some((frame) => frame.id === id)))
+    expect(html).toContain('p{color:var(--text)}')
 }, 60_000)

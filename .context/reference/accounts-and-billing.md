@@ -148,8 +148,7 @@ page: [INDEX.md](INDEX.md).
   prune deletes expired refresh tokens and expired access tokens but keeps the newest access
   token per user and client, since `allowance.ts` reads any row as proof an agent once connected.
   Tests: `mcpConsent.server.test.ts`, `mcpConnections.server.test.ts`, `mcpTokens.test.ts`,
-  `mcpOAuthAliases.server.test.ts`, `mcpOAuthPaths.fast.test.ts`, `mcpLoginPage.server.test.ts`,
-  `oauthProviderMigration.server.test.ts` (a 1.6 database booted on this version).
+  `mcpOAuthAliases.server.test.ts`, `mcpOAuthPaths.fast.test.ts`, `mcpLoginPage.server.test.ts`.
 - Reading a failed auth call (`src/lib/authError.ts`): only our own API sends a string
   `error.code`, so `authErrorCode` is what `AuthPage.tsx` matches on and `authErrorMessage`
   is what it shows. A reverse proxy may return its own error body when it cannot reach the

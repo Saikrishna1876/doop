@@ -1,12 +1,11 @@
 import { setEngineParsers } from '../shared/componentEngine.ts'
 import type { ComponentDef } from '../shared/components.ts'
 import { tracedMap } from '../shared/frameLift.ts'
-import { packMap } from '../shared/frameMap.ts'
 import { readStored, type WakeNotice, type WakeTrace } from '../shared/frameWake.ts'
 import { parseBudget, type ParseLimits } from '../shared/parseBudget.ts'
 import { verifyCompactRead } from './compactResident.ts'
 import { WORKER_THRESHOLD } from './frameThread.ts'
-import { viewDigest } from './viewDigest.ts'
+import { packWithDigest } from './viewDigest.ts'
 
 type Input = { canvasId: string; id: string; stored: string; defs: readonly ComponentDef[]; limits: ParseLimits }
 const budget = parseBudget()
@@ -47,6 +46,5 @@ export default function prepare({ canvasId, id, stored, defs, limits }: Input) {
   /* a small frame rests as its source alone (server/compactResident.ts) */
   const whole = view.length >= WORKER_THRESHOLD && !upgraded && !lost && failure === undefined
   const map = whole ? tracedMap(stored, view, trace) : undefined
-  const packed = map && packMap(map, defs)
-  return { view, verified, upgraded, notices, lookups, map: packed && { ...packed, digest: viewDigest(view) } }
+  return { view, verified, upgraded, notices, lookups, map: map && packWithDigest(map, view, defs) }
 }

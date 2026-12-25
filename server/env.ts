@@ -185,12 +185,6 @@ const schema = {
      Reads compose either way (server/frameCompose.ts). To be removed once lean storage
      has run in production */
   DOOP_LEAN_FRAME_STORAGE: bool({ default: true }),
-  /* temporary kill switch: false stores every frame with its component instances written
-     out in full again, as before compact storage, so a change to a component's markup
-     rewrites the loaded frames using it. Reads expand either way, whatever mix of the two
-     forms the database holds (server/frameRest.ts). To be removed once compact storage
-     has run in production */
-  DOOP_COMPACT_FRAME_STORAGE: bool({ default: true }),
   /* for tests: serve POST /test/settle-writes, so a test awaits the database writes the
      server has waiting instead of sleeping past their debounce, shut down on a `shutdown`
      message over an IPC channel the way SIGTERM shuts it down, and, outside production,

@@ -42,6 +42,8 @@ export interface WrittenFrames {
   /** The frame as it is now, with its HTML on it however often that is read: as written out ahead,
    *  or written out here where the frame has changed since. */
   whole: <F extends WireFrame>(frame: F) => F
+  /** Does `whole` have the frame's HTML without writing it out here? */
+  ready: (frame: Frame) => boolean
   /** by frame id, for a later call to go on from */
   entries: ReadonlyMap<string, Written>
 }
@@ -62,12 +64,16 @@ export async function writtenFrames(
   const behind = () =>
     select().filter((frame) => rendersOnRead(frame) && entries.get(frame.id)?.version !== htmlKey(frame))
   if (behind().length) await catchUp(canvasId, entries, behind, stopped)
+  const written = (frame: Frame) => {
+    const entry = entries.get(frame.id)
+    return entry?.version === htmlKey(frame) ? entry.html : undefined
+  }
   return {
     entries,
+    ready: (frame) => !rendersOnRead(frame) || written(frame) !== undefined,
     whole: <F extends WireFrame>(frame: F): F => {
       if (!rendersOnRead(frame)) return frame
-      const entry = entries.get(frame.id)
-      const current = entry?.version === htmlKey(frame as unknown as Frame) ? entry.html : undefined
+      const current = written(frame as unknown as Frame)
       return withHtml(frame as unknown as Frame, current ?? frame.html!) as unknown as F
     },
   }

@@ -535,48 +535,6 @@ describe.skipIf(!!sqliteUnavailable)('a component command run by the server and 
     })
   })
 
-  it('keeps the legacy nested override checks in sync for expanded storage', async ({ onTestFinished }) => {
-    stubEnv('DOOP_COMPACT_FRAME_STORAGE', 'false')
-    onTestFinished(unstubAllEnvs)
-    const nesting = store.createCanvas('nested part override', 'ada')
-    createComponentFromHtml(nesting.id, { name: 'Button', html: '<button class="btn">Go</button>' }, human)
-    const card = createComponentFromHtml(
-      nesting.id,
-      { name: 'Card', html: '<article class="card"><h3>Plans</h3><doop-use component="Button"></doop-use></article>' },
-      human,
-    ).component
-    const frameId = actions.createFrame(
-      nesting.id,
-      { name: 'Screen', html: page('<main><doop-use component="Card" id="card01"></doop-use></main>') },
-      human,
-    )!.id
-    await propagation.whenIdle()
-    const buttonKey = /<doop-use[^>]*data-doop-part="([a-z]+)"/.exec(card.template)![1]!
-    const changes = [
-      {
-        instanceId: 'card01',
-        overrides: { [buttonKey]: { attrs: { 'data-doop-on': 'click', 'data-doop-action': 'back' } } },
-      },
-    ]
-    const run = await bothHosts(
-      { type: 'change-instances', frameId, changes, by: human.name, libraryChecked: true },
-      { type: 'change-instances', frameId, changes, actor: human },
-      nesting.id,
-    )
-    expectSameWrites(run, nesting.id)
-    expect(frameOf(frameId).html).toMatch(/<button class="btn"[^>]*data-doop-action="back"/)
-    expect(run.rows.get(frameId)!.html).toContain('data-doop-action')
-
-    const text = [{ instanceId: 'card01', overrides: { [buttonKey]: { text: 'Hi' } } }]
-    const refused = await bothHosts(
-      { type: 'change-instances', frameId, changes: text, by: human.name, libraryChecked: true },
-      { type: 'change-instances', frameId, changes: text, actor: human },
-      nesting.id,
-    )
-    expect(refused.server).toBeInstanceOf(ComponentError)
-    expect((refused.actor as Error).message).toBe((refused.server as Error).message)
-  })
-
   it('makes several components, each its own unit: one nesting nothing is refused and leaves nothing', async () => {
     const entries = [
       { name: 'Pill', html: '<span class="pill">On</span>' },
@@ -861,8 +819,7 @@ describe.skipIf(!!sqliteUnavailable)('a component command run by the server and 
     expect(defs().find((def) => def.id === 'cpill00001')!.mainFrameId).toBe('pillagain1')
   })
 
-  it('writes the same where frames are stored written out and with their blocks', async () => {
-    stubEnv('DOOP_COMPACT_FRAME_STORAGE', 'false')
+  it('writes the same where frames are stored with their blocks', async () => {
     stubEnv('DOOP_LEAN_FRAME_STORAGE', 'false')
     try {
       const ids = { components: ['cflag00001'], frames: ['flagmain01'] }
@@ -883,7 +840,7 @@ describe.skipIf(!!sqliteUnavailable)('a component command run by the server and 
         { type: 'insert-instance', input, actor: human },
       )
       expectSameWrites(placed)
-      expect(placed.rows.get(screen)!.html).toContain('data-doop-instance="cflag00001"')
+      expect(placed.rows.get(screen)!.html).toContain('<doop-use component="cflag00001"')
     } finally {
       unstubAllEnvs()
     }

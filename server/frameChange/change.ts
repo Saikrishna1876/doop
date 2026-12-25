@@ -5,11 +5,12 @@ import type { Canvas, Frame } from '../../shared/types.ts'
 import { isActorCanvas } from '../actorCanvasRegistry.ts'
 import { sameDefinitions } from '../actorRender.ts'
 import { canvasSupplies } from '../canvasFaces.ts'
-import { htmlKey } from '../frameHtml.ts'
+import { htmlKey, keepWrittenHtml } from '../frameHtml.ts'
 import { RetryLaterError } from '../retryLater.ts'
 import { store } from '../store.ts'
 import { chargeWorkerWork, currentOperation, noteCanvas, WorkBudgetError } from '../workBudget.ts'
-import type { WorkerReply } from '../workerOperation.ts'
+import type { FrameTurn } from '../propagation.ts'
+import { workerError, type WorkerReply } from '../workerOperation.ts'
 import type { JobInput, JobName, JobOutput } from './jobs.ts'
 import { runJob, type Lane } from './run.ts'
 
@@ -36,9 +37,15 @@ export interface FrameChange<Name extends JobName, Result> {
   commit: (output: JobOutput<Name>, basis: Basis) => Result
   /** the frame or its canvas was deleted: there is nothing left to change */
   gone: () => Result
+  /** The job reads the frame alone, so a change to the canvas's components, tokens or fonts does not overtake it */
+  frameAlone?: boolean
+  /** `commit` writes nothing: also for a canvas whose actor does its writing */
+  readOnly?: boolean
   /** Something changed meanwhile, so the work is done again from how things are now. Throws where the change must
    *  not be made any more. */
   overtaken?: () => void
+  /** the background queue's turn this is, which can end before the work does: nothing is written then */
+  turn?: FrameTurn
 }
 
 /** A canvas kept changing faster than a change to it could be worked out. Nothing was written. */
@@ -62,30 +69,48 @@ export async function changeFrames<Name extends JobName, Result>(change: FrameCh
     const basis = basisOf(canvasId, frameId)
     if (!basis) return change.gone()
     if (attempt === ATTEMPTS) throw new CanvasBusyError()
-    const stands = watch(basis)
+    const stands = watch(basis, change.frameAlone)
     const output = await workOut(change, change.input(basis))
-    if (isActorCanvas(canvasId) || store.canvasIfLoaded(canvasId)?.frameStore === 'actor')
+    change.turn?.signal.throwIfAborted()
+    if (!change.readOnly && (isActorCanvas(canvasId) || store.canvasIfLoaded(canvasId)?.frameStore === 'actor'))
       throw new Error(`Canvas ${canvasId} moved to an actor while a change to it was worked out`)
-    if (stands()) return change.commit(output, basis)
+    if (stands()) {
+      const prior = priorOf(output)
+      if (basis.frame && prior !== undefined) keepWrittenHtml(basis.frame, prior)
+      return change.commit(output, basis)
+    }
     change.overtaken?.()
   }
 }
 
 async function workOut<Name extends JobName>(
-  { canvasId, job, lane, complete }: Pick<FrameChange<Name, unknown>, 'canvasId' | 'job' | 'lane' | 'complete'>,
+  change: Pick<FrameChange<Name, unknown>, 'canvasId' | 'job' | 'lane' | 'complete' | 'turn'>,
   input: JobInput<Name>,
 ): Promise<JobOutput<Name>> {
-  const output = outputOf(await runJob(job, input, lane), canvasId)
-  const completed = complete?.(output, input)
-  return completed ? workOut({ canvasId, job, lane, complete }, completed) : output
+  const output = await jobOutput(change.canvasId, change.job, input, change.lane, change.turn)
+  const completed = change.complete?.(output, input)
+  return completed ? workOut(change, completed) : output
 }
 
-/** A worker's answer, its work charged to the operation in progress. */
-function outputOf<Output>(reply: WorkerReply<Output>, canvasId: string): Output {
+/** What a job answers, its work charged to the operation in progress. By itself, for work that changes nothing. */
+export async function jobOutput<Name extends JobName>(
+  canvasId: string,
+  job: Name,
+  input: JobInput<Name>,
+  lane: Lane,
+  turn?: FrameTurn,
+): Promise<JobOutput<Name>> {
+  const reply: WorkerReply<JobOutput<Name>> = await runJob(job, input, lane, turn)
   chargeWorkerWork(reply)
   if (reply.ok) return reply.output
   if (reply.reason) throw new WorkBudgetError(currentOperation()?.name ?? 'change a frame', canvasId, reply.reason)
-  throw new Error(reply.message)
+  throw workerError(reply)
+}
+
+/** The frame before the change, where the job had to write it out (`writtenOut`, server/workerDocument.ts). */
+function priorOf(output: unknown): string | undefined {
+  const { prior } = Object(output) as { prior?: string }
+  return prior
 }
 
 function basisOf(canvasId: string, frameId: string | undefined): Basis | undefined {
@@ -97,13 +122,13 @@ function basisOf(canvasId: string, frameId: string | undefined): Basis | undefin
 }
 
 /** Remembers how things are now, and says later whether they still are. */
-function watch({ canvas, frame, defs, supplies }: Basis): () => boolean {
+function watch({ canvas, frame, defs, supplies }: Basis, frameAlone = false): () => boolean {
   const version = frame && versionOf(frame)
   return () =>
     store.canvasIfLoaded(canvas.id) === canvas &&
     (!frame || (store.getFrame(frame.id) === frame && isDeepStrictEqual(versionOf(frame), version))) &&
-    sameDefinitions(canvas.components ?? [], defs) &&
-    isDeepStrictEqual(canvasSupplies(canvas), supplies)
+    (frameAlone ||
+      (sameDefinitions(canvas.components ?? [], defs) && isDeepStrictEqual(canvasSupplies(canvas), supplies)))
 }
 
 /** Its HTML too: a component change renders a frame again without moving its stamp. */

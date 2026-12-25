@@ -1,4 +1,3 @@
-import { stubEnv, unstubAllEnvs } from './envStub.ts'
 import { describe, expect, it, vi } from 'vitest'
 import type { Actor } from '../shared/types'
 
@@ -285,9 +284,7 @@ describe('an agent write that leaves a <doop-use> open (#528)', () => {
     expect(html).not.toMatch(/<doop-use[\s/>]/)
   })
 
-  it('refuses a component whose template leaves a <doop-use> open, made or updated, and an override', async ({
-    onTestFinished,
-  }) => {
+  it('refuses a component whose template leaves a <doop-use> open, made or updated, and an override', async () => {
     const canvasId = await canvasWith({ Card: '<article class="card"><div data-doop-slot="body"></div></article>' })
     const context = {
       canvas: store.getCanvas(canvasId)!,
@@ -364,10 +361,6 @@ describe('an agent write that leaves a <doop-use> open (#528)', () => {
         context,
       )
     expect(await change()).toMatchObject({ ok: false, error: expect.stringContaining('named slot') })
-    expect(store.getFrame(frame.id)!.html).toBe(before)
-    stubEnv('DOOP_COMPACT_FRAME_STORAGE', 'false')
-    onTestFinished(unstubAllEnvs)
-    expect(await change()).toMatchObject({ ok: false, error: expect.stringContaining('Saved, it would be placed') })
     expect(store.getFrame(frame.id)!.html).toBe(before)
     expect(store.getComponents(canvasId).find((component) => component.name === 'Closed')!.template).toBe(
       closed.template,

@@ -181,10 +181,11 @@ export function keepWrittenHtml(frame: Frame, html: string) {
 }
 
 /** Let go of the HTML of a loaded frame that `render` writes out again to the character. Answers
- *  what reads it from now on: the frame's `html`, and its map. */
+ *  what reads it from now on: the frame's `html`, and its map. The frame shows what it did, so it keeps
+ *  its version: work under way on it stands. */
 export function setRenderedHtml(frame: Frame, html: string, render: () => string): () => string {
+  const key = htmlKey(frame)
   forgetView(frame)
-  const key = Symbol()
   keepView(key, html)
   const get = () => largeViews.read(key, () => noteWriteOut(render(), currentOperation()?.name))
   largeReaders.set(get, { key, overview: htmlOverview(html), instances: instanceCounts(html) })

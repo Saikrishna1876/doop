@@ -794,7 +794,7 @@ export async function runResidentTool(
         const elementId = typeof raw.element_id === 'string' ? raw.element_id : undefined
         const selector = typeof raw.selector === 'string' ? raw.selector : undefined
         if (!elementId === !selector) return fail('pass exactly one of element_id or selector')
-        const result = layerExport(f, elementId ? { elementId } : { selector: selector! }, {
+        const result = await layerExport(f, elementId ? { elementId } : { selector: selector! }, {
           format: raw.format === 'jpg' ? 'jpg' : 'png',
           quality: typeof raw.quality === 'number' ? Math.min(100, Math.max(1, raw.quality)) : undefined,
           scale: typeof raw.scale === 'number' ? raw.scale : undefined,

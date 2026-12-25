@@ -29,10 +29,7 @@ import {
   createComponentFromHtml,
   createComponents,
   deleteComponent,
-  changeInstances,
   editFrameHtml,
-  insertInstance,
-  instancesIn,
   restoreComponent,
   restoreComponentVersion,
   updateComponent,
@@ -46,10 +43,12 @@ import {
   type UpdateInput,
   /* the background queue's frames, and detaching */
   detachAllInstances,
-  detachInFrame,
 } from './componentActions.ts'
 import { canvasPages } from '../shared/pages.ts'
 import { createWithWorker, editWithWorker, saveWithWorker, type SavedFrame } from './frameEdit.ts'
+import { changeWithWorker, detachWithWorker, insertWithWorker } from './frameInstances.ts'
+import { restoreWithWorker } from './frameRestore.ts'
+import { appendWithWorker, settleWithWorker, type InlineChunk } from './frameStream.ts'
 import { inOrder, writesAhead } from './frameChange/order.ts'
 import { frameAssets, INLINE_REFUSAL } from './frameAssets.ts'
 import { WriteRefusedError } from './writeRefusal.ts'
@@ -213,7 +212,7 @@ export type DeleteFrameCommand = {
   ifUpdatedAt?: number
 }
 
-/** A frame put back to one of its recorded versions (actions.restoreFrameVersion). */
+/** A frame put back to one of its recorded versions (server/frameRestore.ts). */
 export type RestoreVersionCommand = {
   type: 'restore-version'
   frameId: string
@@ -401,6 +400,7 @@ export type PropagateFrameCommand = {
  *  deferred until its stream closes. */
 export type DetachFrameCommand = {
   type: 'detach-frame'
+  turn?: propagation.FrameTurn
   frameId: string
   componentIds: string[]
   actor: Actor
@@ -689,23 +689,11 @@ const local = {
       ...viewIf(command.view, canvasId, created.component, [input.frameId]),
     }
   },
-  'insert-instance': (canvasId, command) => insertInstance(canvasId, command.input, command.actor, seeded(command.ids)),
-  'change-instances': (canvasId, command) => {
-    const changed = changeInstances(
-      canvasId,
-      command.frameId,
-      command.changes,
-      command.actor,
-      seeded(command.ids),
-      command.detachComponents,
-    )
-    /* the change is in: reading the instances back is a courtesy the budget may not cover (and
-       undefined, so left out of an answer, unless asked for) */
-    return { ...changed, instances: command.view ? optional(() => instancesIn(changed.frame)) : undefined }
-  },
+  'insert-instance': (canvasId, command) => insertWithWorker(canvasId, { ...command, ids: seeded(command.ids) }),
+  'change-instances': (canvasId, command) => changeWithWorker(canvasId, { ...command, ids: seeded(command.ids) }),
   'propagate-frame': (canvasId, command) =>
     actions.propagateIntoFrame(canvasId, command.frameId, command.componentIds, command.actor, command.turn),
-  'detach-frame': (canvasId, command) => detachInFrame(canvasId, command.frameId, command.componentIds, command.actor),
+  'detach-frame': detachWithWorker,
   'detach-instances': (canvasId, command) => {
     const queued = detachAllInstances(canvasId, command.component, command.actor)
     if (!command.frames) return { ...queued, touched: undefined }
@@ -736,7 +724,8 @@ const local = {
   },
   'write-frame': (canvasId, command) => saveLocally(canvasId, command),
   'append-frame-html': (_canvasId, command) => appendLocally(command),
-  'settle-stream': (_canvasId, command) => actions.settleStream(command.frameId, command.lastActivity),
+  'settle-stream': (_canvasId, command) =>
+    settleWithWorker(command, () => actions.settleStream(command.frameId, command.lastActivity)),
   'close-stream': (_canvasId, command) => actions.closeStream(command.frameId, command.lastActivity),
   /* the tokens are read in the same step as the write, so no other write can come between */
   'create-tokens': (canvasId, command) =>
@@ -775,8 +764,7 @@ const local = {
   'agent-approval': (_canvasId, command) =>
     actions.agentSetFrameApproval(command.frameId, command.status, command.user, command.actor),
   'delete-frame': (_canvasId, command) => actions.deleteFrame(command.frameId, command.actor),
-  'restore-version': (_canvasId, command) =>
-    actions.restoreFrameVersion(command.frameId, command.versionId, command.actor),
+  'restore-version': (_canvasId, command) => restoreWithWorker(command),
   'stamp-element-id': (_canvasId, command) =>
     actions.ensureElementId(command.frameId, command.selector, command.by, command.like, command.elementId),
   'stamp-element-ids': (_canvasId, command) => actions.stampElementIds(command.frameId, command.selectors, command.ids),
@@ -806,8 +794,6 @@ export type CanvasWriteResult<C extends CanvasWrite> =
  * into a different operation on retry. */
 export async function runPropertyWrite(frame: Frame, input: unknown, actor: Actor, principal: string) {
   const { canvasId } = frame
-  if (!env.DOOP_COMPACT_FRAME_STORAGE)
-    return { kind: 'unsupported', reason: 'Direct property edits are disabled.' } as const
   /* a whole save that came first may still be on a worker */
   await writesAhead(frame)
   const revisions = store.revisionsGate(canvasId)
@@ -889,6 +875,8 @@ const WRITES_HTML: ReadonlySet<CanvasWrite['type']> = new Set([
   'write-frame',
   'edit-frame-html',
   'append-frame-html',
+  'settle-stream',
+  'close-stream',
   'change-instances',
   'restore-version',
   'stamp-element-id',
@@ -962,7 +950,7 @@ function checkComponentFiles(canvasId: string, command: CanvasWrite) {
  *  at `ifUpdatedAt`. A frame that is not there is the handler's to answer, as before. */
 function checkCommand(canvasId: string, command: CanvasWrite) {
   checkComponentFiles(canvasId, command)
-  if (command.type === 'change-instances' && env.DOOP_COMPACT_FRAME_STORAGE) {
+  if (command.type === 'change-instances') {
     if (!env.isProduction && env.DOOP_TEST_HOOKS && env.DOOP_TEST_COMPONENT_CUTOVER)
       throw new ComponentError('Use a guarded component command. Read the frame and inspect its instances again.')
     if (command.changes.some((change) => change?.overrides !== undefined))
@@ -1116,7 +1104,16 @@ function heldOf(frame: Frame, surface: Surface): Existing {
 }
 
 /** A stream's chunk: the inline-data check the MCP tool made, then the append. */
-function appendLocally(command: AppendFrameHtmlCommand): AppendFrameHtmlResult {
+function appendLocally(command: AppendFrameHtmlCommand): AppendFrameHtmlResult | Promise<AppendFrameHtmlResult> {
+  const frame = store.getFrame(command.frameId)
+  if (!frame) return { ok: false, missing: true }
+  return appendWithWorker(frame, command, {
+    here: () => appendInline(command),
+    refused: (found) => chunkRefusal(found, command.inline),
+  })
+}
+
+function appendInline(command: AppendFrameHtmlCommand): AppendFrameHtmlResult {
   const current = store.getFrame(command.frameId)
   if (!current) return { ok: false, missing: true }
   /* the submitted text, joined to the end of its stream so far (shared/streamCommands.ts) */
@@ -1125,19 +1122,23 @@ function appendLocally(command: AppendFrameHtmlCommand): AppendFrameHtmlResult {
     stream: actions.streamState(command.frameId),
     html: current.html,
   })
-  if (found && !command.inline) throw new WriteRefusedError(INLINE_REFUSAL)
-  const refusal = found && describeInlineData(found.found, command.inline)
-  /* refused only for what it completes: the earlier pieces are in the frame already */
-  const inline =
-    refusal && found.completes
-      ? `${refusal.replace('Refused, nothing was written:', 'Refused, this chunk was not written:')}\nThe size above counts what your earlier chunks sent too: the start of that block is already in the frame. Begin the frame again (start=true) and stream it without the block.`
-      : refusal
-  if (inline) return { ok: false, inline }
+  if (found) return chunkRefusal(found, command.inline)
   const frame = actions.appendFrameHtml(command.frameId, command.chunk, command.actor, {
     ...(command.start !== undefined ? { start: command.start } : {}),
     ...(command.done !== undefined ? { done: command.done } : {}),
   })
   return frame ? { ok: true, frame } : { ok: false, missing: true }
+}
+
+function chunkRefusal({ found, completes }: InlineChunk, surface: Surface | undefined): InlineRefusal {
+  const refusal = surface && describeInlineData(found, surface)
+  if (!refusal) throw new WriteRefusedError(INLINE_REFUSAL)
+  if (!completes) return { ok: false, inline: refusal }
+  /* refused only for what it completes: the earlier pieces are in the frame already */
+  return {
+    ok: false,
+    inline: `${refusal.replace('Refused, nothing was written:', 'Refused, this chunk was not written:')}\nThe size above counts what your earlier chunks sent too: the start of that block is already in the frame. Begin the frame again (start=true) and stream it without the block.`,
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -1342,6 +1343,6 @@ export function wireCanvasWrites() {
 propagation.routeFrameTask('propagate', (canvasId, frameId, componentIds, actor, turn) =>
   runCanvasWrite(canvasId, { type: 'propagate-frame', frameId, componentIds, actor, turn }),
 )
-propagation.routeFrameTask('detach', (canvasId, frameId, componentIds, actor) =>
-  runCanvasWrite(canvasId, { type: 'detach-frame', frameId, componentIds, actor }),
+propagation.routeFrameTask('detach', (canvasId, frameId, componentIds, actor, turn) =>
+  runCanvasWrite(canvasId, { type: 'detach-frame', frameId, componentIds, actor, turn }),
 )

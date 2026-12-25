@@ -96,7 +96,7 @@ export function outlineToFile(
   if (filed?.length === lengthOf(text)) return filed
   if (!defs && NAMES_COMPONENT.test(text)) return undefined
   try {
-    /* its own work: the edit that caused the save has been answered (persist.ts `atRest`) */
+    /* its own work: the edit that caused the save has been answered (db/writes/restingHtml.ts `atRest`) */
     return runOperation('describe frame', frame.canvasId, () => outlineIn(text, defs ?? []))
   } catch (error) {
     console.error('[db] what a frame uses could not be read from its HTML', frame.id, error)

@@ -158,6 +158,27 @@ page: [INDEX.md](INDEX.md).
   The job matches, checks inline data, refuses an open `<doop-use>` from an agent and prepares the write. What
   it lacks it asks for (`needs`) and is run again with: components from the workspace library, and whether a main
   still stands in another frame, read from that frame's own text (`holdsMain`, `server/storedText.ts`).
+  A stream into a large frame takes the same way (`server/frameStream.ts`, job `server/frameChange/streamFrame.ts`):
+  each chunk, the last one and the settling of an idle stream are worked out in the job by the rules of
+  `shared/streamCommands.ts`, and filed by `actions.commitStreamStep`; the small ones are worked out on the request
+  thread. A chunk that is refused, or answered busy, leaves the stream open for the same chunk to come again
+  (`chunkComesAgain`). A chunk that arrives while its idle stream settles waits for that.
+  Restoring a version of a large frame, or a large version, and showing one before it is restored are jobs too
+  (`server/frameRestore.ts`, `server/frameChange/restoreFrame.ts`; tests in `restoreVersions.test.ts`).
+  Instances placed in a large frame, changed there, or cut loose from their component are jobs too
+  (`server/frameInstances.ts`, `server/frameChange/changeInstances.ts`): they run the command of
+  `shared/componentCommands.ts` on the job's copy of the canvas. A frame whose turn in the detach queue was overtaken
+  by another write has its turn again later. Tests in `frameInstances.test.ts`.
+  An element's id is stamped into a large frame, or looked for in one, by a job too (`server/actions/annotations.ts`,
+  `server/frameElement.ts`, `server/frameChange/stampElement.ts`): for a comment, a link to an element, a layer export
+  and the boot backfill, which sends a large frame's comments a few at a time. A job that had to write the frame out
+  answers its HTML as `prior`, and `changeFrames` keeps it for whoever reads the frame next.
+  A job that reads the frame alone is not worked out again when the rest of the canvas changes (`frameAlone`), and a
+  frame that lets go of its HTML for its source keeps its version (`setRenderedHtml`, `server/frameHtml.ts`).
+  Jobs that prepare a document share one private copy of the canvas (`server/frameChange/canvasCopy.ts`) and one
+  way to answer what it lacks (`answers.ts`); `size.ts` says which frames are large. A refusal made in a job
+  (`ComponentError`, `WriteRefusedError`) reaches the caller as the same error (`REFUSALS`,
+  `server/workerOperation.ts`).
   Local browser saves (frame PATCH with HTML, marked `browser` on `write-frame`) have a separate worker, so a
   burst of agent saves cannot delay typing. The writes of a frame's HTML land in the order they came
   (`server/frameChange/order.ts`): a small edit, a stream's chunk or an inserted instance waits for the whole save

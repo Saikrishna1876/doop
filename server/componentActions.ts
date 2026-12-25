@@ -24,23 +24,16 @@ import {
   type UpdateInput,
   type UpdateResult,
 } from '../shared/componentCommands.ts'
-import { describeInstance, type AgentInstance } from '../shared/agentFrame.ts'
+import { describeInstances, type AgentInstance } from '../shared/agentFrame.ts'
 import { editInForms, frameForms, type FrameEdit, type FrameForms } from '../shared/frameCommands.ts'
 import type { Actor, Canvas, Frame } from '../shared/types.ts'
 import { decodeQuotes, familyKey, fontFaceRule, usesFamily, type CustomFont } from '../shared/fonts.ts'
 import { fontsForCanvas } from './fonts.ts'
 import * as actions from './actions.ts'
-import { contextFor, referencesComponent, writeStoreFor } from './components.ts'
+import { contextFor, writeStoreFor } from './components.ts'
 import { componentStoreFor } from './componentCommandStore.ts'
 import { withIdStream } from '../shared/elementId.ts'
-import {
-  compactDocument,
-  findMarked,
-  tagBalance,
-  BALANCED_TAGS,
-  type BalancedTag,
-  type TagCount,
-} from './componentEngine.ts'
+import { compactDocument, tagBalance, BALANCED_TAGS, type BalancedTag, type TagCount } from './componentEngine.ts'
 import {
   findInLibraries,
   libraryOrigin,
@@ -62,12 +55,12 @@ import * as propagation from './propagation.ts'
 import { WorkBudgetError } from './workBudget.ts'
 import { afterCommit, atomic } from './journal.ts'
 import { NOT_PLACED, placementsOf } from './componentPlacements.ts'
-import { usageOf } from './componentUsage.ts'
+import { instancesOf, usageOf } from './componentUsage.ts'
+import { RetryLaterError } from './retryLater.ts'
 import { store } from './store.ts'
 import { sourceHtml } from './frameCompose.ts'
 import { readAgentFrame } from './framePatch.ts'
 import { mayPublishLibrary } from './workspaces.ts'
-import { DOOP_ATTR } from '../shared/doopAttrs.ts'
 
 /**
  * What a person or an agent can do with components. Each operation ends in an
@@ -380,9 +373,7 @@ function netWords(net: number): string {
 /** Every instance in a frame: what each is, its props, what it overrides. */
 export function instancesIn(frame: Frame): readonly AgentInstance[] {
   const read = readAgentFrame(frame)
-  if (read) return read.instances
-  const ctx = contextFor(frame.canvasId)
-  return findMarked(frame.html, DOOP_ATTR.instance).flatMap(({ el }) => describeInstance(el, ctx) ?? [])
+  return read ? read.instances : describeInstances(frame.html, contextFor(frame.canvasId))
 }
 
 /* ------------------------------------------------------------------ */
@@ -546,33 +537,38 @@ export function detachAllInstances(canvasId: string, ref: string, actor: Actor):
   }
 }
 
+type Detached = Pick<ReturnType<typeof changeInstances>, 'frame' | 'detached'>
+
 /** One frame's turn in the detach queue: an ordinary write, so history is filed, sign-off on
- *  an approved frame goes back to review and the room sees it. */
-export function detachInFrame(
+ *  an approved frame goes back to review and the room sees it. `detach` cuts the instances of
+ *  these components loose, on this thread when it is left out. */
+export async function detachInFrame(
   canvasId: string,
   frameId: string,
   componentIds: string[],
   actor: Actor,
-): propagation.FrameOutcome {
+  turn?: propagation.FrameTurn,
+  detach: (componentIds: string[]) => Detached | Promise<Detached> = (ids) =>
+    changeInstances(canvasId, frameId, [], actor, undefined, ids),
+): Promise<propagation.FrameOutcome> {
+  turn?.signal.throwIfAborted()
+  const canvas = store.getCanvas(canvasId)
   const frame = store.getFrame(frameId)
-  if (!frame || frame.canvasId !== canvasId) return {}
+  if (!canvas || !frame || frame.canvasId !== canvasId) return {}
   /* a frame an agent is streaming into is not rewritten under it. The request is kept until
      the stream closes (actions.finishStream resumes it), not dropped and not retried meanwhile */
   if (actions.isFrameMidStream(frameId)) return { defer: true }
-  let html = frame.html
-  let count = 0
-  for (const id of componentIds) {
-    const def = store.getComponents(canvasId).find((candidate) => candidate.id === id)
-    if (!def || !referencesComponent(html, id)) continue
-    const cut = commands.detachAllOf(html, def)
-    html = cut.html
-    count += cut.count
+  const used = componentIds.filter((id) => instancesOf(canvas, frame, id))
+  if (!used.length) return {}
+  const approvalLost = isApproved(frame.approval)
+  try {
+    const { frame: updated, detached } = await detach(used)
+    if (!detached) return {}
+    return { count: detached, touched: { id: updated.id, name: updated.name, approvalLost } }
+  } catch (error) {
+    if (error instanceof RetryLaterError) return { requeue: true }
+    throw error
   }
-  if (!count) return {}
-  const wasApproved = isApproved(frame.approval)
-  const updated = actions.updateFrame(frame.id, { html }, actor)
-  if (!updated) return {}
-  return { count, touched: { id: updated.id, name: updated.name, approvalLost: wasApproved } }
 }
 
 function detachDrained(canvasId: string, report: propagation.DrainReport, actor: Actor) {

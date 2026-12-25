@@ -100,17 +100,30 @@ async function probeFrame(frameId: string, x: number, y: number): Promise<Commen
   }
 }
 
+/** Where each thread's pin was last let go here. */
+const lastDrops = new Map<string, Point>()
+
+const placeOf = ({ frameId, elementId, elementOrigin, pageId, x, y }: ElementComment) =>
+  JSON.stringify([frameId, elementId, elementOrigin?.x, elementOrigin?.y, pageId, x, y])
+
 /** Re-pin the thread where its pin was let go. Nothing is sent when the
- *  drop lands where the thread already is; a refused move is reported. */
+ *  drop lands where the thread already is; a refused move is reported,
+ *  unless the thread has been moved again since, here or by someone else. */
 export async function dropComment(root: ElementComment, point: Point): Promise<void> {
   const s = useStore.getState()
+  lastDrops.set(root.id, point)
+  const isLatest = () => {
+    const now = useStore.getState().comments.find((comment) => comment.id === root.id)
+    return lastDrops.get(root.id) === point && now !== undefined && placeOf(now) === placeOf(root)
+  }
   if (!s.canvas) return
   const pageId = s.activePageId ?? canvasPages(s.canvas)[0]!.id
   const anchor = await resolveCommentDrop(s.canvas, pageId, point, probeFrame)
   if (sameCommentAnchor(root, anchor)) return
   try {
-    await api.moveComment(root.id, anchor)
+    await api.moveComment(root.id, anchor, isLatest)
   } catch (err) {
+    if (!isLatest()) return
     console.error(err)
     useStore.getState().pushNotice('The comment could not be moved.')
   }

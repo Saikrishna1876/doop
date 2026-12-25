@@ -1,5 +1,4 @@
 import { WebSocket } from 'ws'
-import { env } from '../env.ts'
 import { withWireComponents } from '../../shared/components.ts'
 import { canvasPages, framePageId } from '../../shared/pages.ts'
 import { setImmediate as nextTurn } from 'node:timers/promises'
@@ -137,13 +136,12 @@ export function canvasForInit(
   const loaded = pagesWithHtml(canvas, pageId)
   const send = framesFor(conn, ready)
   const frames = canvas.frames.map((frame) => (loaded.has(framePageId(canvas, frame)) ? send(frame) : frameMeta(frame)))
-  const propertyWriter = env.DOOP_COMPACT_FRAME_STORAGE ? (canvas.frameStore ?? 'server') : undefined
   if (conn.frameViews && conn.frameViews !== 'source') {
     const { components: _defs, tokens: _tokens, tokenThemes: _themes, ...metadata } = canvas
     return { canvas: { ...metadata, frames }, loadedPageIds: [] }
   }
   return {
-    canvas: { ...withWireComponents(canvas), frames, ...(propertyWriter ? { propertyWriter } : {}) },
+    canvas: { ...withWireComponents(canvas), frames, propertyWriter: canvas.frameStore ?? 'server' },
     loadedPageIds: [...loaded],
   }
 }

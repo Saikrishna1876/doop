@@ -72,7 +72,7 @@ export interface FrameWriteStore {
   /** component stylesheets are composed in where a frame is rendered, not stored in it
    *  (`DOOP_LEAN_FRAME_STORAGE`) */
   readonly leanFrames: boolean
-  /** frames are stored with their instances as references (`DOOP_COMPACT_FRAME_STORAGE`) */
+  /** frames are stored with their instances as references: always so on the server */
   readonly compactFrames: boolean
   /** A write names a component the canvas does not have. A store that can take one up
    *  (the server, from the canvas's workspace library) returns it, having saved it and

@@ -43,9 +43,7 @@ export function writeStoreFor(canvasId: string): FrameWriteStore {
     get leanFrames() {
       return env.DOOP_LEAN_FRAME_STORAGE
     },
-    get compactFrames() {
-      return env.DOOP_COMPACT_FRAME_STORAGE
-    },
+    compactFrames: true,
     missingComponent: (ref, adoption, issues) => fromLibrary(canvasId, ref, adoption, issues),
     noteWork: () => noteCanvas(canvasId),
   }

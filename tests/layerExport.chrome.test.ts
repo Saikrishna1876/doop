@@ -92,19 +92,19 @@ describe('layerRefFromQuery', () => {
 })
 
 describe('layerExport', () => {
-  it('builds a 2x PNG URL naming the element by default', () => {
-    const out = layerExport(FRAME, { elementId: 'card01' })
+  it('builds a 2x PNG URL naming the element by default', async () => {
+    const out = await layerExport(FRAME, { elementId: 'card01' })
     expect(out.ok && out.image_url).toMatch(/\/i\/layerframe\.png\?scale=2&element=card01$/)
     expect(out.ok && out.download_url).toMatch(/&download$/)
   })
 
-  it('encodes a selector and carries jpg quality and scale', () => {
-    const out = layerExport(FRAME, { selector: '#a > .b' }, { format: 'jpg', scale: 3, quality: 70 })
+  it('encodes a selector and carries jpg quality and scale', async () => {
+    const out = await layerExport(FRAME, { selector: '#a > .b' }, { format: 'jpg', scale: 3, quality: 70 })
     expect(out.ok && out.image_url).toMatch(/\/i\/layerframe\.jpg\?scale=3&selector=%23a%20%3E%20\.b&quality=70$/)
   })
 
-  it('refuses an id the frame does not carry', () => {
-    const out = layerExport(FRAME, { elementId: 'zzzzzz' })
+  it('refuses an id the frame does not carry', async () => {
+    const out = await layerExport(FRAME, { elementId: 'zzzzzz' })
     expect(out).toMatchObject({ ok: false, error: expect.stringContaining('zzzzzz') })
   })
 })
