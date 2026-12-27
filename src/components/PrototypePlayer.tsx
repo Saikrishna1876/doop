@@ -5,6 +5,7 @@ import type { FrameMessage } from '../frame-runtime/protocol'
 import { usePlayerFullScreen } from '../hooks/use-player-full-screen'
 import { useT } from '../lib/i18n'
 import { posthog } from '../lib/posthog'
+import { createScreenSender } from '../lib/prototypeIcons'
 import { fitScale, overlayPlacement, transitionFrames, type StageBox } from '../lib/prototypePlayer'
 import { cn } from '../lib/utils'
 import { CommentThreadLayer } from './FrameLabelLayer'
@@ -44,6 +45,7 @@ export function PrototypePlayer({
   const stageRef = useRef<HTMLDivElement>(null)
   const [threadLayer, setThreadLayer] = useState<HTMLDivElement | null>(null)
   const [chromeHidden, setChromeHidden] = useState(false)
+  const [showScreen] = useState(createScreenSender)
   const fullScreen = usePlayerFullScreen()
   const comments = usePlayerComments()
   const { notice, flash } = useNotice()
@@ -74,6 +76,7 @@ export function PrototypePlayer({
     height: Math.min(stage.h, baseBox.top + baseBox.height) - Math.max(0, baseBox.top),
   }
   const screenProps = (entry: Entry) => ({
+    showScreen,
     screenKey: entry.key,
     frame: frameById(entry.frameId),
     takeFocus: () => flow.takeFocus(entry.key),

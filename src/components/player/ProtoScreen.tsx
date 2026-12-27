@@ -8,6 +8,7 @@ import { useComposedFrame } from '../../lib/frameCompose'
 import { FRAME_BOOTSTRAP } from '../../lib/frameRuntime'
 import { useT } from '../../lib/i18n'
 import { frameHtmlReady } from '../../lib/pages'
+import type { createScreenSender } from '../../lib/prototypeIcons'
 import type { ScreenLayout } from '../../lib/prototypePlayer'
 import { useStore } from '../../lib/store'
 import { showFrames } from '../../lib/ws'
@@ -19,6 +20,7 @@ let switchRequests = 0
 /** One frame's document inside the player: boots the runtime, renders the
  *  frame's live HTML, then switches its prototype triggers on. */
 export function ProtoScreen({
+  showScreen,
   screenKey,
   frame,
   layout,
@@ -32,6 +34,7 @@ export function ProtoScreen({
   commenting,
   onNotice,
 }: {
+  showScreen: ReturnType<typeof createScreenSender>
   screenKey: number
   frame: Frame | undefined
   /** the document's size and draw scale; undefined while the frame is gone */
@@ -116,8 +119,8 @@ export function ProtoScreen({
   const { html } = useComposedFrame(frame?.html ?? '')
   useEffect(() => {
     /* every answer counts (see `rendered`), so this one is heard as a message, not awaited */
-    if (booted && ready) postToFrame(iframeRef.current?.contentWindow, { type: 'doop:html', html, reqId: 'proto' })
-  }, [booted, ready, html])
+    if (booted && ready) return showScreen(iframeRef.current?.contentWindow, html)
+  }, [booted, ready, html, showScreen])
 
   useEffect(() => {
     const iframe = iframeRef.current

@@ -242,6 +242,49 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
     await go('home', '#parent', 'first')
   })
 
+  it('shares hosted icons across fresh screens and picks up an edited icon', async () => {
+    const base = new URL('/icons/iconify/test/', page.url()).href
+    const requests: string[] = []
+    await page.setRequestInterception(true)
+    page.on('request', (request) => {
+      if (!request.url().startsWith(base)) return void request.continue()
+      requests.push(request.url())
+      void request.respond({
+        status: 200,
+        contentType: 'image/svg+xml',
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle r="6"/></svg>',
+      })
+    })
+    const body = (name: string) =>
+      `<button data-doop-on="click" data-doop-action="navigate:detail"><img alt="${name}" src="${base}${name}.svg"></button>
+       <p>${base}unused.svg </p><div style="mask-image:url('${base}${name}.svg')"></div>`
+    const canvas = { ...CANVAS, frames: [frame('home', body('one')), frame('detail', body('one'), 500)] }
+    await page.evaluate((seed) => window.seed(seed), canvas)
+    await page.evaluate(() => window.play('home'))
+    const loaded = (f: PuppeteerFrame, name: string) =>
+      f.waitForFunction(
+        (expected) => {
+          const img = document.querySelector('img')
+          return (
+            img?.alt === expected &&
+            img.naturalWidth === 16 &&
+            getComputedStyle(document.querySelector('div')!).maskImage.includes(img.src)
+          )
+        },
+        {},
+        name,
+      )
+    const home = await screen('home')
+    await loaded(home, 'one')
+    await clickUntil(home, 'button', async () => (await current()) === 'DETAIL')
+    const detail = await screen('detail')
+    await loaded(detail, 'one')
+    expect(requests).toEqual([base + 'one.svg'])
+    await page.evaluate((html) => window.editFrame('detail', html), doc(body('two')))
+    await loaded(detail, 'two')
+    expect(requests).toEqual([base + 'one.svg', base + 'two.svg'])
+  })
+
   it('navigates on click, goes back, and opens and closes an overlay', async () => {
     await page.evaluate((canvas) => window.seed(canvas), CANVAS)
     await page.evaluate(() => window.play('home'))

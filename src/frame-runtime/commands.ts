@@ -49,6 +49,7 @@ import { editGeometry } from './move'
 import { whenRevealed } from './morph'
 import { pathInfo, setMovingDrawing, setPathEditing } from './paths'
 import { protoHtmlChanged, type ProtoMessageType } from './proto'
+import { prepareIcons } from './prototypeIcons'
 import type { EditorMessage, EditorMessageOf } from './protocol'
 import { exportSnapshot } from './serialize'
 import { setCanvasCursor, setOutlines } from './sheets'
@@ -370,7 +371,7 @@ const handlers: { [T in CommandType]: (d: EditorMessageOf<T>, ev: MessageEvent) 
           : false
     answer('doop:style-gesture-result', d.reqId, { info: changed ? inspect(d.selector) : null })
   },
-  'doop:html': (d) => {
+  'doop:html': (d, ev) => {
     const { html, doc, basis, reqId } = d
     if (typeof html !== 'string') return
     const reply = (fields: { outdated?: true }) => reqId && answer('doop:html-result', reqId, fields)
@@ -380,7 +381,9 @@ const handlers: { [T in CommandType]: (d: EditorMessageOf<T>, ev: MessageEvent) 
        waiting save would then send the older document. It is dropped; the
        editor sends one that has them. */
     if (typeof basis === 'number' && (basis < needed || styleSavePending())) return reply({ outdated: true })
-    showDocument(new DOMParser().parseFromString(html, 'text/html'), basis, () => {
+    const parsed = new DOMParser().parseFromString(html, 'text/html')
+    if (d.icons) prepareIcons(parsed, d.icons, ev.ports?.[0])
+    showDocument(parsed, basis, () => {
       if (typeof doc === 'number') shown.doc = doc
       notifyFrameUpdated()
       protoHtmlChanged()
