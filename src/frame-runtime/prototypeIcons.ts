@@ -1,52 +1,45 @@
+import type { PrototypeIcons } from './protocol'
+
 /* A live edit supersedes any icons still arriving for the old document. */
 let receiving: MessagePort | undefined
-const objects: string[] = []
 
-function source(blob: Blob) {
-  const url = URL.createObjectURL(blob)
-  objects.push(url)
-  return url
-}
-
-export function prepareIcons(doc: Document, icons: Map<string, Blob | null>, port?: MessagePort) {
+export function prepareIcons(doc: Document, sources: PrototypeIcons, port?: MessagePort) {
   receiving?.close()
   receiving = port
-  for (const url of objects) URL.revokeObjectURL(url)
-  objects.length = 0
-  if (!icons.size) return
-
-  const sources = new Map<string, string | number>()
-  for (const [url, blob] of icons) sources.set(url, blob ? source(blob) : sources.size)
-  const missing = new Set<string>()
+  if (!sources.size) return
+  const missing = new Set<number>()
   for (const img of doc.querySelectorAll<HTMLImageElement>('img[src]:not([srcset])')) {
     const url = img.getAttribute('src')!
     const src = sources.get(url)
     if (typeof src === 'string') img.src = src
     else if (typeof src === 'number') {
-      missing.add(url)
+      missing.add(src)
       img.removeAttribute('src')
       img.dataset.protoIcon = String(src)
     }
   }
+  /* Skip comments and quoted text such as content: "url(...)". */
+  const tokens = /\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\burl\(\s*(['"]?)([^'"()\s]+)\1\s*\)/gi
   function replace(css: string) {
-    return css.replace(/url\(\s*(['"]?)([^'"()\s]+)\1\s*\)/gi, (match: string, _quote: string, url: string) => {
+    return css.replace(tokens, (match: string, _quote?: string, url?: string) => {
+      if (!url) return match
       const src = sources.get(url)
       if (src === undefined) return match
       if (typeof src === 'string') return `url("${src}")`
-      missing.add(url)
+      missing.add(src)
       return `var(--doop-icon-${src}, url(""))`
     })
   }
-  for (const el of doc.querySelectorAll('[style]')) el.setAttribute('style', replace(el.getAttribute('style')!))
+  for (const el of doc.querySelectorAll('[style*="/icons/iconify/"]'))
+    el.setAttribute('style', replace(el.getAttribute('style')!))
   for (const style of doc.querySelectorAll('style')) style.textContent = replace(style.textContent ?? '')
   if (!port) return
   port.postMessage(missing)
-  port.onmessage = ({ data: { url, blob } }: MessageEvent<{ url: string; blob: Blob | null }>) => {
-    const index = sources.get(url)
-    if (typeof index !== 'number') return
-    const src = blob ? source(blob) : url
+  port.onmessage = ({ data: { index, src } }: MessageEvent<{ index: number; src: string }>) => {
+    if (receiving !== port) return
     document.documentElement.style.setProperty(`--doop-icon-${index}`, `url("${src}")`)
     for (const img of document.querySelectorAll<HTMLImageElement>(`img[data-proto-icon="${index}"]`)) {
+      delete img.dataset.protoIcon
       if (!img.hasAttribute('src')) img.src = src
     }
   }

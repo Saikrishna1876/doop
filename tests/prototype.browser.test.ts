@@ -244,45 +244,59 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
 
   it('shares hosted icons across fresh screens and picks up an edited icon', async () => {
     const base = new URL('/icons/iconify/test/', page.url()).href
+    const fallback = base + 'fallback.svg'
+    let rejected = false
     const requests: string[] = []
+    await page.setCacheEnabled(false)
     await page.setRequestInterception(true)
     page.on('request', (request) => {
       if (!request.url().startsWith(base)) return void request.continue()
       requests.push(request.url())
+      if (request.url() === fallback && request.frame() === page.mainFrame()) {
+        rejected = true
+        return void request.abort()
+      }
       void request.respond({
         status: 200,
+        headers: { 'Access-Control-Allow-Origin': '*' },
         contentType: 'image/svg+xml',
-        body: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle r="6"/></svg>',
+        body: `<svg xmlns="http://www.w3.org/2000/svg" width="${request.url().includes('two.svg') ? 24 : 16}" height="16"/>`,
       })
     })
     const body = (name: string) =>
-      `<button data-doop-on="click" data-doop-action="navigate:detail"><img alt="${name}" src="${base}${name}.svg"></button>
-       <p>${base}unused.svg </p><div style="mask-image:url('${base}${name}.svg')"></div>`
+      `<button data-doop-on="click" data-doop-action="navigate:detail"><img src="${base}${name}.svg"></button>
+       <style>div::before { content: "url(${base}unused.svg)" }</style>
+       <div style="mask-image:url('${base}${name}.svg')"></div>`
     const canvas = { ...CANVAS, frames: [frame('home', body('one')), frame('detail', body('one'), 500)] }
     await page.evaluate((seed) => window.seed(seed), canvas)
     await page.evaluate(() => window.play('home'))
-    const loaded = (f: PuppeteerFrame, name: string) =>
+    const loaded = (f: PuppeteerFrame, width: number) =>
       f.waitForFunction(
         (expected) => {
           const img = document.querySelector('img')
           return (
-            img?.alt === expected &&
-            img.naturalWidth === 16 &&
+            img?.naturalWidth === expected &&
+            getComputedStyle(document.querySelector('div')!, '::before').content.includes('unused.svg') &&
             getComputedStyle(document.querySelector('div')!).maskImage.includes(img.src)
           )
         },
         {},
-        name,
+        width,
       )
     const home = await screen('home')
-    await loaded(home, 'one')
+    await loaded(home, 16)
     await clickUntil(home, 'button', async () => (await current()) === 'DETAIL')
     const detail = await screen('detail')
-    await loaded(detail, 'one')
+    await loaded(detail, 16)
     expect(requests).toEqual([base + 'one.svg'])
     await page.evaluate((html) => window.editFrame('detail', html), doc(body('two')))
-    await loaded(detail, 'two')
+    await loaded(detail, 24)
     expect(requests).toEqual([base + 'one.svg', base + 'two.svg'])
+
+    await page.evaluate((html) => window.editFrame('detail', html), doc(body('fallback')))
+    await loaded(detail, 16)
+    expect(rejected).toBe(true)
+    expect(await detail.$eval('img', (img) => img.src)).toBe(fallback)
   })
 
   it('navigates on click, goes back, and opens and closes an overlay', async () => {
