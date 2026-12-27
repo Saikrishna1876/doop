@@ -2,7 +2,7 @@ import { useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { rotateVector, turnedDropRect } from '../../../shared/frameRotation'
 import type { Frame } from '../../../shared/types'
-import { MOBILE_QUERY } from '../../hooks/use-mobile'
+import { readCanvasLayout } from '../../hooks/use-mobile'
 import { useCamera } from '../../lib/camera'
 import { isCanvasElement } from '../../lib/drawing'
 import { drawingDropFrame, moveDrawing } from '../../lib/drawingMove'
@@ -470,7 +470,7 @@ export function useFrameDrag({
          the name is the way back and opens the slot again */
       if (!moved && panelOnClick) {
         const s = useStore.getState()
-        if (window.matchMedia(MOBILE_QUERY).matches) s.openInspector()
+        if (readCanvasLayout() === 'phone') s.openInspector()
         else s.showInspector()
       }
     }

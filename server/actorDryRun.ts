@@ -27,7 +27,8 @@ export function dryRunSettingsFor(canvas: Canvas): DryRunSettings {
 export function browserEditSettingsFor(canvas: Canvas): DryRunSettings {
   return {
     leanFrames: env.DOOP_LEAN_FRAME_STORAGE,
-    compactFrames: env.DOOP_COMPACT_FRAME_STORAGE,
+    /* always so; still sent, since an actor on older code refuses settings without it */
+    compactFrames: true,
     parseMb: env.DOOP_WORK_BUDGET_PARSE_MB,
     parseMs: env.DOOP_WORK_BUDGET_MS,
     fonts: fontsForCanvas(canvas),
@@ -128,6 +129,7 @@ export function dryRunOf(command: CanvasWrite, before: Known): DryRunCommand | u
         input,
         by: by!,
         ...(command.inline ? { inline: command.inline } : {}),
+        ...(command.browser ? { keepInline: true } : {}),
       }
     }
     case 'write-frame':
@@ -139,6 +141,7 @@ export function dryRunOf(command: CanvasWrite, before: Known): DryRunCommand | u
         ...(command.replace ? { replace: true } : {}),
         ...(command.ifUpdatedAt !== undefined ? { ifUpdatedAt: command.ifUpdatedAt } : {}),
         ...(command.inline ? { inline: command.inline } : {}),
+        ...(command.browser ? { keepInline: true } : {}),
       }
     case 'edit-frame-html':
       return { ...pick(command, ['type', 'frameId', 'find', 'replace', 'inline']), by: by! } as DryRunCommand

@@ -1,5 +1,5 @@
 import { Piscina } from 'piscina'
-import { beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ComponentDef } from '../shared/components.ts'
 
 /* A canvas read into memory keeps its frames but not frame HTML, which
@@ -13,7 +13,9 @@ vi.mock('../server/db/index.ts', async () => {
 })
 
 const persist = await import('../server/db/persist.ts')
+const frameHtmlRows = await import('../server/db/frameHtmlRows.ts')
 const { store } = await import('../server/store.ts')
+const { CanvasLoadConflict } = await import('../server/canvasLifecycle.ts')
 const { FrameHtmlNotLoadedError, htmlLoaded } = await import('../server/frameHtml.ts')
 
 const HOUR = 60 * 60_000
@@ -398,9 +400,26 @@ it('previews a canvas by a thumbnail picked on a page it has not read, and reads
   await expect.poll(() => store.getCanvas(canvasId)!.previewFrameId).toBe(onHome.id)
 })
 
+it('keeps html written while the row of its frame was being read', async () => {
+  const { canvasId, firstId, secondId } = await bootedCanvas('Write during the read')
+  const { loadFrameHtml } = frameHtmlRows
+  const read = vi.spyOn(frameHtmlRows, 'loadFrameHtml').mockImplementationOnce(async (ids) => {
+    const stored = await loadFrameHtml(ids)
+    store.getFrame(firstId)!.html = '<p>newer</p>'
+    return stored
+  })
+  try {
+    await store.load(canvasId)
+    expect(store.getFrame(firstId)!.html).toBe('<p>newer</p>')
+    expect(store.getFrame(secondId)!.html).toBe('<p>second</p>')
+  } finally {
+    read.mockRestore()
+  }
+})
+
 it('shares a failed page read and releases both load holds so the next read can retry', async () => {
   const { canvasId, firstId } = await bootedCanvas('Read retry')
-  const read = vi.spyOn(persist, 'loadFrameHtml').mockRejectedValueOnce(new Error('read interrupted'))
+  const read = vi.spyOn(frameHtmlRows, 'loadFrameHtml').mockRejectedValueOnce(new Error('read interrupted'))
   try {
     const results = await Promise.allSettled([store.load(canvasId), store.load(canvasId)])
     expect(results.map((result) => result.status)).toEqual(['rejected', 'rejected'])
@@ -441,7 +460,7 @@ it('discards cold worker results after a component replacement or a direct frame
   const defs = [def]
   store.getCanvas(canvasId)!.components = defs
   const source = '<doop-use component="cbutton001" id="abc123"></doop-use>'
-  const load = vi.spyOn(persist, 'loadFrameHtml').mockResolvedValue(
+  const load = vi.spyOn(frameHtmlRows, 'loadFrameHtml').mockResolvedValue(
     new Map([
       [firstId, source],
       [secondId, source],
@@ -484,7 +503,7 @@ it('keeps verified references resident across metadata, eviction, definition rep
   store.getCanvas(canvasId)!.components = defs
   const source = '<p data-note="🦀">Before</p><doop-use component="cbutton001" id="abc123"></doop-use>'
   const legacy = source + '<div data-doop-component="cbutton001">Main</div>'
-  const load = vi.spyOn(persist, 'loadFrameHtml').mockResolvedValue(
+  const load = vi.spyOn(frameHtmlRows, 'loadFrameHtml').mockResolvedValue(
     new Map([
       [firstId, source],
       [secondId, legacy],
@@ -609,4 +628,121 @@ it('reads a warm canvas overview and preview beyond the render cache without exp
   canvas.frames[0]!.html = '   '
   expect(syncedFrameCount(canvas, 'key')).toBe(0)
   expect((await read()).preview.frames[0]?.empty).toBe(true)
+})
+
+describe('component edits during a cold load', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  const source = '<doop-use component="cbutton001" id="abc123"></doop-use>'
+
+  async function coldButton(stored = source) {
+    const { canvasId, firstId } = await bootedCanvas('Concurrent component edits')
+    const { blankComponent } = await import('../shared/framePipeline.ts')
+    const button = {
+      ...blankComponent(() => 'cbutton001', { name: 'Button', by: 'Ada', now: 1 }),
+      rev: 1,
+      template: '<button data-doop-part="root">Save</button>',
+    }
+    const other = { ...button, id: 'cother0001', name: 'Cancel', template: button.template.replace('Save', 'Cancel') }
+    const defs = [button, other]
+    store.getCanvas(canvasId)!.components = defs
+    const load = vi.spyOn(frameHtmlRows, 'loadFrameHtml').mockResolvedValue(new Map([[firstId, stored]]))
+    return { button, other, defs, load, canvasId, firstId, read: () => store.loadPages(canvasId, [], [firstId]) }
+  }
+
+  // Dispatch to the real worker, then edit while it holds its own snapshot.
+  function duringRead(edit: (turn: number) => void) {
+    let turn = 0
+    const dispatch = Piscina.prototype.run
+    return vi.spyOn(Piscina.prototype, 'run').mockImplementation(function (this: Piscina, input, options) {
+      const result = dispatch.call(this, input, options)
+      edit(++turn)
+      return result
+    })
+  }
+
+  it('keeps a cold frame readable while an unrelated component changes on every turn', async () => {
+    const { defs, other, load, canvasId, firstId, read } = await coldButton()
+    const run = duringRead((turn) => {
+      defs[1] = { ...other, rev: turn + 1, template: other.template.replace('Cancel', 'Cancel ' + turn) }
+    })
+    const canvas = await read()
+    expect(canvas?.id).toBe(canvasId)
+    expect(store.getFrame(firstId)!.html).toContain('>Save</button>')
+    expect(run).toHaveBeenCalledOnce()
+    expect(load).toHaveBeenCalledOnce()
+  })
+
+  it('maps a large frame to the components it rendered when another is put before them meanwhile', async () => {
+    const { frameMapOf } = await import('../server/frameMaps.ts')
+    const { WORKER_THRESHOLD } = await import('../server/frameThread.ts')
+    const { button, other, defs, firstId, read } = await coldButton(source + `<p>${'x'.repeat(WORKER_THRESHOLD)}</p>`)
+    const run = duringRead(() => defs.unshift({ ...other, id: 'cfirst0001', name: 'First' }))
+    await read()
+    expect(run).toHaveBeenCalledOnce()
+    const frame = store.getFrame(firstId)!
+    expect(frame.html).toContain('>Save</button>')
+    expect(frameMapOf(frame)?.defs).toEqual([button])
+    expect(frameMapOf(frame)!.defs[0]).toBe(button)
+  })
+
+  it('rechecks a missing nested name and then its new winner on the last pass', async () => {
+    const { button, other, defs, firstId, read } = await coldButton()
+    defs[0] = {
+      ...button,
+      template: '<div data-doop-part="root"><doop-use component="Label" data-doop-part="label"></doop-use></div>',
+    }
+    const run = duringRead((turn) => {
+      if (turn === 1) defs.push({ ...other, id: 'clabel0001', name: 'Label' })
+      if (turn === 2) defs[1] = { ...other, name: 'label', template: button.template }
+    })
+    await read()
+    expect(run).toHaveBeenCalledTimes(3)
+    expect(store.getFrame(firstId)!.html).toContain('>Save</button>')
+  })
+
+  it('notices when an already written-out instance now needs a kept revision', async () => {
+    const { wakingHtml } = await import('../shared/frameWake.ts')
+    const { bumpRevision } = await import('../server/components.ts')
+    const { button, other, defs, firstId, load, read } = await coldButton()
+    const written = wakingHtml(source.replace(button.id, other.id).replace('abc123', 'def456'), defs, firstId)
+    load.mockResolvedValue(new Map([[firstId, source + written]]))
+    const save = vi.spyOn(persist, 'saveFrame').mockImplementation(() => {})
+    const run = duringRead((turn) => {
+      if (turn === 1) defs[1] = { ...bumpRevision(other, 'Ada'), template: other.template.replace('Cancel', 'Back') }
+    })
+    await read()
+    expect(run).toHaveBeenCalledTimes(2)
+    expect(store.getFrame(firstId)!.html).toContain('>Back</button>')
+    expect(save).toHaveBeenCalledOnce()
+  })
+
+  it('rejects shared loads after three stale reads and lets the next read retry', async () => {
+    const { button, defs, canvasId, firstId, read } = await coldButton()
+    const run = duringRead((turn) => {
+      defs[0] = { ...button, rev: turn + 1, template: button.template.replace('Save', 'Save ' + turn) }
+    })
+    await Promise.all([
+      expect(read()).rejects.toBeInstanceOf(CanvasLoadConflict),
+      expect(read()).rejects.toBeInstanceOf(CanvasLoadConflict),
+    ])
+    expect(run).toHaveBeenCalledTimes(3)
+    expect(htmlLoaded(store.getFrame(firstId)!)).toBe(false)
+    expect(store.isBusy(canvasId)).toBe(false)
+    run.mockRestore()
+    await read()
+    expect(store.getFrame(firstId)!.html).toContain('>Save 3</button>')
+  })
+
+  it('falls back to the whole snapshot if a lookup exceeds the worker reply bound', async () => {
+    const name = 'Button'.repeat(30)
+    const { button, other, defs, firstId, read } = await coldButton(source.replace('cbutton001', name))
+    defs[0] = { ...button, name }
+    const run = duringRead((turn) => {
+      if (turn === 1) defs[1] = { ...other, rev: 2 }
+    })
+    await read()
+    expect(run).toHaveBeenCalledTimes(2)
+    expect(store.getFrame(firstId)!.html).toContain('>Save</button>')
+  })
 })

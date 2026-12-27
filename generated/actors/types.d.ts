@@ -419,6 +419,7 @@ type DryRunCommand =
           input: DryRunNewFrame
           by: string
           inline?: InlineSurface
+          keepInline?: boolean
       } & DryRunLibraryFields)
     | ({
           type: "write-frame"
@@ -428,6 +429,7 @@ type DryRunCommand =
           replace?: boolean
           ifUpdatedAt?: number
           inline?: InlineSurface
+          keepInline?: boolean
       } & DryRunLibraryFields)
     | ({
           type: "edit-frame-html"

@@ -66,11 +66,11 @@ import { SlotDraftRecovery } from './ComponentSection'
 import { FillSection } from './ElementPanel'
 
 /* the rail's filled buttons: a grey well, 28px, tall enough to hit on a phone */
-const fillBtn = 'h-7 rounded-row bg-sub px-2 text-label font-normal text-ink hover:bg-paper-deep max-md:min-h-10'
+const fillBtn = 'h-7 rounded-row bg-sub px-2 text-label font-normal text-ink hover:bg-paper-deep phone:min-h-10'
 /* half the row less half the gap; a label wider than that wraps the button onto a line of its own */
 const codeBtn = 'grow basis-[calc(50%_-_0.1875rem)] gap-1.5'
 /* the position and size fields, tall enough to hit on a phone */
-const boxField = 'max-md:h-10 max-md:min-h-10'
+const boxField = 'phone:h-10 phone:min-h-10'
 
 type BoxKey = 'x' | 'y' | 'width' | 'height' | 'rotation'
 type FrameBox = Pick<Frame, BoxKey>
@@ -187,7 +187,7 @@ export function Inspector({
       className={cn(
         surface === 'floating' && 'top-2.5 bottom-3.5 w-[244px] transition-[right] duration-150',
         surface === 'docked' && 'w-[244px] border-l',
-        'max-md:overflow-y-auto max-md:overscroll-contain',
+        'phone:overflow-y-auto phone:overscroll-contain',
         className,
       )}
       style={style}
@@ -367,7 +367,7 @@ export function Inspector({
               ref={textareaRef}
               aria-label={t('inspector.editHtml')}
               variant="code"
-              className="h-[320px] flex-none max-md:h-auto max-md:min-h-[160px] max-md:flex-1"
+              className="h-[320px] flex-none phone:h-auto phone:min-h-[160px] phone:flex-1"
               value={htmlReady ? draft : ''}
               readOnly={!htmlReady}
               spellCheck={false}
@@ -514,7 +514,7 @@ function NameInput({ value, onCommit }: { value: string; onCommit: (v: string) =
       variant="bare"
       inputSize="auto"
       aria-label={t('inspector.frameName')}
-      className="h-7 min-w-0 flex-1 truncate rounded-row px-1 text-body font-medium hover:bg-sub focus:bg-surface focus:shadow-elevation-1-focus md:text-body max-md:min-h-10"
+      className="h-7 min-w-0 flex-1 truncate rounded-row px-1 text-body font-medium hover:bg-sub focus:bg-surface focus:shadow-elevation-1-focus desktop:text-body phone:min-h-10"
       value={draft}
       onChange={(e) => setDraft(e.target.value)}
       onBlur={() => draft !== value && onCommit(draft)}

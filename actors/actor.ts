@@ -1211,6 +1211,7 @@ export type DryRunCommand =
       input: DryRunNewFrame
       by: string
       inline?: InlineSurface
+      keepInline?: boolean
     } & DryRunLibraryFields)
   | ({
       type: 'write-frame'
@@ -1220,6 +1221,7 @@ export type DryRunCommand =
       replace?: boolean
       ifUpdatedAt?: number
       inline?: InlineSurface
+      keepInline?: boolean
     } & DryRunLibraryFields)
   | ({
       type: 'edit-frame-html'

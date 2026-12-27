@@ -13,7 +13,7 @@ import { WORKER_THRESHOLD } from '../frameThread.ts'
 import { renderOffThread } from '../propagationThread.ts'
 import { refreshResident } from '../compactResident.ts'
 import { htmlKey, htmlLoaded, loadedHtmlLength } from '../frameHtml.ts'
-import { frameMapOf, keepFrameMap, standingMap } from '../frameMaps.ts'
+import { frameMapOf, keepFrameMap, mapAtHand, standingMap } from '../frameMaps.ts'
 import { unpackMap } from '../../shared/frameMap.ts'
 import type { Actor, Frame } from '../../shared/types.ts'
 import { broadcast, setKey, logActivity, touch } from './effects.ts'
@@ -76,9 +76,10 @@ function propagationScope(): 'all' | 'loaded' {
   return 'loaded'
 }
 
-/** The map of a frame that holds its HTML, when it is of that HTML and not of an earlier one. */
+/** The map of a frame that holds its HTML, when it is of that HTML and not of an earlier one. One whose own HTML is
+ *  not in memory is taken for an earlier one's: writing it out only to compare is more than the map saves. */
 function describingMap(frame: Frame) {
-  const map = frameMapOf(frame)
+  const map = mapAtHand(frame) ? frameMapOf(frame) : undefined
   return map?.view === frame.html ? map : undefined
 }
 
@@ -146,7 +147,7 @@ export async function propagateIntoFrame(
     /* Definitions are replaced in place in the array. A rerender can change the HTML
        without changing updatedAt. Check both before changing the live store. */
     if (store.canvasIfLoaded(canvasId) !== canvas || !htmlLoaded(frame)) return {}
-    if (store.getFrame(frameId) !== frame || canvas.frameStore === 'actor') return { requeue: true }
+    if (store.getFrame(frameId) !== frame) return { requeue: true }
     if (isFrameMidStream(frameId)) return { defer: true }
     const current = canvas.components ?? []
     if (

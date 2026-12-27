@@ -48,6 +48,11 @@ const COLD_START_MS = 180_000
  *  that stalls. */
 const NAVIGATION_TIMEOUT_MS = 30_000
 
+/** The tabs of one browser context share a renderer process, and with it the compiled code of the
+ *  app: a test still gets a tab nothing has touched, and its page loads in about half the time.
+ *  `openBrowser` keeps one tab open per context so the process outlives each test's own. */
+const SHARED_PROCESS = ['--process-per-site']
+
 /** The bound on one UI wait (waitForSelector, waitForFunction, a locator
  *  click) when a file sets none of its own: shorter than the 30s test
  *  timeout, so a wait that never comes true fails on its own line with the
@@ -117,7 +122,10 @@ export interface BrowserRig {
  *  start. The built folder is the caller's to remove. */
 export async function startBrowserRig(built: () => Promise<string>): Promise<BrowserRig | null> {
   if (!findBrowserPath()) return null
-  const [launched, building] = await Promise.allSettled([launchBrowser(COLD_START_MS), built()])
+  const [launched, building] = await Promise.allSettled([
+    launchBrowser(COLD_START_MS, undefined, { args: SHARED_PROCESS }),
+    built(),
+  ])
   const browser = launched.status === 'fulfilled' ? launched.value : null
   const builtDir = building.status === 'fulfilled' ? building.value : null
   let server: BuiltServer | null = null
@@ -181,6 +189,15 @@ export async function openBrowser(): Promise<TestBrowser> {
   const { wsEndpoint, fixtureOrigin } = browserRig()
   const browser = await puppeteer.connect({ browserWSEndpoint: wsEndpoint })
   const context = await browser.createBrowserContext()
+  /* stays open until the context closes, so the shared process does too (SHARED_PROCESS) */
+  try {
+    const keeper = await context.newPage()
+    await keeper.goto(`${fixtureOrigin}${FIXTURES}/iframe.html`, { timeout: NAVIGATION_TIMEOUT_MS })
+  } catch (error) {
+    await context.close().catch(() => {})
+    await browser.disconnect()
+    throw error
+  }
   return {
     async newPage() {
       const page = await context.newPage()
@@ -197,6 +214,10 @@ export async function openBrowser(): Promise<TestBrowser> {
          focused, as it was alone in its own browser. */
       const session = await page.createCDPSession()
       await session.send('Emulation.setFocusEmulationEnabled', { enabled: true })
+      /* the blank document a tab in the shared process starts with sometimes never gets Puppeteer's
+         script context, and a test that writes into it (`setContent`) then waits for one until it
+         times out; a document the tab loads always gets it */
+      await page.goto('about:blank')
       /* DOOP_TEST_CPU_THROTTLE=6 slows the page's main thread the way a busy
          CI runner does, for chasing a race locally */
       const rate = Number(process.env.DOOP_TEST_CPU_THROTTLE ?? '0')

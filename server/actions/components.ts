@@ -84,11 +84,11 @@ export function prepareWrite(
   return recordPrepared(canvasId, frameId, by, prepared, carried)
 }
 
-export function recordPrepared(
+export function recordPrepared<Prepared extends Omit<PreparedHtml, 'html'>>(
   canvasId: string,
   frameId: string,
   by: string,
-  prepared: PreparedHtml,
+  prepared: Prepared,
   carried: readonly ComponentIssue[] = [],
 ) {
   const issues = dedupeIssues([...carried, ...prepared.issues])

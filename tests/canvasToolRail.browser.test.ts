@@ -155,4 +155,66 @@ describe.skipIf(!findBrowserPath())('desktop canvas tools', () => {
     await page.waitForSelector(shortcuts + ' [aria-label="Components"]:focus')
     expect(await page.$(panel)).toBeNull()
   })
+
+  it('keeps narrow desktop split panes usable with 1-panel cap, folded actions, and saved wide widths', async () => {
+    const page = await pages.open()
+    await page.setViewport({ width: 1440, height: 900 })
+    await page.evaluateOnNewDocument(() => {
+      if (window.top !== window) return
+      localStorage.clear()
+      localStorage.setItem('doop:panel-layout', 'docked')
+      localStorage.setItem('doop:layers-open', '1')
+      localStorage.setItem('doop:canvas-panel-widths', JSON.stringify({ layers: 340, agents: 360 }))
+    })
+    await openCanvasPage(page, [canvasFrame({ id: 'one', name: 'One', x: 0, y: 0, width: 160, height: 100 })], '', {
+      pages: [{ id: 'home', name: 'Home' }],
+    })
+    const agentsPanel = '[data-slot="panel"]:has([aria-label="Resize Agents panel"])'
+    const pagePanel = '[data-slot="panel"]:has(input[aria-label="Background"])'
+
+    await page.waitForSelector(panel)
+    await page.waitForSelector(agentsPanel)
+
+    // Resizing from wide to 760px narrow collapses to at most 1 open panel without mutating saved widths
+    await page.setViewport({ width: 760, height: 800 })
+    await page.waitForSelector(panel, { hidden: true })
+    expect(await page.$(agentsPanel)).not.toBeNull()
+    expect(await page.$eval(tools, (el) => el.getAttribute('aria-orientation'))).toBe('vertical')
+    expect(await page.$eval('.stage', (el) => el.getBoundingClientRect().width)).toBeGreaterThan(250)
+    expect(await page.evaluate(() => JSON.parse(localStorage.getItem('doop:canvas-panel-widths') ?? '{}'))).toEqual({
+      layers: 340,
+      agents: 360,
+    })
+
+    // Opening Inspector closes Agents; opening Layers closes Inspector
+    await page.click('button[aria-label="Page settings"]')
+    await page.waitForSelector(pagePanel)
+    expect(await page.$(agentsPanel)).toBeNull()
+    expect(await page.$(panel)).toBeNull()
+
+    await page.click(`${shortcuts} button[aria-label^="Layers"]`)
+    await page.waitForSelector(panel)
+    expect(await page.$(pagePanel)).toBeNull()
+    expect(await page.$(agentsPanel)).toBeNull()
+
+    // Folded header ••• menu exposes Export and Present
+    await page.click('button[aria-label="Canvas actions"]')
+    const menuItems = await page.$$eval('[role="menuitem"]', (els) => els.map((el) => el.textContent?.trim() ?? ''))
+    expect(menuItems.some((text) => text.includes('Export'))).toBe(true)
+    expect(menuItems.some((text) => text.includes('Present'))).toBe(true)
+    await page.keyboard.press('Escape')
+
+    // Exact 900px fine stays narrow desktop; coarse switches to phone
+    await page.setViewport({ width: 900, height: 800 })
+    await page.waitForFunction(() => innerWidth === 900)
+    await page.waitForSelector('button[aria-label="Canvas actions"]')
+    expect(await page.$eval(tools, (el) => el.getAttribute('aria-orientation'))).toBe('vertical')
+    await page.setViewport({ width: 900, height: 800, isMobile: true, hasTouch: true })
+    await page.waitForSelector(`${tools}[aria-orientation="horizontal"]`)
+
+    // Returning to wide restores the saved 340px Layers width
+    await page.setViewport({ width: 1440, height: 900 })
+    await page.waitForSelector(panel)
+    expect(await page.$eval(panel, (el) => Math.round(el.getBoundingClientRect().width))).toBe(340)
+  })
 })

@@ -4,6 +4,21 @@ How the test suite is laid out and run: projects, the browser fixtures, the CI b
 demand (not auto-imported): open it before writing or debugging a server or browser test. The tools and versions are in
 [TECHSTACK.md](TECHSTACK.md#8-testing-stack).
 
+## Which tests to run
+
+- `bunx vitest run --changed origin/main` runs the tests that import what you changed, directly or through other files.
+- It misses most server and browser tests: they start the server or load the built app, which Vitest does not see as an
+  import (a change to `server/folders.ts` does not pick `folders.server.test.ts`). Search `tests/` for the module, route
+  or component you changed and run those files too.
+- Run `bun install` first in a new checkout. It generates `server/optionalEnv.ts`, and without that file `--changed`
+  selects most of the suite.
+- The whole suite (`bun run test`) can take over 20 minutes on a machine that is doing other work. Leave it to CI.
+- If a test hits a time limit, run its file once more on its own before looking for a bug: other work on the machine
+  may have slowed it down.
+- Say in the PR which tests you ran and which you left to CI.
+
+## How the suite is laid out
+
 - Vitest 5 - unit/integration tests across `server/` and `src/`; run via `bun run test`
   (`vitest run`). Tests live in `tests/`, sorted into projects by name (`vite.config.ts`): a file
   that starts a server is `*.server.test.ts`, one that drives Chromium `*.browser.test.ts`, one that
@@ -29,6 +44,10 @@ demand (not auto-imported): open it before writing or debugging a server or brow
   server as a whole and never reboots it. A file that fails on a shared server and passes with
   `DOOP_TEST_OWN_SERVER=1` (a server of its own) was broken by a file before it; the run's end names
   those files.
+- A test of what is stored does not restart the server, which takes seconds: `server.sql()` asks the database while the
+  server runs (after `server.settleWrites()`), and `server.dropIdle(canvasId)` drops a canvas from memory, so the next
+  request reads it from storage. Restart only when the restart is what the test is about, such as sockets on the
+  actor runtime, which outlive the server that let them in.
 - Browser tests drive one shared Chromium and one fixture server (`tests/browser.ts`), which
   `tests/globalSetup.browser.ts` starts before any worker runs. The server hands out a production build:
   `tests/fixtures.vite.config.ts` is the app's own build with every `tests/fixtures/*.html` as an
@@ -43,12 +62,19 @@ demand (not auto-imported): open it before writing or debugging a server or brow
   it with `serveBuilt(proxy)`: `pageControls.browser.test.ts`, whose subject is the room's broadcasts
   racing the HTTP responses and undo against the stored pages.
 - CI runs the browser tests on the Chrome for Testing build named in `.chrome-version`, installed
-  by the `test` job and passed as `CHROME_PATH`, so a runner image update cannot change the
+  by `.github/actions/chrome` in every job that runs one and passed as `CHROME_PATH`, so a runner image update cannot change the
   browser without a commit. `bun run test:linux [vitest args]` (`scripts/test-linux.sh`,
   `tests/linux.Dockerfile`, needs Docker) runs the suite in a two-CPU Linux container, for a
   test that fails on CI and passes on a Mac, and for the clipboard tests a Mac skips; on Apple
   Silicon the container uses Debian's Chromium, since Chrome for Testing has no Linux arm64 build.
-- Canvas actor tests that need the local actor runtime run with `bun run test:actors`.
+- A test that needs the local actor runtime skips itself on `process.env.DURABLE_ACTORS_CONTROL_PLANE_URL`, so the
+  ordinary run needs none. `bun run test:actors` starts a runtime and runs every test file that names a
+  `DURABLE_ACTORS_*` setting (`scripts/actorTests.ts`); CI's `test-actors` job is that command, its browser tests on
+  a runner of their own. So the gate itself puts a file in the job, in any project, for the whole file or one test of
+  it, with no name or list to keep up. Write it in the test file: a gate in a helper under `tests/` is refused, by the
+  command and by `tests/actorTests.fast.test.ts`.
+  Such a file runs in the ordinary shards too, with what it does not gate. Name files to run only those, or `tests/`
+  for the whole suite with a runtime.
 - A run sweeps what killed runs left (`tests/leftovers.ts`): `doop-test-*` folders unused for three hours, old
   PGlite dumps and, if it starts servers or Chromium, orphaned Chromiums and unused puppeteer profiles.
   `bun run test:clean` sweeps all.

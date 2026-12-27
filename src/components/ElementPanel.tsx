@@ -755,7 +755,7 @@ function TokenMenu({
                       inputSize="auto"
                       aria-label={t('inspector.tokenNewName')}
                       autoFocus
-                      className="font-mono text-caption md:text-caption"
+                      className="font-mono text-caption desktop:text-caption"
                       value={name}
                       disabled={busy}
                       onChange={(e) => setName(e.target.value)}
@@ -770,7 +770,7 @@ function TokenMenu({
                       variant="bare"
                       inputSize="auto"
                       aria-label={t('inspector.tokenValue')}
-                      className="font-mono text-caption md:text-caption"
+                      className="font-mono text-caption desktop:text-caption"
                       value={value}
                       disabled={busy}
                       onChange={(e) => setValue(e.target.value)}

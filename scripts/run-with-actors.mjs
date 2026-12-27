@@ -6,6 +6,7 @@ import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { startLocalActors } from 'durable-actors/dev'
+import { actorTestFiles } from './actorTests.ts'
 const entrypoint = 'actors/actor.ts'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
@@ -100,6 +101,18 @@ export async function prepareActors({ test = false, moveBack = false, environmen
   }
 }
 
+/** Vitest's arguments for `test`: the ones given, and every file that needs the runtime unless
+ *  they name files (`tests/` names them all). */
+async function vitestArguments(args) {
+  const { parseCLI } = await import('vitest/node')
+  if (parseCLI(['vitest', 'run', ...args]).filter.length > 0) return args
+  const files = actorTestFiles(root)
+  // No file would mean the whole suite to vitest.
+  if (files.length === 0) throw new Error('No test file needs the actor runtime.')
+  console.log(`[actors] Test files that need the runtime:\n${files.map((file) => `  ${file}`).join('\n')}`)
+  return [...files, ...args]
+}
+
 async function main() {
   const [mode, ...args] = process.argv.slice(2)
   if (!['dev', 'test', 'inspect', 'move-back'].includes(mode)) throw new Error('Unknown actor command.')
@@ -192,6 +205,7 @@ async function main() {
   }
 
   try {
+    const testArguments = test ? await vitestArguments(args) : []
     actors = await prepareActors({ test, moveBack: mode === 'move-back' })
     if (stopping) {
       await actors.stop()
@@ -214,7 +228,7 @@ async function main() {
         launch(['node_modules/vite/bin/vite.js', '--strictPort', ...args])
       } else if (mode === 'inspect') launch(['scripts/actor-inspect.ts', ...args])
       else if (mode === 'move-back') launch(['scripts/feature-flags.ts', 'move-back', ...args])
-      else launch(['node_modules/vitest/vitest.mjs', 'run', ...args])
+      else launch(['node_modules/vitest/vitest.mjs', 'run', ...testArguments])
     }
   } catch (error) {
     console.error(error)

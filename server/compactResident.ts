@@ -40,7 +40,6 @@ export function verifyCompactRead(
   defs: readonly ComponentDef[],
 ) {
   if (
-    !env.DOOP_COMPACT_FRAME_STORAGE ||
     view.length >= WORKER_THRESHOLD ||
     stored.length >= WORKER_THRESHOLD ||
     !stored.includes('<doop-use ') ||
@@ -75,7 +74,6 @@ export function retainCompactRead(
   defs: readonly ComponentDef[],
   verified = verifyCompactRead(frame.canvasId, frame.id, stored, view, defs) ?? null,
 ) {
-  if (!env.DOOP_COMPACT_FRAME_STORAGE) return
   if (view.length >= WORKER_THRESHOLD) return rememberBrowserSource(frame, stored)
   if (!verified) return
   const { source, expected, indices } = verified
@@ -114,7 +112,7 @@ export function refreshResident(
   defs: readonly ComponentDef[],
 ): ResidentRefresh | 'unchanged' | undefined {
   const before = resident(frame)
-  if (!before?.defs || !env.DOOP_LEAN_FRAME_STORAGE || !env.DOOP_COMPACT_FRAME_STORAGE) return
+  if (!before?.defs || !env.DOOP_LEAN_FRAME_STORAGE) return
   if (!before.defs.some((old) => followed.includes(old.id))) return 'unchanged'
   const next: ComponentDef[] = []
   let different = false

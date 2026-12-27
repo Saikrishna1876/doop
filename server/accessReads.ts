@@ -14,6 +14,7 @@ import {
   type FolderRole,
 } from '../shared/folders.ts'
 import { isWorkspaceRole, type LinkSharingPolicy, type WorkspaceRole } from '../shared/types.ts'
+import { mustSave, NotSaved } from './notSaved.ts'
 
 /**
  * What an access decision (server/access.ts) reads, from Postgres: a person's side (the
@@ -69,11 +70,9 @@ export function pendingActorRevoke() {
 }
 
 /** An access change that Postgres did not store: nothing changed, and the request says so. */
-export class AccessNotSaved extends Error {
-  constructor(cause: unknown) {
-    super("Couldn't save that change. Try again.", { cause })
-    this.name = 'AccessNotSaved'
-  }
+export class AccessNotSaved extends NotSaved {
+  override readonly code = 'access_not_saved'
+  override name = 'AccessNotSaved'
 }
 
 /** moves on with every access write, so a read that began before one is not cached after it */
@@ -83,10 +82,7 @@ let generation = 0
  *  rejects with `AccessNotSaved` when it was not stored. The caller changes memory after. */
 export async function accessWrite<T>(write: PromiseLike<T>): Promise<T> {
   try {
-    return await write
-  } catch (error) {
-    console.error('[access] a write was not stored', error)
-    throw new AccessNotSaved(error)
+    return await mustSave('access.write', write, AccessNotSaved)
   } finally {
     forgetPeopleAccess()
   }
@@ -177,16 +173,8 @@ export async function readPeopleAccess(userIds: readonly string[]): Promise<Map<
     .select({ id: t.userGroupMembers.groupId })
     .from(t.userGroupMembers)
     .where(inArray(t.userGroupMembers.userId, ids))
-  const [folderRows, groupRows, grantRows] = await Promise.all([
-    db
-      .select({
-        id: t.folders.id,
-        workspaceId: t.folders.workspaceId,
-        parentId: t.folders.parentId,
-        access: t.folders.access,
-      })
-      .from(t.folders)
-      .where(inArray(t.folders.workspaceId, workspaceIds)),
+  const [folders, groupRows, grantRows] = await Promise.all([
+    readFolderNodes(workspaceIds),
     db
       .select({ groupId: t.userGroupMembers.groupId, userId: t.userGroupMembers.userId })
       .from(t.userGroupMembers)
@@ -211,17 +199,6 @@ export async function readPeopleAccess(userIds: readonly string[]): Promise<Map<
         ),
       ),
   ])
-  const folders = new Map(
-    folderRows.map((f) => [
-      f.id,
-      {
-        id: f.id,
-        workspaceId: f.workspaceId,
-        parentId: f.parentId,
-        access: isFolderAccess(f.access) ? f.access : 'edit',
-      },
-    ]),
-  )
   /* group id -> its members among these people */
   const groupMembers = new Map<string, string[]>()
   for (const g of groupRows) groupMembers.set(g.groupId, [...(groupMembers.get(g.groupId) ?? []), g.userId])
@@ -242,6 +219,35 @@ export async function readPeopleAccess(userIds: readonly string[]): Promise<Map<
     }
   }
   return found
+}
+
+/** Every folder of these workspaces, by its id. */
+async function readFolderNodes(workspaceIds: readonly string[]): Promise<Map<string, FolderNode>> {
+  const rows = await db
+    .select({
+      id: t.folders.id,
+      workspaceId: t.folders.workspaceId,
+      parentId: t.folders.parentId,
+      access: t.folders.access,
+    })
+    .from(t.folders)
+    .where(inArray(t.folders.workspaceId, [...workspaceIds]))
+  return new Map(rows.map((row) => [row.id, { ...row, access: isFolderAccess(row.access) ? row.access : 'edit' }]))
+}
+
+/** A workspace's folders as they were read, and whether that read may still be used. */
+export interface WorkspaceFolders {
+  folders: ReadonlyMap<string, FolderNode>
+  current: () => boolean
+}
+
+/** A workspace's folders, read now, for a reader that keeps them (server/componentLibrary.ts):
+ *  `current` for as long as a person's cached access is, 10 s and never past an access write. */
+export async function readWorkspaceFolders(workspaceId: string): Promise<WorkspaceFolders> {
+  const began = generation
+  const at = Date.now()
+  const folders = await readFolderNodes([workspaceId])
+  return { folders, current: () => began === generation && fresh(at) }
 }
 
 /* ---- the canvas's side ---- */

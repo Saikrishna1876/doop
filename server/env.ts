@@ -185,12 +185,6 @@ const schema = {
      Reads compose either way (server/frameCompose.ts). To be removed once lean storage
      has run in production */
   DOOP_LEAN_FRAME_STORAGE: bool({ default: true }),
-  /* temporary kill switch: false stores every frame with its component instances written
-     out in full again, as before compact storage, so a change to a component's markup
-     rewrites the loaded frames using it. Reads expand either way, whatever mix of the two
-     forms the database holds (server/frameRest.ts). To be removed once compact storage
-     has run in production */
-  DOOP_COMPACT_FRAME_STORAGE: bool({ default: true }),
   /* for tests: serve POST /test/settle-writes, so a test awaits the database writes the
      server has waiting instead of sleeping past their debounce, shut down on a `shutdown`
      message over an IPC channel the way SIGTERM shuts it down, and, outside production,
@@ -205,6 +199,9 @@ const schema = {
      logged line per kind of write, or a thrown error. Unset: 'warn' in development, 'off'
      in production and under test (the integration harness sets 'throw'). */
   DOOP_WRITE_BOUNDARY: str({ choices: ['', 'off', 'warn', 'throw'], default: '' }),
+  /* what a pass that writes out many frames in one turn of the event loop does
+     (server/writeOutGuard.ts): a logged line per place, or a thrown error (the integration harness) */
+  DOOP_WRITE_OUT_GUARD: str({ choices: ['warn', 'throw'], default: 'warn' }),
   /* the stall watchdog (server/stallWatchdog.ts): a watcher thread logs the operations in
      flight once the event loop has not answered for STALL_LOG_MS, and ends the process
      (for the supervisor to restart it) after STALL_EXIT_MS; an operation that took
@@ -329,6 +326,7 @@ const schema = {
   STRIPE_WEBHOOK_SECRET: str({ default: undefined }),
   STRIPE_PRICE_TEAM_MONTHLY: str({ default: undefined }),
   STRIPE_PRICE_TEAM_YEARLY: str({ default: undefined }),
+  STRIPE_API_URL: origin({ default: 'https://api.stripe.com' }),
 
   /* ---------------------------------------------------- screenshots */
   CHROME_PATH: str({ default: undefined }),

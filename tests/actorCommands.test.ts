@@ -49,7 +49,7 @@ const { describeInlineData } = await import('../server/inlineData.ts')
 const { restingHtml } = await import('../server/frameRest.ts')
 const { checkFrameHtmlCommand, InvalidCommandError, runFrameCommand } = await import('../shared/frameCommands.ts')
 const { canvasPages } = await import('../shared/pages.ts')
-const { dryRunSettingsFor } = await import('../server/actorDryRun.ts')
+const { dryRunOf, dryRunSettingsFor } = await import('../server/actorDryRun.ts')
 const { normalizeFrameFields } = await import('../shared/frameFields.ts')
 const { WriteRefusedError } = await import('../shared/writeRefusal.ts')
 
@@ -394,6 +394,22 @@ describe.skipIf(!!sqliteUnavailable)('a frame HTML command run by the server and
       expect(found).toHaveLength(1)
       expect(run.server).toEqual({ ok: false, inline: describeInlineData(found, inline) })
     }
+  })
+
+  it('keeps the inline data no asset can be made of in what a person’s editor sends', async () => {
+    const video = '<main><video src="data:video/mp4;base64,QUJD"></video></main>'
+    const toActor = (command: Parameters<typeof runCanvasWrite>[1]) => dryRunOf(command, {}) as FrameHtmlCommand
+    const input = { name: 'Kept', html: page(video), pageId: firstPage() }
+    const create = { type: 'create-frame', input, actor: human, browser: true } as const
+    const made = await bothHosts((now) => toActor({ ...create, input: { ...input, id: `kept-${now}` } }), create)
+    expect(made.actor).toMatchObject({ ok: true, frame: { html: expect.stringContaining(video) } })
+    expect(made.server).toMatchObject({ html: expect.stringContaining(video) })
+
+    const frameId = actions.createFrame(canvas.id, { name: 'Edited', html: page('<main></main>') }, human)!.id
+    const save = { type: 'write-frame', frameId, patch: { html: page(video) }, actor: human, browser: true } as const
+    const saved = await bothHosts(() => toActor(save), save)
+    expect(saved.actor).toMatchObject({ ok: true, frame: { html: expect.stringContaining(video) } })
+    expect(saved.server).toMatchObject({ html: expect.stringContaining(video) })
   })
 
   it('creates a frame, placed and stacked on its page', async () => {

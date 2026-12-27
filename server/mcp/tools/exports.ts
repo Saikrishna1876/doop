@@ -243,7 +243,7 @@ export function registerExportTools(server: McpServer, ctx: ToolContext): void {
       const f = await frameFor(frame_id, 'view')
       if (!f) return noFrame(frame_id)
       if (!element_id === !selector) return err('pass exactly one of element_id or selector')
-      const result = layerExport(f, element_id ? { elementId: element_id } : { selector: selector! }, {
+      const result = await layerExport(f, element_id ? { elementId: element_id } : { selector: selector! }, {
         format,
         quality,
         scale,

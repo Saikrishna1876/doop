@@ -2,17 +2,15 @@ import { z } from 'zod'
 import {
   maxFrameViewBytes as maxSingleBytes,
   frameViewLimit,
-  viewMode,
   type FrameView,
   type FrameViewPage,
-  type ViewRequest,
+  type ViewMode,
 } from '../shared/frameViews.ts'
 import type { Frame } from '../shared/types.ts'
 import { composeFrameHtml } from '../shared/frameCompose.ts'
-import { mappedBrowserSource } from './browserSource.ts'
+import { browserSourceAtHand, mappedBrowserSource } from './browserSource.ts'
 import type { CanvasResources } from './frameCompose.ts'
-import { htmlLoaded, residentSource, residentDigest } from './frameHtml.ts'
-import { env } from './env.ts'
+import { htmlLoaded, loadedHtmlLength, residentSource, residentDigest } from './frameHtml.ts'
 
 const id = z.string().min(1).max(128)
 export const viewQuery = z.strictObject({
@@ -28,18 +26,48 @@ export const viewQuery = z.strictObject({
     .transform(Number),
 })
 
-export function deliveryMode(request: ViewRequest) {
-  return viewMode(request, env.DOOP_COMPACT_FRAME_STORAGE)
-}
-
 const maxPageBytes = 2 * 1024 * 1024
 
+type Renderer = 'worker' | 'server'
+
+/** Is the frame's view made from its HTML? The others go as their source, which is in memory. */
+export function sentWhole(
+  frame: Frame,
+  { components }: CanvasResources,
+  mode: ViewMode,
+  streaming: boolean,
+  renderer?: Renderer,
+): boolean {
+  return htmlLoaded(frame) && !(mode === 'source' && !streaming && sourceReady(frame, components, renderer))
+}
+
+/** The first of the frames sent whole, as many as fill a page: what a worker writes out before `viewPage` reads them
+ *  (`writtenFrames`, server/writeOut.ts). `full`: a page ends with the last of them. */
+export function firstPage(whole: readonly Frame[]): { frames: Frame[]; full: boolean } {
+  const frames: Frame[] = []
+  let chars = 0
+  for (const frame of whole) {
+    frames.push(frame)
+    chars += loadedHtmlLength(frame)
+    if (chars >= maxPageBytes) return { frames, full: true }
+  }
+  return { frames, full: false }
+}
+
+function sourceReady(frame: Frame, components: CanvasResources['components'], renderer?: Renderer): boolean {
+  if (renderer === 'server') return false
+  if (residentSource(frame) !== undefined) return !renderer || residentDigest(frame) !== undefined
+  return renderer === 'worker' && browserSourceAtHand(frame, components)
+}
+
+/** `written` answers the frame's HTML, which a worker may have written out ahead (`firstPage`). */
 export function frameView(
   frame: Frame,
   resources: CanvasResources,
-  mode: ReturnType<typeof deliveryMode>,
+  mode: ViewMode,
   streaming: boolean,
-  renderer?: 'worker' | 'server',
+  renderer?: Renderer,
+  written: () => string = () => frame.html,
 ): FrameView {
   const { id: frameId, updatedAt, rendered = 0 } = frame
   if (!htmlLoaded(frame)) return { frameId, kind: 'unavailable' }
@@ -51,9 +79,10 @@ export function frameView(
     const digest = residentDigest(frame)
     if (digest) return { ...stamp, kind: 'source', source, digest }
   }
-  const mapped = editable && renderer === 'worker' ? mappedBrowserSource(frame, resources.components) : undefined
+  const mapped =
+    editable && renderer === 'worker' ? mappedBrowserSource(frame, resources.components, written) : undefined
   if (mapped) return { ...stamp, kind: 'source', ...mapped }
-  const expanded = frame.html
+  const expanded = written()
   if (expanded.length > maxSingleBytes) return { frameId, kind: 'too-large' }
   // Explicit browser readers can also edit ordinary or mixed documents.
   // A worker mismatch requests this exact server expansion, never a new source.
@@ -66,12 +95,14 @@ export function frameView(
 
 /** Results always form a prefix of the caller's priority order. Continue
  * with the unreturned IDs. One larger frame can travel on its own, up to
- * a hard limit. An over-limit item still advances the cursor. */
-export function viewPage(ids: readonly string[], read: (id: string) => FrameView): FrameViewPage {
+ * a hard limit. An over-limit item still advances the cursor. `read` answers
+ * nothing for a frame that is not ready to be read: the page ends before it. */
+export function viewPage(ids: readonly string[], read: (id: string) => FrameView | undefined): FrameViewPage {
   const views: FrameView[] = []
   let bytes = Buffer.byteLength(JSON.stringify({ version: 1, views }))
   for (const frameId of ids) {
     let item = read(frameId)
+    if (!item) break
     let size = Buffer.byteLength(JSON.stringify(item))
     if (size + 32 > maxSingleBytes) {
       item = { frameId, kind: 'too-large' }

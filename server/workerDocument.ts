@@ -17,3 +17,9 @@ export function documentOf(canvasId: string, frame: FrameDocument) {
     return html
   })
 }
+
+/** The document of a frame held as its references, for the main thread, which then need not write it out itself
+ *  (`changeFrames` keeps it as the job's `prior`). */
+export function writtenOut(frame: FrameDocument, html: string): string | undefined {
+  return 'html' in frame ? undefined : html
+}

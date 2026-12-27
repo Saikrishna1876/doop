@@ -82,8 +82,6 @@ export const canvas = {
   resizeAgents: 'Resize Agents panel',
   canvasActionsDescription: 'Layers, import, export, share, Prototype mode, or your account settings.',
   layers: 'Layers',
-  importWebsite: 'Import website',
-  shareCanvas: 'Share canvas',
   prototypeMode: 'Prototype mode',
   leavePrototypeMode: 'Leave Prototype mode',
   frameInspector: 'Frame inspector',

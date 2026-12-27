@@ -36,7 +36,7 @@ import {
 } from './frameFields.ts'
 import { restingHtml } from './frameRest.ts'
 import { MAX_STACK_WRITES, stackOf, type StackWrite } from './frameStack.ts'
-import { remapFrameTargets } from './prototype.ts'
+import { namesFrame, opensFrame, remapFrameTargets } from './prototype.ts'
 
 /**
  * The frame commands of the canvas write entry (server/canvasWrites.ts) beyond writing a
@@ -445,7 +445,7 @@ function copyFrames(store: FrameMetaCommandStore, command: Of<'copy-frames'>, no
      from its template, which its stored reference does not spell out */
   const linking = store
     .components()
-    .filter((def) => !isDeleted(def) && remapFrameTargets(def.template, ids) !== def.template)
+    .filter((def) => !isDeleted(def) && opensFrame(def, ids))
     .map((def) => def.id)
   const frames = sources.map(({ fields, stored }) => {
     const { approval: _approval, ...kept } = fields
@@ -464,10 +464,6 @@ function copyFrames(store: FrameMetaCommandStore, command: Of<'copy-frames'>, no
   })
   return { ok: true, frames, wrote: frames.length > 0, ...nothing }
 }
-
-/** A link to a frame wherever it is written: in an attribute `remapFrameTargets` reads, or in what
- *  a stored reference keeps beside it (a prop's value, an override's or a slot's markup as JSON). */
-const A_TARGET = /\b(?:navigate|swap-overlay|overlay):([\w-]{1,64})(?![\w-])/g
 
 /**
  * A copied frame's HTML as it is stored, its links to copied frames pointed at the copies, as
@@ -493,7 +489,7 @@ function copiedHtml(
   if (!stored.includes('<doop-use')) return plain
   const viaInstance =
     (linking.length > 0 && store.components().some((def) => !isDeleted(def) && stored.includes(def.id))) ||
-    [...plain.matchAll(A_TARGET)].some((match) => ids.has(match[1]!))
+    namesFrame(plain, ids)
   if (!viaInstance) return plain
   const rendered = store.wakeHtml(stored)
   const remapped = remapFrameTargets(rendered, ids)

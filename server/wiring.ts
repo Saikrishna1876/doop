@@ -1,4 +1,4 @@
-import { contentReachOf, openWorkspaceLibraries } from './componentLibrary.ts'
+import { contentReachOf, libraryFolders, openWorkspaceLibraries } from './componentLibrary.ts'
 import { store } from './store.ts'
 import * as actions from './actions.ts'
 import { onCanvasEvent } from './events.ts'
@@ -9,7 +9,6 @@ import * as persist from './db/persist.ts'
 import { readHtmlForRefsThrough } from './actorRefs.ts'
 import { wireCanvasWrites } from './canvasWrites.ts'
 import { composedHtml } from './frameCompose.ts'
-import { storesCompactly } from './frameRest.ts'
 import { openRooms } from './realtime/rooms.ts'
 import { broadcast } from './realtime/broadcast.ts'
 import { agentTouch } from './realtime/presence.ts'
@@ -31,13 +30,15 @@ export function wireServices(): void {
   readHtmlForRefsThrough(async (frame) => (await store.renderableFrame(frame.id))?.html)
   /* reading a canvas's components reaches into its libraries: their content is loaded with it */
   store.setContentReach(contentReachOf, openWorkspaceLibraries)
+  /* and which of them serve it goes by its workspace's folders */
+  store.keepPerCanvas(libraryFolders)
   /* frames rest as references into their canvas's components (server/frameRest.ts); a canvas
      on an actor keeps its frames' HTML there, rendered, and is stored as given */
   persist.restFramesThrough((canvasId) => {
     const canvas = store.getCanvas(canvasId)
     /* its components not in memory (they live in its actor, not read yet): stored as given */
     if (!canvas || !store.contentLoaded(canvasId)) return undefined
-    return storesCompactly(canvas) ? (canvas.components ?? []) : undefined
+    return canvas.components ?? []
   })
   /* after the room has been told: email for the people who were not in it */
   onCanvasEvent(commentNotifications.onCanvasEvent)

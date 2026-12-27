@@ -4,13 +4,15 @@ import { DOOP_ATTR } from '../shared/doopAttrs.ts'
 import { withCanvasSupplies, type CanvasSupplies } from '../shared/frameCommands.ts'
 import { sameSource, storedForm } from '../shared/frameCompose.ts'
 import { restingMap, wakingMap } from '../shared/frameLift.ts'
-import { packMap, type FrameMap } from '../shared/frameMap.ts'
+import type { FrameMap } from '../shared/frameMap.ts'
 import { prepareFramePatch } from '../shared/framePatch.ts'
 import { prepareFrameHtml, type FrameWriteStore } from '../shared/framePipeline.ts'
 import { wakingHtml } from '../shared/frameWake.ts'
+import { AttachedLibrary, takeUpNamed, type LibraryAttachment } from '../shared/libraryCommands.ts'
 import { WorkBudgetError } from './workBudget.ts'
 import { restingHtml } from './frameRest.ts'
 import { env } from './env.ts'
+import { packWithDigest } from './viewDigest.ts'
 
 export interface RenderInput {
   canvasId: string
@@ -70,44 +72,66 @@ export function finishRender(
   const icons = composed.includes('/icons/iconify/') ? composed : undefined
   if (sameSource(html, prior, defs, env.DOOP_LEAN_FRAME_STORAGE)) return { kind: 'unchanged', icons }
   /* When the comparison runs out of budget, keep the ordinary write. */
-  if (env.DOOP_COMPACT_FRAME_STORAGE) {
-    try {
-      const { source, map } = restingMap(html, defs)
-      const same = source === priorSource || (source === restingHtml(prior, defs) && !renamesSlot(prior, html))
-      const kind = same ? 'rerender' : 'write'
-      return { kind, html, icons, map }
-    } catch (error) {
-      if (!(error instanceof WorkBudgetError)) console.error('[frames] comparing a frame at rest failed', error)
-    }
+  try {
+    const { source, map } = restingMap(html, defs)
+    const same = source === priorSource || (source === restingHtml(prior, defs) && !renamesSlot(prior, html))
+    const kind = same ? 'rerender' : 'write'
+    return { kind, html, icons, map }
+  } catch (error) {
+    if (!(error instanceof WorkBudgetError)) console.error('[frames] comparing a frame at rest failed', error)
   }
   return { kind: 'write', html, icons }
 }
 
-/** Each worker sees its own writes to a private copy of the definitions. External
- * reads need the live store. Discard the entire speculative pass in that case. */
+/** What the rest of the canvas would answer a write, sent ahead with it. */
+export interface CanvasAnswers {
+  /** by component id, of those asked about so far: does the frame its main is said to be in hold it? */
+  mains: ReadonlyMap<string, boolean>
+  /** what the workspace's libraries publish under the names asked about so far */
+  library: LibraryAttachment | undefined
+  /** filled with what the write asked and nobody answered yet */
+  needs: { mains: Set<string>; names: Set<string> }
+}
+
+/** Each worker sees its own writes to a private copy of the definitions. What it asks of the rest of the canvas
+ * is in `answers`. Without them such a question needs the live store: the entire speculative pass is discarded. */
 export function inFrameSnapshot<T>(
   { canvasId, defs, supplies }: Pick<RenderInput, 'canvasId' | 'defs' | 'supplies'>,
   run: (snapshot: FrameWriteStore, saved: ComponentDef[]) => T,
+  answers?: CanvasAnswers,
 ): T | undefined {
   const saved: ComponentDef[] = []
   const needsStore = new Error('render needs the live store')
   function external(): never {
     throw needsStore
   }
+  const library = new AttachedLibrary(answers?.library ?? {})
   const snapshot: FrameWriteStore = {
     canvasId,
     components: () => defs,
     frameHtml: external,
-    frameHoldsMain: external,
-    missingComponent: external,
+    frameHoldsMain(_frameId, id) {
+      if (!answers) return external()
+      const held = answers.mains.get(id)
+      if (held === undefined) answers.needs.mains.add(id)
+      return held ?? false
+    },
+    missingComponent(ref, adoption, issues) {
+      if (!answers) return external()
+      const resolved = library.named(ref)
+      if (resolved !== 'unasked') return takeUpNamed(snapshot, resolved, adoption, issues, library.origin, Date.now())
+      answers.needs.names.add(ref)
+      return undefined
+    },
     iconOrigin: supplies.iconOrigin,
     leanFrames: env.DOOP_LEAN_FRAME_STORAGE,
-    compactFrames: env.DOOP_COMPACT_FRAME_STORAGE,
+    compactFrames: true,
     saveComponent(def) {
       const index = defs.findIndex((other) => other.id === def.id)
-      if (index < 0) throw needsStore
+      if (index < 0 && !answers) throw needsStore
       markRenderRev(def, defs[index])
-      defs[index] = def
+      if (index < 0) defs.push(def)
+      else defs[index] = def
       saved.push(def)
     },
   }
@@ -126,8 +150,8 @@ export function renderSnapshot(given: RenderInput) {
     const html = fromSource ? '' : priorHtml(given)
     const prepared = fromSource ? undefined : prepareFrameHtml(snapshot, frameId, html, by, html)
     const { map, ...result } = fromSource ?? finishRender(prepared!.html, html, defs, supplies, held?.source)
-    const packed = map && packMap(map, defs)
-    return { saved, changed: prepared?.changed ?? [], result, map: packed && { source: map.source, packed } }
+    const packed = map && 'html' in result && packWithDigest(map, result.html, defs)
+    return { saved, changed: prepared?.changed ?? [], result, map: packed ? { source: map.source, packed } : undefined }
   })
 }
 

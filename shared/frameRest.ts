@@ -46,9 +46,7 @@ import { DOOP_ATTR } from './doopAttrs.ts'
  *    before this, and the ones kept back above) are brought up to their component's
  *    current revision, as the propagation queue used to do by rewriting them.
  *
- * Both read a mix of the two forms. `DOOP_COMPACT_FRAME_STORAGE=false` is the
- * temporary switch back to storing rendered HTML (the server's `restingHtml`,
- * server/frameRest.ts, is this one behind that switch); reading is the same either way.
+ * Both read a mix of the two forms.
  * A canvas on an actor keeps its frames' HTML there in the same two forms: the server
  * writes it at rest and reads it awake (server/actorFrames.ts), and a browser, which
  * writes to the actor directly, writes it rendered.

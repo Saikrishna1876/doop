@@ -245,6 +245,24 @@ async function pagesClient(
   return { client, close, body }
 }
 
+it('returns a retryable tool error when the target canvas is changing too quickly to load', async ({
+  onTestFinished,
+}) => {
+  const { store } = await import('../server/store.ts')
+  const { CanvasLoadConflict } = await import('../server/canvasLifecycle.ts')
+  const canvas = { id: 'mcp-conflict', ownerId: 'test-owner-id', name: 'Pages', frames: [] }
+  const { client, close } = await pagesClient(canvas)
+  onTestFinished(close)
+  const load = vi.spyOn(store, 'load').mockRejectedValueOnce(new CanvasLoadConflict())
+  onTestFinished(() => load.mockRestore())
+  const result = await client.callTool({
+    name: 'create_canvas_page',
+    arguments: { canvas_id: canvas.id, name: 'Mobile', agent_name: 'Agent' },
+  })
+  expect(result.isError).toBe(true)
+  expect(result.content).toEqual([{ type: 'text', text: 'Error: ' + new CanvasLoadConflict().message }])
+})
+
 it('create_canvas_page adds a named page with a fresh id and keeps the rest', async () => {
   const { client, close, body } = await pagesClient({
     id: 'mcp-page-create',

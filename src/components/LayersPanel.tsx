@@ -16,12 +16,12 @@ import { canEditOpenCanvas, pickedSelectors, useStore, type State } from '../lib
 import { layerPlacement } from '../lib/frameBridge'
 import { currentPageCanvas, usePageFramesIgnoringBoxes, usePageLoading } from '../lib/pages'
 import { PagesPanel, sectionHeading } from './PagesPanel'
-import { PageFind } from './PageFind'
+import { FindPanel } from './FindPanel'
 import { getIdentity } from '../lib/identity'
 import { renameComponent } from '../lib/components'
 import {
   ancestorsOf,
-  filterLayers,
+  componentRowName,
   holdingLayerTrees,
   holdsChildren,
   layerTreeOf,
@@ -58,7 +58,7 @@ import {
 } from '../lib/layerEdits'
 import { cn } from '@/lib/utils'
 import { AgentIcon } from './AgentIcon'
-import { LayerKindIcon } from './LayerKindIcon'
+import { LayerIcon } from './LayerKindIcon'
 import { ComponentsPanel } from './ComponentsPanel'
 import { FrameContextMenu } from './FrameContextMenu'
 import { FrameApprovalBadge } from './FrameApproval'
@@ -68,7 +68,6 @@ import {
   PanelClose,
   PanelHeader,
   PanelIconTab,
-  PanelSearch,
   PanelTabs,
   PanelTabsRoot,
   type PanelResize,
@@ -91,7 +90,6 @@ import {
   FrameIcon,
   LayersIcon,
   ComponentIcon,
-  InstanceIcon,
   BracesIcon,
   LockIcon,
   LockOpenIcon,
@@ -184,25 +182,23 @@ function targetOf(row: VisibleRow, place: DropPlace): DropTarget {
 
 /** The tree's lines. `frames` is the page's paint order, back to front; the
  *  list runs the other way, so the frame in front is at the top. */
-function visibleRows(frames: Frame[], query: string, expanded: Set<string>): VisibleRow[] {
+function visibleRows(frames: Frame[], expanded: Set<string>): VisibleRow[] {
   const rows: VisibleRow[] = []
   for (const frame of [...frames].reverse()) {
-    const tree = query ? filterLayers(layerTreeOf(frame), query) : null
-    if (query && !frame.name.toLowerCase().includes(query) && tree?.length === 0) continue
     const walk = (list: LayerNode[], depth: number, parentKey: string, dim: boolean) => {
       for (const node of list) {
         const key = rowKey(frame.id, node.selector)
-        const nodeOpen = node.children.length > 0 && (!!query || expanded.has(key))
+        const nodeOpen = node.children.length > 0 && expanded.has(key)
         rows.push({ kind: 'node', key, frame, node, depth, open: nodeOpen, parentKey, dim })
         if (nodeOpen) walk(node.children, depth + 1, key, dim || node.hidden)
       }
     }
     /* a standalone element is its one layer, at the root */
     const standalone = standaloneSelector(frame)
-    const shape = standalone ? (tree ?? layerTreeOf(frame)).find((n) => n.selector === standalone) : undefined
+    const shape = standalone ? layerTreeOf(frame).find((n) => n.selector === standalone) : undefined
     if (standalone && shape) {
       const key = rowKey(frame.id, shape.selector)
-      const open = shape.children.length > 0 && (!!query || expanded.has(key))
+      const open = shape.children.length > 0 && expanded.has(key)
       rows.push({
         kind: 'node',
         key,
@@ -217,8 +213,8 @@ function visibleRows(frames: Frame[], query: string, expanded: Set<string>): Vis
       if (open) walk(shape.children, 1, key, !!frame.hidden || shape.hidden)
       continue
     }
-    const open = !!query || expanded.has(frame.id)
-    const nodes = open ? (tree ?? layerTreeOf(frame)) : []
+    const open = expanded.has(frame.id)
+    const nodes = open ? layerTreeOf(frame) : []
     rows.push({ kind: 'frame', key: frame.id, frame, open, empty: open && nodes.length === 0 })
     walk(nodes, 1, frame.id, !!frame.hidden)
   }
@@ -277,9 +273,8 @@ export function LayersPanel({
     }
   }
   const t = useT()
-  const [query, setQuery] = useState('')
-  /* Find across every page, from the Pages heading's magnifier, in place of the two lists */
-  const [finding, setFinding] = useState(false)
+  /* Find, from ⌘F or the Pages heading's magnifier, in place of the two lists */
+  const finding = useStore((s) => !!s.find)
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
   /* the row being dragged and where it would land; the pointer handlers are
      bound to the window for the length of the press, so they read the rows
@@ -335,13 +330,9 @@ export function LayersPanel({
     })
   }
 
-  const q = query.trim().toLowerCase()
   /* the panel holds the trees its rows show, so a read of one frame elsewhere never drops them */
   const holder = useId()
-  const rows = useMemo(
-    () => holdingLayerTrees(holder, () => visibleRows(frames, q, expanded)),
-    [holder, frames, q, expanded],
-  )
+  const rows = useMemo(() => holdingLayerTrees(holder, () => visibleRows(frames, expanded)), [holder, frames, expanded])
   useEffect(() => () => releaseLayerTrees(holder), [holder])
   useEffect(() => {
     rowsRef.current = rows
@@ -829,14 +820,14 @@ export function LayersPanel({
           <TokensSection />
         </PanelBody>
       )}
-      {tab === 'layers' && finding && canvasId && (
-        <PageFind key={canvasId} canvasId={canvasId} onClose={() => setFinding(false)} />
-      )}
+      {tab === 'layers' && finding && canvasId && <FindPanel key={canvasId} canvasId={canvasId} />}
       {tab === 'layers' && !(finding && canvasId) && (
         <>
           {/* Figma's order: the pages at the top, the frames of the active page
-          under them, the search at the bottom within thumb's reach */}
-          {canvasId && <PagesPanel key={canvasId} canvasId={canvasId} onFind={() => setFinding(true)} />}
+          under them */}
+          {canvasId && (
+            <PagesPanel key={canvasId} canvasId={canvasId} onFind={() => useStore.getState().openFind('find')} />
+          )}
           <div className={cn('mt-1.5 flex h-6 flex-none items-center justify-between pr-2.5 pl-3.5', sectionHeading)}>
             <span data-slot="frame-section-heading" className={sectionHeading}>
               {t('panels.layersTitle')}
@@ -885,11 +876,6 @@ export function LayersPanel({
               {!pageLoading && frames.length === 0 && (
                 <div className="px-3 py-6 text-center text-label text-ink-faint">{t('panels.layersEmpty')}</div>
               )}
-              {frames.length > 0 && rows.length === 0 && (
-                <div className="px-3 py-6 text-center text-label text-ink-faint">
-                  {t('panels.layersNoMatch', { query: query.trim() })}
-                </div>
-              )}
               {rows.map((row) =>
                 row.kind === 'frame' ? (
                   <FrameRow
@@ -926,7 +912,6 @@ export function LayersPanel({
               )}
             </PanelBody>
           </ContextMenuArea>
-          <PanelSearch value={query} placeholder={t('panels.layersSearch')} onChange={setQuery} />
         </>
       )}
     </Panel>
@@ -1006,7 +991,7 @@ function ItemNameInput({
       aria-label={t('panels.layersName')}
       variant="bare"
       inputSize="auto"
-      className="h-5 w-full bg-surface px-1 text-ink shadow-elevation-1-focus md:text-body"
+      className="h-5 w-full bg-surface px-1 text-ink shadow-elevation-1-focus desktop:text-body"
       defaultValue={name}
       onFocus={(e) => e.target.select()}
       onPointerDown={(e) => e.stopPropagation()}
@@ -1191,11 +1176,9 @@ function NodeRow({
      renames the component, renaming an instance's names that layer alone (an
      override the instance keeps, still linked) */
   const main = node.component === 'main' ? component : undefined
-  /* a name inherited from the main is not the instance's own */
   const rootKey = useMemo(() => (component ? rootPartKey(component) : undefined), [component])
-  const ownName = node.component === 'instance' && !!rootKey && !!node.namedParts?.includes(rootKey)
   const { label, startRename } = useItemRename(
-    standalone ? frame.name : ownName ? node.label : (componentName ?? node.label),
+    standalone ? frame.name : component ? componentRowName(node, component, rootKey) : node.label,
     !readOnly && !internal && !frame.locked && !node.locked,
     (value) => {
       if (main) void renameMain(main, frame, standalone, value)
@@ -1212,15 +1195,7 @@ function NodeRow({
       drop={drop}
       caret={<Caret open={row.open} present={hasChildren} />}
       onCaret={hasChildren ? onToggle : undefined}
-      icon={
-        node.component === 'main' ? (
-          <ComponentIcon width={14} height={14} className="text-brand" data-component-icon="main" />
-        ) : node.component === 'instance' ? (
-          <InstanceIcon width={14} height={14} className="text-brand" data-component-icon="instance" />
-        ) : (
-          <LayerKindIcon kind={node.kind} />
-        )
-      }
+      icon={<LayerIcon node={node} />}
       label={label}
       detail={standalone || componentName ? undefined : node.detail}
       selected={selected}

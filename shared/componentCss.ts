@@ -10,6 +10,7 @@ import selectorParser, { type Node as SelectorNode } from 'postcss-selector-pars
 import { parseHtml as parse } from './componentEngine.ts'
 import { elementIs } from './parse5Select.ts'
 import { DOOP_ATTR } from './doopAttrs.ts'
+import { pushAll } from './pushAll.ts'
 
 /**
  * What a main element takes along from its frame: the rules it uses, scoped so
@@ -488,7 +489,7 @@ function walkElements(node: Tree.ParentNode, visit: (el: Element) => void) {
   for (let next = stack.pop(); next; next = stack.pop()) {
     if (!('tagName' in next)) continue
     visit(next)
-    stack.push(...next.childNodes)
+    pushAll(stack, next.childNodes)
   }
 }
 

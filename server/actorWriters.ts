@@ -44,7 +44,8 @@ export function appliedRevision(canvasId: string): number | undefined {
 }
 
 /** The guard every store write to frames, components and tokens calls: an actor canvas takes
- *  them from the feeder alone. */
+ *  them from the feeder alone. A write that waited, for its turn or for a worker, asks it before
+ *  it goes on. */
 export function requireFeeder(canvasId: string, what: string) {
   if (feeding || !isActorCanvas(canvasId)) return
   throw new ActorCacheWriteError(canvasId, what)

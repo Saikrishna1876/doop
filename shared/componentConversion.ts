@@ -7,6 +7,7 @@ import { componentsUsedBy } from './frameCompose.ts'
 import type { SourceHtml } from './frameHtml.ts'
 import { restingHtml } from './frameRest.ts'
 import { wakingHtml } from './frameWake.ts'
+import { pushAll } from './pushAll.ts'
 
 type Remap = { previous: string | null; next: string }
 type Detachment = { instanceId: string; componentId: string }
@@ -39,8 +40,8 @@ function occurrences(doc: Tree.Document) {
         'tagName' in el.parentNode &&
         el.parentNode.tagName === USE_TAG
       )
-        stack.push(...el.content.childNodes)
-    } else stack.push(...el.childNodes)
+        pushAll(stack, el.content.childNodes)
+    } else pushAll(stack, el.childNodes)
   }
   found.sort((a, b) => (a.sourceCodeLocation?.startOffset ?? 0) - (b.sourceCodeLocation?.startOffset ?? 0))
   return { found, reserved, duplicate }

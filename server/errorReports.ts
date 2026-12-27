@@ -32,6 +32,7 @@ const REFUSAL_NAMES = new Set([
   'RendererBusyError',
   'WriteRefusedError',
   'FrameVersionConflict',
+  'CanvasBusyError',
   'CanvasMismatchError',
   'ClaimOutcomeUnknownError',
   'AbortError',

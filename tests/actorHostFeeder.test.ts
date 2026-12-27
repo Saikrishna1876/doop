@@ -7,7 +7,7 @@ import { until } from './support/until.ts'
 
 const actorRows = vi.hoisted(() => new Map<string, Frame>())
 const versions = vi.hoisted(() => [] as { frameId: string; html: string }[])
-vi.mock('../server/db/persist.ts', () => ({
+vi.mock('../server/db/writes/actorFrameRows.ts', () => ({
   openActorFrames: async (_canvasId: string, known: Frame[]) => ({
     frames: known.flatMap(({ id }) => actorRows.get(id) ?? []),
     held: known.map(({ id }) => id),
@@ -15,6 +15,8 @@ vi.mock('../server/db/persist.ts', () => ({
   }),
   readActorFrameHtml: async (_canvasId: string, ids: string[]) => ids.flatMap((id) => actorRows.get(id) ?? []),
   alignActorFrameRows: async () => {},
+}))
+vi.mock('../server/db/persist.ts', () => ({
   readTasks: async () => ({ tasks: [], feedback: [] }),
   saveCanvas: () => {},
   refreshAssetRefs: () => {},

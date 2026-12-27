@@ -7,7 +7,7 @@ import { newInlineData } from '../shared/inlineData.ts'
 import type { Canvas, Frame } from '../shared/types.ts'
 import { canvasSupplies } from './canvasFaces.ts'
 import { contextFor } from './components.ts'
-import { MAX_PARSE_HERE, currentFrameMap } from './frameMaps.ts'
+import { MAX_PARSE_HERE, currentFrameMap, mapAtHand, mapStands } from './frameMaps.ts'
 import { inFrameSnapshot } from './propagationRender.ts'
 import { store } from './store.ts'
 
@@ -66,6 +66,15 @@ export function readAgentFrame(frame: Frame): AgentFrame | undefined {
   return map && agentFrame(map, contextFor(frame.canvasId))
 }
 
+/** The same, where telling takes neither a large document written out here nor a long parse. */
+export function agentFrameAtHand(frame: Frame): AgentFrame | undefined {
+  const defs = store.getCanvas(frame.canvasId)?.components ?? []
+  const readsView = mapAtHand(frame)
+  if (!readsView && !mapStands(frame, defs)) return undefined
+  const map = currentFrameMap(frame, defs)
+  return map && agentFrame(map, contextFor(frame.canvasId), { maxParse: MAX_PARSE_HERE, readsView })
+}
+
 /** The frame as agents read it with one find-and-replace made, when the text is there once and
  *  brings no inline data: anything else is told from the frame's other forms too. */
 export function editAgentFrame(frame: Frame, find: string, replace: string): string | undefined {
@@ -79,6 +88,6 @@ export function editAgentFrame(frame: Frame, find: string, replace: string): str
 /** The document a browser sent as a compact save of this frame, or undefined for it to send
  *  the document itself. */
 export function receivedDocument(frame: Frame, save: CompactSave): string | undefined {
-  const map = currentFrameMap(frame, store.getCanvas(frame.canvasId)?.components ?? [])
-  return map && savedDocument(map, save)
+  const map = mapAtHand(frame) && currentFrameMap(frame, store.getCanvas(frame.canvasId)?.components ?? [])
+  return map ? savedDocument(map, save) : undefined
 }

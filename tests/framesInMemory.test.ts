@@ -10,6 +10,7 @@ import type { Frame } from '../shared/types.ts'
 import { frameSnapshots } from '../server/frameSnapshot.ts'
 import {
   carriesHtml,
+  htmlKey,
   htmlLoaded,
   instancesShown,
   isCanvasElement,
@@ -18,8 +19,9 @@ import {
   unloadHtml,
 } from '../server/frameHtml.ts'
 import { mappedBrowserSource } from '../server/browserSource.ts'
+import { sentWhole } from '../server/frameViews.ts'
 import prepare from '../server/pageFrameWorker.ts'
-import { viewDigest } from '../server/viewDigest.ts'
+import { packWithDigest, viewDigest } from '../server/viewDigest.ts'
 import { currentFrameMap, frameMapOf, keepFrameMap, standingMap } from '../server/frameMaps.ts'
 import { onOperation } from '../server/workBudget.ts'
 
@@ -129,8 +131,47 @@ describe('a large frame in memory', () => {
     const frame = { ...frameOf('sum'), html: view }
     keepFrameMap(frame, unpackMap(source('sum'), view, map!, [def]))
     crowdOut()
-    const sent = mappedBrowserSource(frame, [def])
+    const sent = mappedBrowserSource(frame, [def], () => frame.html)
     expect(sent).toMatchObject({ source: source('sum'), digest: viewDigest(view) })
+    expect(written).toEqual([])
+  })
+
+  it('keeps its version when it lets go of its HTML, and has another once it is written', () => {
+    const { view, map } = wakingMap(source('version'), [def], 'version')
+    const frame = { ...frameOf('version'), html: view }
+    const version = htmlKey(frame)
+    keepFrameMap(frame, map)
+    expect(standingMap(frame)).toBeDefined()
+    expect(htmlKey(frame)).toBe(version)
+    crowdOut()
+    expect(frame.html).toBe(view)
+    expect(htmlKey(frame)).toBe(version)
+    frame.html = view.replace('Before', 'After')
+    expect(htmlKey(frame)).not.toBe(version)
+  })
+
+  it('is sent whole only where its source will not do', () => {
+    const { view, map } = wakingMap(source('saved'), [def], 'saved')
+    const frame = { ...frameOf('saved'), html: view }
+    keepFrameMap(frame, unpackMap(source('saved'), view, packWithDigest(map!, view, [def])!, [def]))
+    const moved = frameOf('moved')
+    moved.html = moved.html.replace('Before', 'After')
+    currentFrameMap(moved, [def])
+    crowdOut()
+    written = []
+    const whole = (mode: 'source' | 'composed', { defs = [def], streaming = false } = {}) => {
+      const resources = { tokens: [], themes: [], components: defs }
+      return [frame, moved].filter((one) => sentWhole(one, resources, mode, streaming, 'worker')).map(({ id }) => id)
+    }
+    expect(whole('source')).toEqual(['moved'])
+    expect(whole('composed')).toEqual(['saved', 'moved'])
+    expect(whole('source', { streaming: true })).toEqual(['saved', 'moved'])
+    expect(whole('source', { defs: [{ ...def }] })).toEqual(['saved', 'moved'])
+    expect(mappedBrowserSource(frame, [{ ...def }], () => view)).toBeUndefined()
+    expect(mappedBrowserSource(moved, [def], () => 'as a worker wrote it')?.digest).toBe(
+      viewDigest('as a worker wrote it'),
+    )
+    expect(whole('source')).toEqual([])
     expect(written).toEqual([])
   })
 

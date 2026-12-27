@@ -1,6 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import Stripe from 'stripe'
 import { Client, startServer, type Server } from './harness.ts'
+import {
+  changeSubscription,
+  sendSubscriptionEvent,
+  startStripe,
+  type StripeStandIn,
+  type SubscriptionNews,
+} from './stripeStandIn.ts'
 import {
   billedSeats,
   isWorkspaceActive,
@@ -15,23 +21,30 @@ import {
  * Billing-gated workspaces: with Stripe configured a fresh workspace cannot
  * grow until a subscription exists. The subscription arrives the way it
  * does in production — a signed webhook — built here with Stripe's own
- * test-signature helper, so nothing touches the network.
+ * test-signature helper, and the calls the server makes go to a stand-in on
+ * this machine (stripeStandIn.ts), so nothing touches the network.
  */
 
-const WEBHOOK_SECRET = 'whsec_test_doop'
-
 let server: Server
+let stripe: StripeStandIn
 
 beforeAll(async () => {
-  server = await startServer({
-    STRIPE_SECRET_KEY: 'sk_test_doop_fake',
-    STRIPE_WEBHOOK_SECRET: WEBHOOK_SECRET,
-    STRIPE_PRICE_TEAM_MONTHLY: 'price_month',
-    STRIPE_PRICE_TEAM_YEARLY: 'price_year',
-  })
+  stripe = await startStripe()
+  server = await startServer(stripe.env)
 }, 70_000)
 
-afterAll(() => server?.stop())
+afterAll(async () => {
+  await server?.stop()
+  stripe?.stop()
+})
+
+/** The billing fields of a workspace as Postgres holds them. */
+const billingRow = async (id: string) =>
+  (
+    await server.sql(
+      `select status, seats, seats_bought, stripe_customer_id, stripe_subscription_id from workspaces where id = '${id}'`,
+    )
+  )[0]
 
 describe('plan catalogue', () => {
   it('prices a seat at roughly $20 a month', () => {
@@ -66,49 +79,10 @@ describe('plan catalogue', () => {
   })
 })
 
-/** A subscription event as Stripe would deliver it, signed with the test secret. */
-function subscriptionEvent(
-  id: string,
-  type: string,
-  created: number,
-  sub: { workspaceId: string; status: string; seats?: number; periodEnd?: number; subId?: string },
-) {
-  const items = sub.seats
-    ? [
-        {
-          id: 'si_test_1',
-          object: 'subscription_item',
-          quantity: sub.seats,
-          current_period_end: sub.periodEnd,
-          price: { id: 'price_month', object: 'price', recurring: { interval: 'month' } },
-        },
-      ]
-    : []
-  const payload = JSON.stringify({
-    id,
-    object: 'event',
-    type,
-    created,
-    data: {
-      object: {
-        id: sub.subId ?? 'sub_test_1',
-        object: 'subscription',
-        status: sub.status,
-        customer: 'cus_test_1',
-        cancel_at_period_end: false,
-        metadata: { workspaceId: sub.workspaceId },
-        items: { object: 'list', data: items },
-      },
-    },
-  })
-  const stripe = new Stripe('sk_test_doop_fake')
-  const signature = stripe.webhooks.generateTestHeaderString({ payload, secret: WEBHOOK_SECRET })
-  return fetch(`${server.base}/stripe/webhook`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'stripe-signature': signature },
-    body: payload,
-  })
-}
+const subscriptionChanges = (id: string, type: string, created: number, sub: SubscriptionNews) =>
+  changeSubscription(stripe, server, id, type, created, sub)
+const subscriptionEvent = (id: string, type: string, created: number, sub: SubscriptionNews) =>
+  sendSubscriptionEvent(server, id, type, created, sub)
 
 describe('workspaces behind Stripe', () => {
   let owner: Client
@@ -162,7 +136,7 @@ describe('workspaces behind Stripe', () => {
 
   it('a signed subscription event activates the workspace', async () => {
     const periodEnd = t0 + 30 * 86_400
-    const res = await subscriptionEvent('evt_1', 'customer.subscription.updated', t0, {
+    const res = await subscriptionChanges('evt_1', 'customer.subscription.updated', t0, {
       workspaceId,
       status: 'active',
       seats: 3,
@@ -217,17 +191,19 @@ describe('workspaces behind Stripe', () => {
   })
 
   it('a seat change Stripe refuses is reported and nothing changes', async () => {
-    /* the fake key makes every Stripe call fail, as a refusal would */
-    const res = await owner.req(`/api/workspaces/${workspaceId}/billing/seats`, {
-      method: 'PUT',
-      body: JSON.stringify({ seats: 7 }),
-    })
+    /* 3 seats were bought; two people are in it and one seat is chosen, so 2 are billed by now */
+    await expect.poll(() => billingRow(workspaceId)).toMatchObject({ seats: 2, seats_bought: 1 })
+    const before = await billingRow(workspaceId)
+    stripe.refuses = true
+    const res = await owner.put(`/api/workspaces/${workspaceId}/billing/seats`, { seats: 7 })
+    stripe.refuses = false
     expect(res.status).toBe(502)
+    expect(await billingRow(workspaceId)).toEqual(before)
     expect((await (await owner.get(`/api/workspaces/${workspaceId}`)).json()).seatsBought).toBe(1)
   })
 
   it('a canceled subscription freezes growth but keeps the canvases open', async () => {
-    const res = await subscriptionEvent('evt_2', 'customer.subscription.deleted', t0 + 10, {
+    const res = await subscriptionChanges('evt_2', 'customer.subscription.deleted', t0 + 10, {
       workspaceId,
       status: 'canceled',
     })
@@ -265,7 +241,7 @@ describe('workspaces behind Stripe', () => {
     expect(ws.invites.map((i: { email: string }) => i.email)).toEqual(['pending@test.dev'])
 
     /* the owner subscribes again — a new subscription id */
-    const res = await subscriptionEvent('evt_3', 'customer.subscription.created', t0 + 20, {
+    const res = await subscriptionChanges('evt_3', 'customer.subscription.created', t0 + 20, {
       workspaceId,
       status: 'active',
       seats: 3,
@@ -294,48 +270,278 @@ describe('workspaces behind Stripe', () => {
     expect(ws.seats).toBe(3)
   })
 
-  it('survives a restart with the billing state intact', async () => {
-    await server.stop({ keepData: true })
-    server = await startServer(
-      {
-        STRIPE_SECRET_KEY: 'sk_test_doop_fake',
-        STRIPE_WEBHOOK_SECRET: WEBHOOK_SECRET,
-        STRIPE_PRICE_TEAM_MONTHLY: 'price_month',
-        STRIPE_PRICE_TEAM_YEARLY: 'price_year',
-      },
-      server.dataDir,
-    )
-    const ws = await (await owner.get(`/api/workspaces/${workspaceId}`)).json()
-    expect(ws.status).toBe('active')
-    expect(ws.seats).toBe(3)
-    expect(ws.memberCount).toBe(3)
-    expect((await (await owner.get(`/api/workspaces/${seatCoId}`)).json()).seatsBought).toBe(10)
-  }, 70_000)
+  it('keeps the billing state in Postgres', async () => {
+    expect(await billingRow(workspaceId)).toEqual({
+      status: 'active',
+      seats: 3,
+      seats_bought: 1,
+      stripe_customer_id: 'cus_test_1',
+      stripe_subscription_id: 'sub_test_2',
+    })
+    expect(await billingRow(seatCoId)).toMatchObject({ status: 'inactive', seats_bought: 10 })
+    expect(
+      await server.sql(`select user_id from workspace_members where workspace_id = '${workspaceId}'`),
+    ).toHaveLength(3)
+  })
 
   it('an event for an unknown workspace is acknowledged and ignored', async () => {
-    const payload = JSON.stringify({
-      id: 'evt_test_3',
-      object: 'event',
-      type: 'customer.subscription.updated',
-      data: {
-        object: {
-          id: 'sub_x',
-          object: 'subscription',
-          status: 'active',
-          customer: 'cus_x',
-          metadata: { workspaceId: 'nope' },
-          items: { object: 'list', data: [] },
-          cancel_at_period_end: false,
-        },
-      },
-    })
-    const stripe = new Stripe('sk_test_doop_fake')
-    const signature = stripe.webhooks.generateTestHeaderString({ payload, secret: WEBHOOK_SECRET })
-    const res = await fetch(`${server.base}/stripe/webhook`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'stripe-signature': signature },
-      body: payload,
+    const news = { workspaceId: 'nope', status: 'active', subId: 'sub_x' }
+    const res = await subscriptionChanges('evt_test_3', 'customer.subscription.updated', t0, news)
+    expect(res.status).toBe(200)
+  })
+})
+
+describe('a billing change is stored before it is answered', () => {
+  const NOT_SAVED = { error: "Couldn't save that change. Try again.", code: 'not_saved' }
+  const t0 = Math.floor(Date.now() / 1000)
+  let owner: Client
+
+  beforeAll(async () => {
+    owner = await new Client(server).signUp('stored-owner@test.dev', 'Owner')
+  })
+
+  const workspace = async (name: string): Promise<string> =>
+    (await (await owner.post('/api/workspaces', { name })).json()).id
+  const summary = async (id: string) => (await owner.get(`/api/workspaces/${id}`)).json()
+  const checkout = (id: string, seats: number) =>
+    owner.post(`/api/workspaces/${id}/billing/checkout`, { interval: 'month', seats })
+  const setSeats = (id: string, seats: number) => owner.put(`/api/workspaces/${id}/billing/seats`, { seats })
+
+  /** A workspace with a live subscription, on Stripe and on file. */
+  async function subscribed(name: string, seats: number): Promise<{ id: string; subId: string }> {
+    const id = await workspace(name)
+    const subId = `sub_${id}`
+    const res = await subscriptionChanges(`evt_${id}`, 'customer.subscription.created', t0, {
+      workspaceId: id,
+      status: 'active',
+      seats,
+      subId,
     })
     expect(res.status).toBe(200)
+    return { id, subId }
+  }
+
+  /** Run `work` while Postgres refuses every change to this workspace's row. */
+  async function refusingWrites(id: string, work: () => Promise<void>) {
+    await server.sql(`alter table workspaces add constraint refuse_billing check (id <> '${id}') not valid`)
+    try {
+      await work()
+    } finally {
+      await server.sql('alter table workspaces drop constraint refuse_billing')
+    }
+  }
+
+  it('a seat change is on Stripe and in the row when it answers', async () => {
+    const { id, subId } = await subscribed('Grows', 2)
+    const res = await setSeats(id, 6)
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({ seats: 6, seatsBought: 6 })
+    expect(await billingRow(id)).toMatchObject({ seats: 6, seats_bought: 6 })
+    expect(stripe.subscriptions.get(subId)?.quantity).toBe(6)
+  })
+
+  it('a seat change Postgres refuses answers 503, and the row, the page and Stripe keep the old number', async () => {
+    /* Stripe bills 5 while the row's choice is still 1: "nothing changed" means the 5 */
+    const { id, subId } = await subscribed('Refused seats', 5)
+    expect(await billingRow(id)).toMatchObject({ seats: 5, seats_bought: 1 })
+    const [row, page] = [await billingRow(id), await summary(id)]
+
+    await refusingWrites(id, async () => {
+      const res = await setSeats(id, 9)
+      expect(res.status).toBe(503)
+      expect(await res.json()).toEqual(NOT_SAVED)
+      expect(await billingRow(id)).toEqual(row)
+      expect(await summary(id)).toEqual(page)
+      expect(stripe.subscriptions.get(subId)?.quantity).toBe(5)
+    })
+
+    expect((await setSeats(id, 9)).status).toBe(200)
+    expect(await billingRow(id)).toMatchObject({ seats: 9, seats_bought: 9 })
+    expect(stripe.subscriptions.get(subId)?.quantity).toBe(9)
+  })
+
+  it('a checkout whose customer is not stored answers 503 and opens nothing; the next one reuses it', async () => {
+    const id = await workspace('Refused checkout')
+    const [row, page] = [await billingRow(id), await summary(id)]
+    const [customers, checkouts] = [stripe.customers.length, stripe.checkouts.length]
+
+    await refusingWrites(id, async () => {
+      const res = await checkout(id, 4)
+      expect(res.status).toBe(503)
+      expect(await res.json()).toEqual(NOT_SAVED)
+      expect(await billingRow(id)).toEqual(row)
+      expect(await summary(id)).toEqual(page)
+      expect(stripe.checkouts).toHaveLength(checkouts)
+    })
+
+    expect((await checkout(id, 4)).status).toBe(200)
+    expect(stripe.customers).toHaveLength(customers + 1)
+    const customer = stripe.customers.at(-1)!.id
+    expect(await billingRow(id)).toMatchObject({ seats_bought: 4, stripe_customer_id: customer })
+    expect(stripe.checkouts.at(-1)).toEqual({ customer, quantity: 4 })
+    expect((await summary(id)).billing.portal).toBe(true)
+  })
+
+  it('a workspace renamed after a checkout that was not stored can still check out', async () => {
+    const id = await workspace('Before')
+    await refusingWrites(id, async () => {
+      expect((await checkout(id, 1)).status).toBe(503)
+    })
+    expect((await owner.patch(`/api/workspaces/${id}`, { name: 'After' })).status).toBe(200)
+    expect((await checkout(id, 1)).status).toBe(200)
+    expect(stripe.customers.at(-1)?.name).toBe('After')
+  })
+
+  it('two checkouts at the same moment make one customer', async () => {
+    const id = await workspace('Twice')
+    const customers = stripe.customers.length
+    const release = stripe.hold()
+    const both = Promise.all([checkout(id, 2), checkout(id, 2)])
+    await expect.poll(() => stripe.held).toBe(2)
+    release()
+    const answers = await both
+    expect(answers.map((res) => res.status)).toEqual([200, 200])
+    expect(stripe.customers).toHaveLength(customers + 1)
+    expect(await billingRow(id)).toMatchObject({ stripe_customer_id: stripe.customers.at(-1)!.id })
+  })
+
+  it('an event whose write fails is not acknowledged, and applies when Stripe sends it again', async () => {
+    const id = await workspace('Redelivered')
+    const row = await billingRow(id)
+    const send = () =>
+      subscriptionChanges('evt_again', 'customer.subscription.created', t0, {
+        workspaceId: id,
+        status: 'active',
+        seats: 2,
+        subId: `sub_${id}`,
+      })
+    await refusingWrites(id, async () => {
+      expect((await send()).status).toBe(500)
+      expect(await billingRow(id)).toEqual(row)
+      expect((await summary(id)).status).toBe('inactive')
+    })
+    expect((await send()).status).toBe(200)
+    expect(await billingRow(id)).toMatchObject({ status: 'active', seats: 2 })
+    expect((await summary(id)).status).toBe('active')
+  })
+
+  it('goes by what Postgres holds, not by what the server remembers', async () => {
+    const id = await workspace('By hand')
+    await server.sql(
+      `update workspaces set stripe_customer_id = 'cus_by_hand', stripe_subscription_id = 'sub_by_hand',
+       status = 'active', billing_event_at = ${t0} where id = '${id}'`,
+    )
+    const portal = await owner.post(`/api/workspaces/${id}/billing/portal`)
+    expect(await portal.json()).toEqual({ url: 'https://portal.example.test/cus_by_hand' })
+    expect((await checkout(id, 1)).status).toBe(409)
+
+    stripe.subscriptions.set('sub_by_hand', { workspaceId: id, status: 'active', quantity: 3 })
+    expect((await setSeats(id, 5)).status).toBe(200)
+    expect(stripe.subscriptions.get('sub_by_hand')?.quantity).toBe(5)
+
+    const synced = await owner.post(`/api/workspaces/${id}/billing/sync`)
+    expect(await synced.json()).toMatchObject({ status: 'active', plan: 'team', seats: 5 })
+  })
+
+  it('takes what Stripe says now, however far the last stored answer is ahead of this clock', async () => {
+    const { id, subId } = await subscribed('Clock behind', 1)
+    await server.sql(`update workspaces set billing_event_at = ${t0 + 1000} where id = '${id}'`)
+    const ended = { workspaceId: id, status: 'canceled', subId }
+    expect((await subscriptionChanges('evt_end', 'customer.subscription.deleted', t0 + 1, ended)).status).toBe(200)
+    expect(await billingRow(id)).toMatchObject({ status: 'canceled' })
+  })
+
+  it('does not store an answer from Stripe when another server stored one since it asked', async () => {
+    const { id, subId } = await subscribed('Two servers', 1)
+    const news = { workspaceId: id, status: 'past_due', seats: 1, subId }
+    const release = stripe.hold()
+    const late = subscriptionChanges('evt_late', 'customer.subscription.updated', t0 + 1, news)
+    await expect.poll(() => stripe.held).toBe(1)
+    await server.sql(
+      `update workspaces set status = 'canceled', billing_event_at = billing_event_at + 1 where id = '${id}'`,
+    )
+    release()
+    /* not acknowledged, so Stripe sends it again and the server asks again */
+    expect((await late).status).toBe(500)
+    expect(await billingRow(id)).toMatchObject({ status: 'canceled' })
+    expect((await subscriptionEvent('evt_late', 'customer.subscription.updated', t0 + 1, news)).status).toBe(200)
+    expect(await billingRow(id)).toMatchObject({ status: 'past_due' })
+  })
+
+  it('unlocks the workspace whose checkout the browser comes back from, and no other', async () => {
+    const [id, other] = [await workspace('Back from checkout'), await workspace('Someone else’s session')]
+    stripe.subscriptions.set('sub_back', { workspaceId: id, status: 'active', quantity: 2 })
+    const sync = async (ws: string) =>
+      (await owner.post(`/api/workspaces/${ws}/billing/sync`, { sessionId: 'cs_sub_back' })).json()
+    expect(await sync(other)).toMatchObject({ status: 'inactive' })
+    expect(await sync(id)).toMatchObject({ status: 'active', plan: 'team' })
+    expect(await billingRow(id)).toMatchObject({ status: 'active', stripe_subscription_id: 'sub_back' })
+  })
+
+  describe('of two paid subscriptions the one bought first is cancelled', () => {
+    async function boughtTwice(name: string) {
+      const id = await workspace(name)
+      const [first, second] = [`sub_${id}_a`, `sub_${id}_b`]
+      stripe.subscriptions.set(first, { workspaceId: id, status: 'active', quantity: 1, created: t0 })
+      stripe.subscriptions.set(second, { workspaceId: id, status: 'active', quantity: 1, created: t0 + 5 })
+      const bought = (subId: string, at: number) =>
+        subscriptionEvent(`evt_${subId}`, 'customer.subscription.created', at, {
+          workspaceId: id,
+          status: 'active',
+          seats: 1,
+          subId,
+        })
+      const onlySecondIsLeft = async () => {
+        await expect.poll(() => stripe.subscriptions.get(first)?.status).toBe('canceled')
+        expect(stripe.subscriptions.get(second)?.status).toBe('active')
+        expect(await billingRow(id)).toMatchObject({ status: 'active', stripe_subscription_id: second })
+      }
+      return { id, first, second, bought, onlySecondIsLeft }
+    }
+
+    it('when Stripe reports them in order, and the end of the first changes nothing', async () => {
+      const { id, first, second, bought, onlySecondIsLeft } = await boughtTwice('Paid twice')
+      expect((await bought(first, t0)).status).toBe(200)
+      expect((await bought(second, t0 + 5)).status).toBe(200)
+      await onlySecondIsLeft()
+
+      /* what Stripe sends once the first is cancelled: newer than the second's own event */
+      const ended = { workspaceId: id, status: 'canceled', subId: first }
+      expect((await subscriptionEvent('evt_end', 'customer.subscription.deleted', t0 + 6, ended)).status).toBe(200)
+      await onlySecondIsLeft()
+    })
+
+    it('when Stripe reports the second one first', async () => {
+      const { first, second, bought, onlySecondIsLeft } = await boughtTwice('Paid twice, reported backwards')
+      expect((await bought(second, t0 + 5)).status).toBe(200)
+      expect((await bought(first, t0)).status).toBe(200)
+      await onlySecondIsLeft()
+    })
+
+    it('when the row was last stored by a server whose clock is ahead', async () => {
+      const { id, first, second, bought, onlySecondIsLeft } = await boughtTwice('Paid twice, clock ahead')
+      expect((await bought(first, t0)).status).toBe(200)
+      await server.sql(`update workspaces set billing_event_at = ${t0 + 1000} where id = '${id}'`)
+      expect((await bought(second, t0 + 5)).status).toBe(200)
+      await onlySecondIsLeft()
+    })
+
+    it('when Stripe reports both at the same moment', async () => {
+      const { first, second, bought, onlySecondIsLeft } = await boughtTwice('Paid twice at once')
+      const answers = await Promise.all([bought(first, t0), bought(second, t0 + 5)])
+      expect(answers.map((res) => res.status)).toEqual([200, 200])
+      await onlySecondIsLeft()
+    })
+
+    it('when Stripe refuses the cancellation once: the event is not acknowledged, and its repeat cancels it', async () => {
+      const { first, second, bought, onlySecondIsLeft } = await boughtTwice('Paid twice, refused once')
+      expect((await bought(first, t0)).status).toBe(200)
+      stripe.refusesCancelling = true
+      const res = await bought(second, t0 + 5)
+      stripe.refusesCancelling = false
+      expect(res.status).toBe(500)
+      expect((await bought(second, t0 + 5)).status).toBe(200)
+      await onlySecondIsLeft()
+    })
   })
 })

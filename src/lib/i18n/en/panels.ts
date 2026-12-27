@@ -7,8 +7,6 @@ export const panels = {
   layersCollapseAll: 'Collapse all',
   layersNewFrame: 'New frame',
   layersEmpty: 'No frames yet. Press + to add one, or ask the agent for a design.',
-  layersNoMatch: 'Nothing matches “{query}”.',
-  layersSearch: 'Search layers',
   layersRailAria: 'Layers panel',
   layersTabsAria: 'Layers, components and tokens',
   layersTabTokens: 'Tokens',
@@ -38,9 +36,6 @@ export const panels = {
   pagesSaveFailed: 'Could not save pages',
   pagesDuplicateFailed: 'Could not duplicate the page',
   pagesResize: 'Resize pages',
-  pagesFind: 'Find in pages',
-  pagesFindPlaceholder: 'Find…',
-  pagesFindClose: 'Close find',
 
   memoryIntro: 'Keep design rules and decisions together on this canvas.',
   memoryRules: 'Rules',

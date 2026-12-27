@@ -65,12 +65,19 @@ page: [INDEX.md](INDEX.md).
   (`PagesPanel.tsx`, viewers too; the link always names its page). Agents get the form in the MCP
   instructions, the guide's Pages bullet and the resident kickoff. Tests: `pageLink.fast.test.ts`, the
   "pages in the URL" cases in `tests/pageCanvas.browser.test.ts`.
-- Find in pages: the magnifier in the Pages heading (`PagesPanel.tsx`, viewers too) puts `PageFind.tsx` in the
-  place of the page list and the layer tree, as Figma's Find does. It finds pages and frames by name across every
-  page (`findInPages` in `src/lib/pageFind.ts`, pure: names only, so it finds frames on pages not loaded yet),
-  each frame under its page in reading order, the match marked. A page row opens the page; a frame row selects it
-  and flies to it, switching page; ↩ takes the first result; Esc or ✕ goes back to the lists. The layer search at
-  the bottom of the tree still searches inside the open page's frames. Tests: `pageFind.fast.test.ts`.
+- Find (⌘F, ⌥⌘F with the replace fields, or the magnifier in the Pages heading; viewers too, without replace) is the
+  canvas's one search. `FindPanel.tsx` takes the place of the page list and the layer tree in the Layers tab, as
+  Figma's Find does. `findInCanvas` (`src/lib/find.ts`, pure) reads the open page's frame names, layer names (what the
+  tree's row shows, or `div.hero` for an unnamed layer; an unnamed text layer goes by its tag, its words are the text
+  search's) and text (`findText.ts`), in document order under each frame. Other pages are searched by page and frame
+  name only, since a page not opened yet has no HTML here, and are listed apart. ↩ / ⇧↩, ↓ / ↑ and the Edit menu's
+  Find next / previous step through the open page's results, each picked and flown to; ↩ goes to another page only when
+  this one has none. From another tab they bring the Layers tab back first. A long list draws more as it is scrolled. One options button, as in Figma, holds Find / Replace, the kind to narrow to (`typeOf`,
+  `narrow`) with a count of each, Match case and Whole words. Replace is for text: it lists nothing else, and picking
+  another kind goes back to Find. It passes over locked layers and linked instances (a lock marks their rows), skips
+  identical matches, goes on to the first match after the new text, and Replace all is one undo step across frames. The state is the store's (`find`, `findQuery`): ⌘F opens a collapsed panel (a phone's
+  sheet) for as long as Find is open, without changing the saved choice; Esc or ✕ goes back to the lists. Tests:
+  `find.test.ts`, `findPanel.test.tsx`, `findText.test.ts`.
 
 ## Camera and view
 
@@ -191,6 +198,14 @@ page: [INDEX.md](INDEX.md).
   pixel grid (⇧'), other people's cursors (⌘⌥\ / Ctrl+Alt+\) and the comment pins (⇧C), each read
   by `code` (registry actions `pixel-grid`, `comments`, `cursors`). Hidden pins still show under
   the Comment tool and for a thread that is open. Tests: `viewOptions.test.ts`, `zoomMenu.test.tsx`.
+- The canvas's layout follows the window's width and the pointer (`readCanvasLayout` in `src/hooks/use-mobile.ts`;
+  `phone:` and `desktop:` in CSS): `wide` past 900px, on a touch screen too; `narrow` from 640 to 900px with a mouse or
+  trackpad, the desktop editor in a split pane; `phone` under 640px, or up to 900px on a touch screen, with the tool
+  rail along the bottom and panels as sheets. A narrow window folds Import, Export, Share and Present into the bar's •••
+  menu and shows one side panel at a time: opening one closes Layers and Agents (`roomForPanel` in the store), and the
+  properties of what is picked wait while either is open. It starts with Layers closed; opening or closing Layers there
+  is not remembered (`resetLayersOpen`), so a wide window keeps its own choice. Tests: `canvasLayout.browser.test.ts`,
+  `canvasLayout.test.tsx`, `canvasToolRail.browser.test.ts`.
 - Canvas panel layout (Settings → Appearance → Canvas panels, `src/lib/panelLayout.ts`, per
   browser under `doop:panel-layout`): `floating` (the default) keeps the islands over a
   full-window stage. On desktop the Layers, Components and Tokens shortcuts sit above the
@@ -258,6 +273,9 @@ page: [INDEX.md](INDEX.md).
   or drawing canvas stay ordered across visits. Only a visit's own saves block its undo.
   Undo waits for frame deletes, including page loading and paste-to-replace. A refused
   delete leaves the original in place and removes only that frame from the undo step.
+  A frame that undo or redo could not make again (offline, refused) keeps its step for another
+  try, with a notice: until it is made, the step is the only copy of it. The entry's `cameBack` holds the
+  frames of its group that were made without it, so that links between them are renamed once it is.
   See `editorSession.test.ts` and `deletePageLoading.test.ts`.
 - `src/lib/history.ts` records Undo steps and owns the two stacks for the visit.
   `history/replay.ts` dispatches each entry, orders dependent writes and keeps partial
@@ -345,15 +363,14 @@ page: [INDEX.md](INDEX.md).
   Paste, duplicate and ⌥-drag use `copiedFrames.ts` to point prototype links within each copied
   group at the new frames before recording history. Undo and redo relink recreated groups too.
   ⇧⌘U links (`setElementLink`: an
-  image or SVG is wrapped in the link, other layers' content is); ⌃C is the EyeDropper. ⌘F / ⌥⌘F is
-  the find bar (`FindBar.tsx`, `findText.ts`: text nodes only, locked layers found but never
-  replaced, identical matches skipped, replace-all is one undo step across frames).
+  image or SVG is wrapped in the link, other layers' content is); ⌃C is the EyeDropper. ⌘F / ⌥⌘F open
+  Find in the Layers tab (above, under the canvas's links).
   View toggles: ⇧' / ⇧C / ⌥⌘\ switch the view options (pixel grid, comment pins, cursors),
   ⌘Y outline mode (an adopted sheet in each frame's
   runtime, never saved or exported), ⌥L collapses the Layers tree. N / ⇧N zoom to the next frame in
   reading order, Home / End bring it into view, PgUp / PgDn change page. Tests:
   `actionRegistry.test.ts` (no chord bound twice per platform, nor over a tool key),
-  `actionChords.fast.test.ts`, `arrange.fast.test.ts`, `groupLayers.test.ts`, `findText.test.ts`.
+  `actionChords.fast.test.ts`, `arrange.fast.test.ts`, `groupLayers.test.ts`.
 
 ## Prototypes
 

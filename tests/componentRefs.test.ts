@@ -344,6 +344,7 @@ it('saves a frame whatever its text holds', async () => {
   const { canvasId } = await coldCanvas({
     Marker: '<html><head><meta name="doop-sync-page" content="key%2Fa%00b"></head><body>x</body></html>',
     Font: `<style>h1{font-family:'Half\ud83d Sans'}</style><h1>x</h1>`,
+    Escaped: `<p><doop-use component="cbutton001" overrides='{"root":{"style":{"font-family":"Set\\u0000 Sans"}}}'></doop-use></p>`,
     Colorful: `<style>${many}</style>`,
     Unknown: '<p><doop-use component="cnothere01"></doop-use></p>',
   })
@@ -352,8 +353,9 @@ it('saves a frame whatever its text holds', async () => {
   const byName = new Map(rows.map((row) => [row.name, row]))
   expect(byName.get('Marker')?.syncMarker).toBeNull()
   expect(byName.get('Font')?.fonts).toEqual(['Half Sans'])
+  expect(byName.get('Escaped')?.fonts).toEqual(['Set Sans'])
   expect(byName.get('Colorful')?.colors).toHaveLength(256)
-  expect(await refsOf(canvasId)).toEqual({})
+  expect(await refsOf(canvasId)).toEqual({ Escaped: { cbutton001: 1 } })
 })
 
 it('keeps what an actor’s frame out of memory uses through a move, and not through a change of its HTML', async () => {

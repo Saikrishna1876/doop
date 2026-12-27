@@ -1,11 +1,5 @@
-import { compactBrowserPage } from '../browserSource.ts'
 import { sendCanvas } from '../canvasJson.ts'
-import { reportViewResults } from '../componentRenderReports.ts'
-import { parse as parseQuery } from 'node:querystring'
-import { frameForViewers, healPartialHtml } from '../actions/playback.ts'
-import { htmlLoaded } from '../frameHtml.ts'
-import { deliveryMode, frameView, viewPage, viewQuery } from '../frameViews.ts'
-import { resourcesOf } from '../frameCompose.ts'
+import { answeredCopies } from '../frameCopies.ts'
 import { copyHome, moveCanvasWorkspace, newCanvasHome } from '../canvasPlacement.ts'
 import { landingPageOf } from '../componentLibrary.ts'
 import { withWireComponents } from '../../shared/components.ts'
@@ -41,7 +35,8 @@ import type { CanvasSkills } from '../../shared/skills.ts'
 import { activeAgentTasks } from '../../shared/agentActivity.ts'
 import { ACTIVITY_SHOWN, colorFor } from '../../shared/types.ts'
 import { recordActorVisitor } from '../accessReads.ts'
-import { readActorStreams, actorFrameGrant, isActorCanvas, noteActorTicket } from '../actorFrames.ts'
+import { actorFrameGrant, isActorCanvas, noteActorTicket } from '../actorFrames.ts'
+import { actorCanvasReady } from '../actorLoad.ts'
 import * as userEvents from '../userEvents.ts'
 import { userActor, requireCanvas, ROLE_DENIED } from '../middleware/canvasAccess.ts'
 import { agentsInRoom } from '../realtime/presence.ts'
@@ -135,7 +130,7 @@ export function mountCanvasRoutes(app: express.Express): void {
   app.post('/api/canvases', async (req, res) => {
     const name = String(req.body?.name || 'Untitled canvas')
     const folderId = typeof req.body?.folderId === 'string' ? req.body.folderId : undefined
-    const folder = folderId ? folders.getFolder(folderId) : undefined
+    const folder = folderId ? await folders.getFolder(folderId) : undefined
     if (folderId && !folder) return res.status(404).json({ error: 'folder not found' })
     const named = typeof req.body?.workspaceId === 'string' ? req.body.workspaceId : folder?.workspaceId
     const place = newCanvasHome(req.user!.id, named)
@@ -162,7 +157,7 @@ export function mountCanvasRoutes(app: express.Express): void {
     }
     try {
       const copy = await store.duplicateCanvas(source.id, req.user!.id, req.user!.name, place)
-      res.json(copy && withWireComponents(copy))
+      res.json(copy && { ...withWireComponents(copy), frames: answeredCopies(copy.frames) })
     } catch (error) {
       reportError(error, { where: 'canvas.duplicate', req })
       res.status(500).json({ error: 'could not duplicate canvas' })
@@ -187,57 +182,6 @@ export function mountCanvasRoutes(app: express.Express): void {
     })
   })
 
-  // The client already has the canvas metadata. Load only the named
-  // frames, in viewport order, without waking the rest of their pages.
-  app.get('/api/canvases/:id/frame-views', async (req, res) => {
-    // The app-wide extended parser turns repeated keys into objects
-    // after 20 items. This endpoint has a flat query with up to 32 IDs.
-    // Read all keys so duplicates at the end cannot escape validation.
-    const query = req.url.slice(req.url.indexOf('?') + 1)
-    const parsed = viewQuery.safeParse(parseQuery(query, undefined, undefined, { maxKeys: 0 }))
-    if (!parsed.success)
-      return res.status(400).json({ error: 'Supply up to 32 distinct frameId values and a valid mode and version.' })
-    const canvas = await requireCanvas(req, res, req.params.id, 'view')
-    if (!canvas || res.closed) return
-    const { frameId: ids } = parsed.data
-    const { read, revision } = await store.frameViewReader(canvas, ids)
-    // A restart loses the in-process playback map. Only the actor knows
-    // whether these documents are complete. Never promote a partial
-    // document to editable HTML when the two reads straddle a write.
-    const durable = canvas.frameStore === 'actor' ? await readActorStreams(canvas.id, ids) : undefined
-    // Membership can change while a cold page or actor is opening.
-    if (res.closed || !(await requireCanvas(req, res, canvas.id, 'view'))) return
-    if (store.getCanvas(canvas.id) !== canvas) return res.status(404).json({ error: 'not found' })
-    const resources = resourcesOf(canvas)
-    const mode = deliveryMode(parsed.data)
-    const page = viewPage(ids, (frameId) => {
-      if (durable && durable.revision !== revision()) return { frameId, kind: 'unavailable' }
-      const frame = read(frameId)
-      if (!frame) return { frameId, kind: 'missing' }
-      // Keep the stream repairs and the current playback prefix that a
-      // room with inline HTML would show, including a partial script.
-      const playing = actions.isFrameStreaming(frameId)
-      const streaming = playing || !!durable?.streaming.includes(frameId)
-      const visible =
-        streaming && htmlLoaded(frame)
-          ? playing
-            ? frameForViewers(frame)
-            : { ...frame, html: healPartialHtml(frame.html) }
-          : frame
-      return frameView(visible, resources, mode, streaming, parsed.data.renderer)
-    })
-    if (mode === 'source' && parsed.data.renderer === 'worker' && canvas.components?.length) {
-      await compactBrowserPage(canvas.id, page.views, canvas.components)
-      if (res.closed || !(await requireCanvas(req, res, canvas.id, 'view'))) return
-      if (store.getCanvas(canvas.id) !== canvas) return res.status(404).json({ error: 'not found' })
-      if (durable && durable.revision !== revision())
-        page.views = page.views.map(({ frameId }) => ({ frameId, kind: 'unavailable' }))
-    }
-    const retry = parsed.data.renderer === 'server' && mode === 'source' ? req.get('X-Doop-Render-Fallback') : undefined
-    if (!durable || durable.revision === revision()) reportViewResults(canvas.id, page.views, retry)
-    res.set('Cache-Control', 'private, no-store').json(page)
-  })
-
   app.get('/api/canvases/:id/frame-statuses', loadCanvasContent, async (req, res) => {
     const c = await requireCanvas(req, res, req.params.id, 'view')
     if (c) res.json({ statuses: workspaces.frameStatusesOf(c.workspaceId) })
@@ -254,7 +198,7 @@ export function mountCanvasRoutes(app: express.Express): void {
     if (!isActorCanvas(canvas.id)) return res.status(404).json({ error: 'this canvas has no actor' })
     /* a browser writes to the actor once a new canvas's seed is in, and its edit settings were sent */
     try {
-      await store.actorCanvasReady(canvas.id)
+      await actorCanvasReady(canvas.id)
     } catch (error) {
       console.error('[canvas actors] could not ready the canvas for a ticket', canvas.id, error)
       return res.status(503).set('Retry-After', '5').json({ error: 'canvas actor unavailable' })

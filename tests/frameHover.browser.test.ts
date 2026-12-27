@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { findBrowserPath } from '../server/screenshot'
-import { fixtureUrl, frameBarrier, pagePerTest } from './browser'
+import { fixtureUrl, frameBarrier, pagePerTest, waitForFrameZoom } from './browser'
 import { canvasFrame, openCanvasPage } from './canvasPageFixture'
 
 describe.skipIf(!findBrowserPath())('layer hover', () => {
@@ -15,6 +15,7 @@ describe.skipIf(!findBrowserPath())('layer hover', () => {
     }))
     await openCanvasPage(page, frames)
     for (const tag of tags) await frameBarrier(page, `iframe[title="${tag}"]`)
+    await waitForFrameZoom(page, tags.length)
     const tag = () => page.evaluate(() => document.querySelector('[data-hover-outline]')?.textContent ?? null)
     return { page, tag }
   }
@@ -27,26 +28,34 @@ describe.skipIf(!findBrowserPath())('layer hover', () => {
     })
     await page.mouse.move(x, y)
     await expect.poll(tag).toBe('article')
+    /* The camera counts as stopped once it has not moved for 120 ms. Wheel turns are applied once per
+       animation frame, and a loaded machine can leave longer than that between two. These pans apply at
+       once, each with the timer for the next one set before it: timers run in the order they are due,
+       so however long the page stalls, the next pan comes before the stop. */
     const seen = await page.evaluate(async (step) => {
-      const stage = document.querySelector('.stage')!
-      async function pan(deltaX: number) {
-        stage.dispatchEvent(new WheelEvent('wheel', { deltaX }))
-        await new Promise(requestAnimationFrame)
+      const outlined = () => document.querySelector('[data-hover-outline]')?.textContent ?? null
+      async function pan(x: number) {
+        const next = new Promise((resolve) => setTimeout(resolve, 10))
+        window.canvasPageHarness.pan(x)
+        await next
+      }
+      /* the camera in motion for well over the 120 ms */
+      async function outlinesInMotion() {
+        const tags = new Set<string | null>()
+        for (let i = 0; i < 30; i++) {
+          await pan(0.01)
+          tags.add(outlined())
+        }
+        return [...tags]
       }
       await pan(step)
-      const same = document.querySelector('[data-hover-outline]')?.textContent
+      const same = await outlinesInMotion()
       await pan(2 * step)
-      const tags = new Set<string | null>()
       const start = performance.now()
-      while (performance.now() - start < 300) {
-        await pan(0.1)
-        tags.add(document.querySelector('[data-hover-outline]')?.textContent ?? null)
-      }
-      return { same, tags: [...tags] }
+      while (outlined() === 'article' && performance.now() - start < 10_000) await pan(0.01)
+      return { same, moved: await outlinesInMotion() }
     }, step)
-    expect(seen.same).toBe('article')
-    expect(seen.tags).toContain(null)
-    expect(seen.tags).not.toContain('aside')
+    expect(seen).toEqual({ same: ['article'], moved: [null] })
     await expect.poll(tag).toBe('aside')
   })
 

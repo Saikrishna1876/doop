@@ -20,7 +20,7 @@ const topBarVariants = cva('z-40 flex flex-none items-center', {
            Only the pills take the pointer; the gaps between them pan and
            select as canvas. */
       canvas:
-        'pointer-events-none absolute inset-x-0 top-0 h-[50px] items-start gap-2.5 bg-transparent px-3.5 pt-3.5 max-md:h-14 max-md:items-center max-md:gap-2 max-md:px-3 max-md:pt-0 [&>*]:pointer-events-auto',
+        'pointer-events-none absolute inset-x-0 top-0 h-[50px] items-start gap-2.5 bg-transparent px-3.5 pt-3.5 phone:h-14 phone:items-center phone:gap-2 phone:px-3 phone:pt-0 [&>*]:pointer-events-auto',
       /* the canvas editor with docked panels: a solid strip over the
            columns, the pills flat inside it. The leading folder glyph lines
            up with the Layers panel's own icon, 14px in. */
@@ -87,7 +87,7 @@ export function TopBarTitle({
   const shownPlaceholder = placeholder ?? t('canvas.untitled')
   const [draft, setDraft] = useState<string | null>(null)
   const pillCls =
-    'h-7 rounded-row px-1.5 font-sans text-body font-medium hover:border-transparent hover:bg-paper-deep focus:border-transparent focus:bg-surface focus:shadow-elevation-1-focus md:text-body'
+    'h-7 rounded-row px-1.5 font-sans text-body font-medium hover:border-transparent hover:bg-paper-deep focus:border-transparent focus:bg-surface focus:shadow-elevation-1-focus desktop:text-body'
   if (loading)
     return (
       <span

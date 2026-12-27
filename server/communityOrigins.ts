@@ -2,18 +2,22 @@ import { parse, parseFragment, type DefaultTreeAdapterTypes as Tree } from 'pars
 import { USE_TAG } from '../shared/components.ts'
 import { DOOP_ATTR, FIGMA_COMPONENT_ATTR } from '../shared/doopAttrs.ts'
 import { escapeAttr, kidsOf } from '../shared/componentEngine.ts'
+import { pushAll } from '../shared/pushAll.ts'
 
 const marker = new RegExp(FIGMA_COMPONENT_ATTR, 'i')
+
+/** Does the markup say which imported component any of it is? */
+export const namesImport = (html: string) => marker.test(html)
 
 /** Community shares the design, but never the key that ties it to an imported component.
  *  Remove attributes by source range so text, scripts and the rest of the design stay byte for byte. */
 export function withoutImportIdentity(html: string): string {
-  if (!marker.test(html)) return html
+  if (!namesImport(html)) return html
   const read = /^\s*<(?:!doctype|html|head|body)\b/i.test(html) ? parse : parseFragment
   const stack = kidsOf(read(html, { sourceCodeLocationInfo: true }))
   const edits: { start: number; end: number; value: string }[] = []
   for (let el = stack.pop(); el; el = stack.pop()) {
-    stack.push(...kidsOf('content' in el ? (el as Tree.Template).content : el))
+    pushAll(stack, kidsOf('content' in el ? (el as Tree.Template).content : el))
     for (const { name, value } of el.attrs) {
       const location = el.sourceCodeLocation?.attrs?.[name]
       if (!location) continue

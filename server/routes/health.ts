@@ -7,6 +7,7 @@ import * as actions from '../actions.ts'
 import { db } from '../db/index.ts'
 import * as persist from '../db/persist.ts'
 import { recheckOpenAccess } from '../realtime/access.ts'
+import { expireAgentPresence } from '../realtime/presence.ts'
 
 export function mountHealthRoutes(app: express.Express): void {
   /* The headless renderer's counters, for an uptime check that alerts when
@@ -36,6 +37,21 @@ export function mountHealthRoutes(app: express.Express): void {
     app.post('/test/settle-writes', async (_req, res) => {
       await persist.settleWrites((id) => store.getFrame(id))
       res.json({ ok: true })
+    })
+    /* what CANVAS_IDLE_MS with nobody doing anything leads to, now, so a test reads stored state
+       without a restart: agents' presence and the design history's bursts end, and the idle sweep
+       drops what nobody is using from memory, its writes stored first. Answers whether the canvas
+       named (every canvas, when none is) has left memory. */
+    app.post('/test/drop-idle', async (req, res) => {
+      expireAgentPresence(Date.now() + env.CANVAS_IDLE_MS)
+      await persist.settleWrites((id) => store.getFrame(id))
+      store.evictIdle(0)
+      actions.evictIdleComments(0)
+      actions.endBursts()
+      const { canvasId } = req.query
+      res.json({
+        dropped: typeof canvasId === 'string' ? !store.canvasIfLoaded(canvasId) : store.stats().canvases === 0,
+      })
     })
     /* the 30 s access re-check, now, so a test need not wait for it */
     app.post('/test/recheck-access', async (_req, res) => {

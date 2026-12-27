@@ -5,6 +5,7 @@ import { DOOP_ATTR } from '../shared/doopAttrs.ts'
 import { usedComponentIds } from '../shared/frameCompose.ts'
 import { definitionSerial } from '../shared/frameRest.ts'
 import type { SourceHtml } from '../shared/frameHtml.ts'
+import { rendersFrom } from '../shared/frameLift.ts'
 import type { FrameMap } from '../shared/frameMap.ts'
 import { viewDigest } from './viewDigest.ts'
 import type { Frame } from '../shared/types.ts'
@@ -12,7 +13,8 @@ import { maxWorkerSourceChars, type FrameView } from '../shared/frameViews.ts'
 import { RenderCache } from '../shared/renderCache.ts'
 import type verify from './browserSourceWorker.ts'
 import { reportRender } from './componentRenderReports.ts'
-import { currentFrameMap } from './frameMaps.ts'
+import { rendersOnRead } from './frameHtml.ts'
+import { currentFrameMap, mapAtHand, standingMap } from './frameMaps.ts'
 import { frameThread, WORKER_THRESHOLD } from './frameThread.ts'
 import { chargeWorkerWork } from './workBudget.ts'
 
@@ -120,13 +122,30 @@ const digests = new WeakMap<FrameMap, string>()
 
 /** The source of a loaded frame that renders it to the character, with the digest a browser
  *  checks its own rendering against and where its references stand in it. Nothing is converted or verified for it: the frame's map
- *  (server/frameMaps.ts) already says so. */
-export function mappedBrowserSource(frame: Frame, defs: readonly ComponentDef[]) {
-  const map = currentFrameMap(frame, defs)
-  if (!map?.exact) return
-  const { source } = map
-  if (source.length > maxWorkerSourceChars || source.includes(DOOP_ATTR.component)) return
-  const digest = map.digest ?? digests.get(map) ?? viewDigest(map.view)
+ *  (server/frameMaps.ts) already says so. `written` is the frame's HTML, for a frame held as its source that has no
+ *  digest yet. A frame whose map takes writing it out to bring up to date has no source to send. */
+export function mappedBrowserSource(frame: Frame, defs: readonly ComponentDef[], written: () => string) {
+  const standing = currentStanding(frame, defs)
+  /* one held as its source that is not current waits for a changed component: it has no map until then */
+  const map = standing ?? (!rendersOnRead(frame) && mapAtHand(frame) ? currentFrameMap(frame, defs) : undefined)
+  if (!map || !sendable(map)) return
+  const digest = digestOf(map) ?? viewDigest(standing ? written() : map.view)
   digests.set(map, digest)
-  return { source, digest, spans: packSpans(map.spans) }
+  return { source: map.source, digest, spans: packSpans(map.spans) }
 }
+
+/** Is `mappedBrowserSource` answered from what is in memory, without the frame's HTML? */
+export function browserSourceAtHand(frame: Frame, defs: readonly ComponentDef[]): boolean {
+  const map = currentStanding(frame, defs)
+  return !!map && sendable(map) && digestOf(map) !== undefined
+}
+
+function currentStanding(frame: Frame, defs: readonly ComponentDef[]) {
+  const map = standingMap(frame)
+  return map && rendersFrom(map, defs) ? map : undefined
+}
+
+const digestOf = (map: FrameMap) => map.digest ?? digests.get(map)
+
+const sendable = ({ exact, source }: FrameMap) =>
+  exact && source.length <= maxWorkerSourceChars && !source.includes(DOOP_ATTR.component)

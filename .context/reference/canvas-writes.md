@@ -54,6 +54,15 @@ page: [INDEX.md](INDEX.md).
   failed their last try (now only in memory) apart, on `/healthz/store` under `writeFailures`
   (`{ canvases: { failed, gaveUp } }`); each is logged as `[db] <table> write failed`. Tests:
   `persistShutdown.test.ts`, `componentPersistOrder.test.ts`.
+- Writes stored before they are answered (`mustSave(where, write)` in `server/notSaved.ts`): resolves once Postgres has
+  the write, and only then does the caller change memory and tell the room. One that fails is reported under `where`
+  and rejects with `NotSaved` ("Couldn't save that change. Try again."): over REST a 503 with `code: 'not_saved'` (the
+  `notSaved` handler in `server/middleware/errors.ts`, import routes included; no `Retry-After`, which would make the
+  browser send it again), to an agent the same sentence as its tool call's error, over MCP and in a Doop Agent run. It
+  comes last in its operation: the journal undoes memory, not a stored row. Shutdown and `settleWrites` wait for it.
+  Billing and the names of folders and groups use it, and access writes through `accessWrite`, whose
+  `AccessNotSaved` keeps the code `access_not_saved` ([accounts-and-billing.md](accounts-and-billing.md)).
+  Tests: `notSaved.test.ts`, `routeRejections.test.ts`, `sharedToolHandlers.test.ts`.
 - Canvas writes (`server/canvasWrites.ts`): a frame's
   HTML and metadata are written through one entry, `runCanvasWrite(canvasId, command)`, which first takes
   every U+0000 out of the command's strings (`shared/nulBytes.ts`: Postgres stores none, so a frame holding
@@ -140,25 +149,74 @@ page: [INDEX.md](INDEX.md).
   handler does it). Each turn is its own operation, and each canvas has at most one turn in
   flight while the others take theirs. For a locally stored canvas, a frame or changed template
   of at least 32,768 UTF-16 code units goes to one reusable worker (`server/propagationThread.ts`).
-  Large local `edit-frame-html` commands (frame, find or replacement at least 32,768 UTF-16 code units)
-  go through `server/frameEdit.ts`. A frame with a map (Frame maps, [frame-storage.md](frame-storage.md)) is
-  prepared from what the edit changes, on the request thread (`server/framePatch.ts`), as are browser saves,
-  whole-document writes and restores of one. For any other, or an edit the map cannot answer, it matches,
-  checks inline data and prepares the write on a worker. Both matches
-  and refusals depend on the original HTML, version, definitions and supplies. If those change, the server
-  retries once and then uses the live store. Active streams and external lookups use the live store directly.
-  Local browser saves (frame PATCH with HTML, marked `browser` on `write-frame`) use the same preparation code when the
-  old or incoming document reaches that size. They have a separate worker so a burst of agent edits
-  cannot delay typing. Later user saves to that frame wait in order, even a small edit or a move.
-  A versioned save checks its version again after waiting. A save overtaken by another writer
-  outside the queue during preparation gets a conflict, even without a requested version.
-  The server checks the destination page and commits the HTML and metadata together.
+  Whole documents and find-and-replace edits go through `server/frameEdit.ts` (`saveWithWorker`,
+  `createWithWorker`, `editWithWorker`), whoever sends them: a person's editor, an agent, the API, an import or
+  the design sync. A small one is prepared on the request thread. A large one (the frame, the document or the edit
+  at least 32,768 UTF-16 code units, counting what the document's component references stand for) is prepared
+  there only from what it changes, where the frame has a map (Frame maps, [frame-storage.md](frame-storage.md))
+  and both texts the map compares are in memory (`mapAtHand`, `server/frameMaps.ts`). Anything else goes to a
+  worker through `changeFrames` (`server/frameChange/change.ts`), the one way a change that takes heavy work on
+  frame HTML is made: read what it depends on, work it out in a job (`server/frameChange/jobs.ts`), check that the
+  frame, definitions and supplies still stand, commit. If they changed, it works the change out again, three times
+  at most, and never on the request thread; then it throws `CanvasBusyError` with nothing written. Every
+  `RetryLaterError` is a 503 with `Retry-After` over HTTP (code `busy` on the agent API) and an error message to
+  an agent's tool. The editor sends such a save or new frame again after that wait, five times in all (`sendWhileBusy`,
+  `src/lib/api.ts`). A save sent again leaves out the fields a later save of the frame took (`src/lib/saveOrder.ts`),
+  and names the version it was made on if someone else has saved the frame meanwhile, so it gets a conflict instead
+  of overwriting them. Tests in `busySaves.test.ts`.
+  The job matches, checks inline data, refuses an open `<doop-use>` from an agent and prepares the write. What
+  it lacks it asks for (`needs`) and is run again with: components from the workspace library, and whether a main
+  still stands in another frame, read from that frame's own text (`holdsMain`, `server/storedText.ts`).
+  A stream into a large frame takes the same way (`server/frameStream.ts`, job `server/frameChange/streamFrame.ts`):
+  each chunk, the last one and the settling of an idle stream are worked out in the job by the rules of
+  `shared/streamCommands.ts`, and filed by `actions.commitStreamStep`; the small ones are worked out on the request
+  thread. A chunk that is refused, or answered busy, leaves the stream open for the same chunk to come again
+  (`chunkComesAgain`). A chunk that arrives while its idle stream settles waits for that.
+  Restoring a version of a large frame, or a large version, and showing one before it is restored are jobs too
+  (`server/frameRestore.ts`, `server/frameChange/restoreFrame.ts`; tests in `restoreVersions.test.ts`).
+  Instances placed in a large frame, changed there, or cut loose from their component are jobs too
+  (`server/frameInstances.ts`, `server/frameChange/changeInstances.ts`): they run the command of
+  `shared/componentCommands.ts` on the job's copy of the canvas. A frame whose turn in the detach queue was overtaken
+  by another write has its turn again later. Tests in `frameInstances.test.ts`.
+  A guarded property edit of a large frame (a property, a part, a detach or a slot reset in the editor) has its own
+  transaction (`commitServerPropertyEdit`). Two jobs run before that takes its locks (`server/frameChange/editProperty.ts`):
+  one works out the change to the source, and one the frame's new HTML where the frame's map cannot place the change.
+  A component made of large markup or of an element of a large frame, and one changed, put back to a revision or
+  brought back while its main is in a large frame, are jobs too (`server/frameComponents.ts`,
+  `server/frameChange/changeComponent.ts`). The command runs on the job's copy of the canvas over a host that notes
+  down what it does, in order (`Effect`); the commit does the same on the live store. `create-components` still runs
+  on the main thread. Tests in `frameComponents.test.ts`.
+  A command that names an element by its place in the document (`body > p:nth-of-type(2)`) is refused once the frame's
+  document has changed since it was submitted, in the queue or on the worker (`onlyInPlace`,
+  `server/frameChange/place.ts`). The editor first waits for its own saves of the frame (`whenFrameSaved`).
+  An element's id is stamped into a large frame, or looked for in one, by a job too (`server/actions/annotations.ts`,
+  `server/frameElement.ts`, `server/frameChange/stampElement.ts`): for a comment, a link to an element, a layer export
+  and the boot backfill, which sends a large frame's comments a few at a time. A job that had to write the frame out
+  answers its HTML as `prior`, and `changeFrames` keeps it for whoever reads the frame next.
+  A job that reads the frame alone is not worked out again when the rest of the canvas changes (`frameAlone`), and a
+  frame that lets go of its HTML for its source keeps its version (`setRenderedHtml`, `server/frameHtml.ts`).
+  Jobs that prepare a document share one private copy of the canvas (`server/frameChange/canvasCopy.ts`) and one
+  way to answer what it lacks (`answers.ts`); `size.ts` says which frames are large. A refusal made in a job
+  (`ComponentError`, `WriteRefusedError`) reaches the caller as the same error (`REFUSALS`,
+  `server/workerOperation.ts`).
+  Local browser saves (frame PATCH with HTML, marked `browser` on `write-frame`) have a separate worker, so a
+  burst of agent saves cannot delay typing. The writes of a frame's HTML land in the order they came
+  (`server/frameChange/order.ts`): a small edit, a stream's chunk or an inserted instance waits for the whole save
+  before it, and starts a turn of the event loop later, so a save is answered with its own version. A versioned
+  save checks its version again after waiting. A browser save overtaken by another writer gets a conflict, even
+  without a requested version; an agent's or an import's without one overwrites what is there. The server checks
+  the destination page and commits the HTML and metadata together.
+  Agents' whole documents are saved by `saveDocument` and `createDocument` (`server/agentDocuments.ts`) for the
+  agent API, MCP and the Doop Agent. They answer the frame and a promise of its review (`server/frameReview.ts`):
+  what it should have reused, and whether it reads back as it was sent. A large frame is reviewed on the worker
+  too, after the save, which a failed review leaves standing.
   The workers report parse costs to the same operation. Only the server saves revisions, records issues,
-  updates history and tells the room. Tests include `canvasWrites.test.ts` and `frameMutations.server.test.ts`.
-  Local propagation, browser saves, direct HTML editing and actor rendering each have a separate Piscina pool (`server/frameThread.ts`)
+  updates history and tells the room. Tests include `canvasWrites.test.ts`, `largeFrameSaves.server.test.ts` and
+  `frameMutations.server.test.ts`.
+  Local propagation, browser saves, all other saves and actor rendering each have a separate Piscina pool (`server/frameThread.ts`)
   with at most one thread. Each queue submits one job at a time so the deadline starts at dispatch.
-  The worker prepares the frame and compares the stored forms on a private copy. A library
-  lookup or a read of another main's frame sends preparation back to the live store. Only
+  The propagation worker prepares the frame and compares the stored forms on a private copy. A library
+  lookup or a read of another main's frame sends its preparation back to the live store. Only
   the server commits, after checking the frame, definitions and canvas supplies again.
   The server keeps a private copy of the supplies so it can detect in-place token edits.
   A conflicting edit queues another visit. The worker exits after a minute idle.

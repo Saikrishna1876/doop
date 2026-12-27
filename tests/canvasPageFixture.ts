@@ -25,6 +25,8 @@ declare global {
       frameHtml: (id: string) => string
       /** the canvas tool in use */
       tool: () => string
+      /** a pan to the right that takes effect at once, where a wheel's waits for the next animation frame */
+      pan: (x: number) => void
     }
   }
 }

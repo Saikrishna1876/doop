@@ -83,7 +83,7 @@ function findBrowser(): string {
 export function launchBrowser(
   timeout?: number,
   protocolTimeout?: number,
-  { handleSignals = true } = {},
+  { handleSignals = true, args = [] }: { handleSignals?: boolean; args?: string[] } = {},
 ): Promise<Browser> {
   return puppeteer.launch({
     executablePath: findBrowser(),
@@ -106,6 +106,7 @@ export function launchBrowser(
          drawn twice can differ by one level in a band of pixels). Raster on the CPU, as a Linux server does, so a
          render is the same every time. */
       ...(process.platform === 'darwin' ? ['--disable-gpu-rasterization'] : []),
+      ...args,
     ],
   })
 }

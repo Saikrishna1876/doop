@@ -717,7 +717,8 @@ export type ClientMessage =
       frameViews?: {
         mode: ViewRequest['mode']
         version: number
-        /** Keep the previous room protocol when the server stores expanded frames. */
+        /** For older servers that can store expanded frames: keep the previous room protocol
+         *  on one that does. This server does not read it. */
         ifEnabled?: boolean
       }
       pagesOnDemand?: boolean

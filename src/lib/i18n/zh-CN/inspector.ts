@@ -293,6 +293,7 @@ export const inspector: Catalog['inspector'] = {
   pageBackground: '背景',
   pageBackgroundFailed: '无法保存页面背景',
   deleteFailed: '部分画框未能删除。请重试。',
+  restoreFailed: '部分画框未能恢复。请重试。',
   addFill: '添加填充',
   removeFill: '移除填充',
   complexFill: '复杂背景',

@@ -252,7 +252,7 @@ function ThreadRow({ thread }: { thread: CommentThreadGroup }) {
               ref={fieldRef}
               variant="bare"
               inputSize="auto"
-              className="h-7 w-full min-w-0 rounded-row bg-surface px-2.5 shadow-ring focus:shadow-elevation-1-focus md:text-label"
+              className="h-7 w-full min-w-0 rounded-row bg-surface px-2.5 shadow-ring focus:shadow-elevation-1-focus desktop:text-label"
               placeholder={t('stage.replyPanelPlaceholder')}
               aria-label={t('stage.replyTo', { name: root.from })}
               value={draft}

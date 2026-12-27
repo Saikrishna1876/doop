@@ -2,6 +2,7 @@ import WebSocket from 'ws'
 import { afterAll, beforeAll, expect, it } from 'vitest'
 import type { FrameViewPage } from '../shared/frameViews.ts'
 import type { Canvas, Frame, ServerMessage } from '../shared/types.ts'
+import { viewDigest } from '../server/viewDigest.ts'
 import { Client, startServer, type Server } from './harness.ts'
 
 /* A large frame of components is held as its references (server/frameMaps.ts). Whoever is in
@@ -24,7 +25,8 @@ async function held() {
 }
 
 beforeAll(async () => {
-  server = await startServer()
+  /* its frames are parsed against the clock, which a busy machine runs down */
+  server = await startServer({ DOOP_WORK_BUDGET_MS: '0' })
   owner = await new Client(server).signUp('large-room@test.dev', 'Ada')
   canvas = await (await owner.post('/api/canvases', { name: 'Large' })).json()
   const html = '<b class="tag" data-doop-prop="label">New</b>'
@@ -87,3 +89,49 @@ it.each([
   },
   90_000,
 )
+
+/* More text than the server keeps written out (`largeViews`, server/frameHtml.ts): some of these frames are held as
+   their references alone. The test server refuses to write one out where it answers a request. */
+it('opens frames nobody has read since they were written', async () => {
+  const wide: Canvas = await (await owner.post('/api/canvases', { name: 'Wide' })).json()
+  const path = `/api/canvases/${wide.id}`
+  const text = '.'.repeat(100_000)
+  const component = await owner.post(`${path}/components`, { name: 'Text', html: `<p>${text}</p>` })
+  expect(await component.json()).toMatchObject({ component: { name: 'Text' } })
+  const make = async (_: unknown, at: number) => {
+    /* the first is longer than any one view may be */
+    const uses = '<doop-use component="Text"></doop-use>'.repeat(at ? 50 : 90)
+    const html = `<!doctype html><html><head></head><body><h1>Frame ${at}</h1>${uses}</body></html>`
+    const answer = await owner.post(`${path}/frames`, { name: `Frame ${at}`, html })
+    const frame = (await answer.json()) as Frame
+    expect(frame).toMatchObject({ name: `Frame ${at}` })
+    return frame
+  }
+  const made = await Promise.all(Array.from({ length: 8 }, make))
+  await server.settleWrites()
+
+  const open = async (query: string) => {
+    const views: FrameViewPage['views'] = []
+    while (views.length < made.length) {
+      const ids = made.slice(views.length).map(({ id }) => `frameId=${id}`)
+      const answer = await owner.get(`${path}/frame-views?${ids.join('&')}&version=1&${query}`)
+      expect(answer.status).toBe(200)
+      views.push(...((await answer.json()) as FrameViewPage).views)
+    }
+    return views
+  }
+  const sources = await open('mode=source&renderer=worker')
+  const whole = await open('mode=source&renderer=server')
+  const composed = await open('mode=composed')
+  for (const [at, view] of sources.entries()) {
+    const expanded = whole[at]!
+    if (!at) {
+      expect([view.kind, expanded.kind, composed[at]!.kind]).toEqual(['source', 'too-large', 'too-large'])
+      continue
+    }
+    if (view.kind !== 'source' || expanded.kind !== 'expanded') throw new Error(`${view.kind}, ${expanded.kind}`)
+    expect(view.digest).toBe(viewDigest(expanded.html))
+    expect(expanded.html).toContain(`<h1>Frame ${at}</h1>`)
+    expect(composed[at]).toMatchObject({ kind: 'composed', frameId: made[at]!.id })
+  }
+}, 90_000)

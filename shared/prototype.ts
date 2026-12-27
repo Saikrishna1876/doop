@@ -397,6 +397,25 @@ export function remapFrameTargets(html: string, ids: ReadonlyMap<string, string>
   )
 }
 
+/** A link to a frame wherever it is written: in an attribute `remapFrameTargets` reads, or in what
+ *  a stored reference keeps beside it (a prop's value, an override's or a slot's markup as JSON). */
+const A_TARGET = /\b(?:navigate|swap-overlay|overlay):([\w-]{1,64})(?![\w-])/g
+
+/** Is there a link to one of these frames anywhere in the text? */
+export function namesFrame(text: string, ids: { has(id: string): boolean }): boolean {
+  for (const match of text.matchAll(A_TARGET)) if (ids.has(match[1]!)) return true
+  return false
+}
+
+/** Does a component's own markup open one of these frames? An instance of it takes the link from
+ *  there, and its reference does not spell it out. */
+export function opensFrame(
+  { template, props }: { template: string; props: readonly unknown[] },
+  ids: { has(id: string): boolean },
+): boolean {
+  return namesFrame(template, ids) || namesFrame(JSON.stringify(props), ids)
+}
+
 /* ---- reading interactions out of HTML without a DOM (server, MCP) ---- */
 
 export interface ScannedInteractive {

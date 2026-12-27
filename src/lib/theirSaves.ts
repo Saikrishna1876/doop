@@ -20,6 +20,15 @@ export function savedByOthersSince(frameId: string, version: number): boolean {
   return (editorSession().theirSaves.get(frameId) ?? -Infinity) > version
 }
 
+/** For a save that may be sent again: the version of the frame it was made on, once someone else has saved the frame
+ *  since, or once its canvas is closed and nobody says any more. The server refuses the save against that version,
+ *  as it does one that another person's save overtook there. */
+export function watchTheirSaves(frameId: string, madeOn: number | undefined): () => number | undefined {
+  const session = editorSession()
+  const seen = session.theirSaves.get(frameId)
+  return () => (session.disposed || session.theirSaves.get(frameId) !== seen ? madeOn : undefined)
+}
+
 /** Keep flag values only while a toggle is pending. A room update can arrive
  *  ahead of an earlier HTTP response, so compare server versions. */
 export function watchFrameFlags(frameId: string) {

@@ -96,7 +96,7 @@ export function outlineToFile(
   if (filed?.length === lengthOf(text)) return filed
   if (!defs && NAMES_COMPONENT.test(text)) return undefined
   try {
-    /* its own work: the edit that caused the save has been answered (persist.ts `atRest`) */
+    /* its own work: the edit that caused the save has been answered (db/writes/restingHtml.ts `atRest`) */
     return runOperation('describe frame', frame.canvasId, () => outlineIn(text, defs ?? []))
   } catch (error) {
     console.error('[db] what a frame uses could not be read from its HTML', frame.id, error)
@@ -132,6 +132,11 @@ export function outlineKnown(frame: Frame): boolean {
 /** The frame's text, as it is stored where memory has that, else as it is held. Reading it of a
  *  frame out of memory throws, as reading its HTML does. */
 const textOf = (frame: Frame): string => standingMap(frame)?.source ?? residentSource(frame) ?? frame.html
+
+/** Is the component's main in this frame? Its marker is always in the frame's own text: a main is never written as a
+ *  reference, and no component renders one. */
+export const holdsMain = (frame: Frame, componentId: string): boolean =>
+  textOf(frame).includes(`${DOOP_ATTR.component}="${componentId}"`)
 
 function part<K extends 'length' | 'placed' | 'colors' | 'fonts'>(
   frame: Frame,

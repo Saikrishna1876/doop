@@ -1,3 +1,4 @@
+import { firstBlock, withoutBlock } from './htmlBlocks.ts'
 import { placeInHead } from './htmlSlots.ts'
 
 /**
@@ -204,7 +205,8 @@ export function tokensNamed<T extends { name: string }>(tokens: readonly T[], pa
   return tokens.filter((token) => re.test(token.name))
 }
 
-const BLOCK_RE = new RegExp(`<style\\b[^>]*\\b${DOOP_ATTR.tokens}\\b[^>]*>[\\s\\S]*?</style>`, 'i')
+/** What marks the `<style>` holding token values. */
+export const TOKEN_BLOCK = new RegExp(`\\b${DOOP_ATTR.tokens}\\b`, 'i')
 
 /** Whether the design names a token, through `var(--name)` or `var(--name,`. */
 export function usesToken(html: string, name: string): boolean {
@@ -263,7 +265,7 @@ export function tokenReaders(tokens: readonly DesignToken[], name: string): Desi
 export function tokenDependencyNames(html: string, tokens: readonly DesignToken[]): Set<string> {
   const names = new Set<string>()
   if (!html.includes('var(')) return names
-  const design = html.replace(BLOCK_RE, '')
+  const design = withoutBlock(html, firstBlock(html, 'style', TOKEN_BLOCK))
   for (const match of design.matchAll(/var\(\s*(--[a-zA-Z0-9_-]+)\s*[,)]/g)) names.add(match[1]!)
   if (!names.size || !tokens.length) return names
   const index = tokenIndex(tokens)
@@ -331,12 +333,12 @@ export function withTokenBlock(
 /** The HTML with `css` as its managed token block: replaced where one is, put first in the
  *  head where none is, removed when `css` is empty. The input itself when nothing changes. */
 export function placeTokenBlock(html: string, css: string): string {
-  const existing = BLOCK_RE.exec(html)
-  if (!css) return existing ? html.replace(BLOCK_RE, '') : html
+  const existing = firstBlock(html, 'style', TOKEN_BLOCK)
+  if (!css) return withoutBlock(html, existing)
   const tag = `<style ${DOOP_ATTR.tokens}>${css}</style>`
   if (existing) {
-    if (existing[0] === tag) return html
-    return `${html.slice(0, existing.index)}${tag}${html.slice(existing.index + existing[0].length)}`
+    const { start, end } = existing
+    return html.slice(start, end) === tag ? html : `${html.slice(0, start)}${tag}${html.slice(end)}`
   }
   return placeInHead(html, tag)
 }

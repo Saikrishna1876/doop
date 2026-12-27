@@ -40,6 +40,7 @@ import {
 import { isElementId, newElementId, randomId, randomBytes } from './elementId.ts'
 import { DOOP_ATTR } from './doopAttrs.ts'
 import { withoutSlotKeys } from './slotKeys.ts'
+import { pushAll } from './pushAll.ts'
 
 /* Every parse the engine makes goes through these two. The server puts its work budget in
    front of them (server/componentEngine.ts, server/workBudget.ts) and a canvas actor its own
@@ -233,10 +234,16 @@ export function directText(el: Element): string {
     .trim()
 }
 
+/* parse5 serializes an HTML template from its separate content fragment.
+   Read and replace a slot in the same container, leaving nested templates inert. */
+function childContainer(el: Element | Tree.Template) {
+  return el.tagName === 'template' && 'content' in el ? el.content : el
+}
+
 function setChildrenFromHtml(el: Element, markup: string) {
-  const fragment = fragmentIn(markup, el.tagName)
-  el.childNodes = fragment.childNodes
-  for (const child of el.childNodes) child.parentNode = el
+  const parent = childContainer(el)
+  parent.childNodes = fragmentIn(markup, el.tagName).childNodes
+  for (const child of parent.childNodes) child.parentNode = parent
 }
 
 /* A template is parsed once and kept: rendering an instance clones the kept tree, and
@@ -549,7 +556,7 @@ function renderPart(
     return
   }
   if (isSlot) {
-    if (options.shallow) el.childNodes = []
+    if (options.shallow) childContainer(el).childNodes = []
     else if (part?.slot !== undefined) setChildrenFromHtml(el, content(part.slot))
     else renderNode(el, def, overrides, options)
     return
@@ -893,7 +900,7 @@ function partsBelow(root: Element | undefined): Map<string, PartInfo> {
       }
       parts.set(key, info)
     }
-    stack.push(...elementKids(el))
+    pushAll(stack, elementKids(el))
   }
   return parts
 }
@@ -901,7 +908,7 @@ function partsBelow(root: Element | undefined): Map<string, PartInfo> {
 /** A copy of what an element holds, in a fragment of its own. */
 function cloneContent(el: Element): Tree.DocumentFragment {
   const fragment = defaultTreeAdapter.createDocumentFragment()
-  fragment.childNodes = el.childNodes.map((child) => cloneNode(child, fragment))
+  fragment.childNodes = childContainer(el).childNodes.map((child) => cloneNode(child, fragment))
   return fragment
 }
 
@@ -966,7 +973,7 @@ export function readInstance(el: Element, def: Revision | undefined, ctx: Engine
       readSlot(key, child, info.el)
       continue
     }
-    stack.push(...elementKids(child))
+    pushAll(stack, elementKids(child))
   }
   return { ...state, overrides: clean({ ...state.overrides, parts: merged }) }
 }
@@ -1548,7 +1555,7 @@ function assignSlots(use: Element, def: Revision, parts: Record<string, PartOver
       if (slotName !== undefined) {
         const key = slotOf(slotName, attrOf(child, DOOP_ATTR.slotKey))
         if (key === undefined) continue
-        const content = child.tagName === 'template' ? templateInner(child) : serializeOuterWithoutSlot(child)
+        const content = child.tagName === 'template' ? serialize(child) : serializeOuterWithoutSlot(child)
         const existing = parts[key]?.slot
         parts[key] = { ...parts[key], slot: existing ? `${existing}${content}` : content }
         continue
@@ -1562,11 +1569,6 @@ function assignSlots(use: Element, def: Revision, parts: Record<string, PartOver
     const existing = parts[fallback]?.slot
     parts[fallback] = { ...parts[fallback], slot: `${existing ?? ''}${unnamed.join('')}` }
   }
-}
-
-function templateInner(el: Element): string {
-  const content = (el as Tree.Template).content
-  return content ? serialize(content) : serialize(el)
 }
 
 /* a copy without the attribute: the element may be a kept template's (a nested use's child) */
@@ -1955,7 +1957,7 @@ export function findAllMarked(html: string, attribute: string): Located[] {
     const location = node.sourceCodeLocation
     if (attrOf(node, attribute) !== undefined && location)
       found.push({ el: node, start: location.startOffset, end: location.endOffset })
-    stack.push(...node.childNodes)
+    pushAll(stack, node.childNodes)
   }
   return found
 }
@@ -1973,7 +1975,10 @@ export function detachedMarkup(el: Element, def: Pick<ComponentDef, 'id' | 'rev'
   const stack: Element[] = [el]
   for (let node = stack.pop(); node; node = stack.pop()) {
     setAttr(node, DOOP_ATTR.part, null)
-    stack.push(...elementKids(node).filter((kid) => !attrOf(kid, DOOP_ATTR.instance)))
+    pushAll(
+      stack,
+      elementKids(node).filter((kid) => !attrOf(kid, DOOP_ATTR.instance)),
+    )
   }
   return serializeOuter(el)
 }
@@ -2130,7 +2135,7 @@ export function holdsHollow(el: Element, ctx: EngineContext): boolean {
   for (let node = stack.pop(); node; node = stack.pop()) {
     const id = attrOf(node, DOOP_ATTR.instance)
     if (id !== undefined && isHollow(ctx.find(id))) return true
-    stack.push(...elementKids(node))
+    pushAll(stack, elementKids(node))
   }
   return false
 }
@@ -2203,17 +2208,46 @@ function compactKeepingParts(node: Element, ctx: EngineContext) {
   )
 }
 
-/** Carry the old keys onto a rewritten template, element by element where tag and
- *  place line up, so an agent resending a main does not orphan every override. */
+/** Slot fills live under part keys. Reserve explicit keys first, then the keys of
+ *  uniquely named slots, before a sibling at the slot's old position can take them. */
 export function alignParts(next: Element, previous: Element | undefined) {
+  if (!previous) return
+  const elements = templateElements(next)
   const written = new Set<string>()
-  const stack: Element[] = [next]
-  for (let el = stack.pop(); el; el = stack.pop()) {
+  for (const el of elements) {
     const key = attrOf(el, DOOP_ATTR.part)
     if (key) written.add(key)
-    stack.push(...elementKids(el))
+  }
+  const slots = uniqueSlots(elements)
+  if (slots.size) {
+    const oldSlots = uniqueSlots(templateElements(previous))
+    for (const [name, slot] of slots) {
+      const old = oldSlots.get(name)
+      if (slot && old) carryPartKey(slot, old, written)
+    }
   }
   alignWith(next, previous, written)
+}
+
+function isNestedInstance(el: Element) {
+  return el.tagName === USE_TAG || !!attrOf(el, DOOP_ATTR.instance)
+}
+
+function uniqueSlots(elements: Element[]) {
+  const slots = new Map<string, Element | undefined>()
+  for (const el of elements) {
+    const name = attrOf(el, DOOP_ATTR.slot)
+    if (name && !isNestedInstance(el)) slots.set(name, slots.has(name) ? undefined : el)
+  }
+  return slots
+}
+
+function carryPartKey(next: Element, previous: Element, written: Set<string>) {
+  if (attrOf(next, DOOP_ATTR.part)) return
+  const key = attrOf(previous, DOOP_ATTR.part)
+  if (!key || written.has(key)) return
+  setAttr(next, DOOP_ATTR.part, key)
+  written.add(key)
 }
 
 /**
@@ -2225,13 +2259,8 @@ export function alignParts(next: Element, previous: Element | undefined) {
  */
 function alignWith(next: Element, previous: Element | undefined, written: Set<string>) {
   if (!previous || next.tagName !== previous.tagName) return
-  if (!attrOf(next, DOOP_ATTR.part)) {
-    const key = attrOf(previous, DOOP_ATTR.part)
-    if (key && !written.has(key)) {
-      setAttr(next, DOOP_ATTR.part, key)
-      written.add(key)
-    }
-  }
+  carryPartKey(next, previous, written)
+  if (isNestedInstance(next) || isNestedInstance(previous)) return
   const oldKids = elementKids(previous)
   const oldByKey = new Map<string, Element>()
   for (const kid of oldKids) {
@@ -2261,7 +2290,7 @@ export function templateElements(root: Element): Element[] {
   const stack: Element[] = [root]
   for (let el = stack.pop(); el; el = stack.pop()) {
     order.push(el)
-    if (el.tagName !== USE_TAG && !attrOf(el, DOOP_ATTR.instance)) stack.push(...elementKids(el).reverse())
+    if (!isNestedInstance(el)) pushAll(stack, elementKids(el).reverse())
   }
   return order
 }
@@ -2334,7 +2363,7 @@ export function derivePropsAndSlots(
   const order: Element[] = []
   for (let el = stack.pop(); el; el = stack.pop()) {
     order.push(el)
-    stack.push(...elementKids(el).reverse())
+    pushAll(stack, elementKids(el).reverse())
   }
   for (const el of order) {
     for (const { target, prop } of parseBindings(attrOf(el, DOOP_ATTR.prop) ?? '', el.tagName)) {
@@ -2441,7 +2470,7 @@ export function inferBindings(root: Element, limit = 12): string[] {
     /* a nested component, written out or still `<doop-use>`: its content is its own */
     if (attrOf(el, DOOP_ATTR.instance) || el.tagName === USE_TAG) continue
     order.push(el)
-    stack.push(...elementKids(el).reverse())
+    pushAll(stack, elementKids(el).reverse())
   }
   for (const el of order) {
     if (count >= limit || attrOf(el, DOOP_ATTR.prop) !== undefined || attrOf(el, DOOP_ATTR.slot) !== undefined) continue
@@ -2485,7 +2514,7 @@ export function measureTree(root: ParentNode): Map<Element, Measured> {
   if (isElement(root as ChildNode)) stack.push(root as Element)
   for (let el = stack.pop(); el; el = stack.pop()) {
     order.push(el)
-    stack.push(...elementKids(el))
+    pushAll(stack, elementKids(el))
   }
   for (let i = order.length - 1; i >= 0; i--) {
     const el = order[i]!

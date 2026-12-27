@@ -1,6 +1,6 @@
 /** Public canvas actions shared by HTTP, MCP, agents and realtime rooms. */
 export { wire, resolveActor, heartbeatAgent, agentSummary } from './actions/effects.ts'
-export { fileReplacedVersion, AGENT_VERSION_MS, agentWroteFrame } from './actions/versions.ts'
+export { fileReplacedVersion, AGENT_VERSION_MS, agentWroteFrame, endBursts } from './actions/versions.ts'
 export {
   setCanvasPages,
   createCanvasPage,

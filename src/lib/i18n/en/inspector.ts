@@ -295,6 +295,7 @@ export const inspector = {
   pageBackground: 'Background',
   pageBackgroundFailed: 'Could not save the page background',
   deleteFailed: 'Couldn’t delete one or more frames. Please try again.',
+  restoreFailed: 'Couldn’t bring back one or more frames. Please try again.',
   frameSize: 'Frame templates',
   frameSizePhone: 'Phone',
   frameSizeTablet: 'Tablet',

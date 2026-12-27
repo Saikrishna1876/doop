@@ -70,10 +70,8 @@ for byte.
   `asset_refs` brought up to date (`persist.refreshAssetRefs`); a frame out of memory keeps the ones of
   its last write until it is written again.
 - **Both forms are read, always.** Existing frames are stored written out and go compact on their next
-  write; there is no backfill. `DOOP_COMPACT_FRAME_STORAGE=false` is the temporary switch back to storing
-  instances written out; reading is the same under either setting.
-- **Rolling the code back** past this needs the compact rows written out first (switch the setting off and
-  write each frame once): older code shows a `<doop-use>` it finds in a row as nothing until that frame's
+  write; there is no backfill.
+- **Rolling the code back** past this needs the compact rows written out first: older code shows a `<doop-use>` it finds in a row as nothing until that frame's
   next write expands it.
 
 A component's **stylesheet and head tags are not stored in the frames using it** (lean frame storage,
@@ -262,8 +260,8 @@ Tests: `componentSoftDelete.test.ts`, `componentSoftDeleteRoutes.server.test.ts`
 Compact storage tests: `frameRest.test.ts` (the round trip and its idempotence, overrides of every kind,
 element ids, a main's nested instances, a property-style run over frames made at random through the real
 write paths, the damaged-definition cases, cost, a changed main with pages in and out of memory),
-`compactFrames.server.test.ts` (the real server and database under both settings: restarts, an inline edit
-kept as an override, versions, copies, a missing definition, a database holding both forms),
+`compactFrames.server.test.ts` (the real server and database: restarts, an inline edit
+kept as an override, versions, copies, a missing definition, rows stored written out),
 `frameRerenderStore.test.ts` (the browser's side of a re-render), `componentsBehind.test.ts` and
 `componentsCatchUp.test.ts` (instances stored behind are current when read), `workBudgetCommit.test.ts`
 (its modelled database holds frames at rest).

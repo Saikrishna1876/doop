@@ -1,4 +1,3 @@
-import { stubEnv, unstubAllEnvs } from './envStub.ts'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -17,10 +16,13 @@ vi.mock('../server/db/persist.ts', () => ({
 }))
 
 import * as actions from '../server/actions.ts'
+import { changeInstances } from '../server/componentActions.ts'
 import { restingHtml, wakingHtml } from '../server/frameRest.ts'
 import { buildMcpServer } from '../server/mcp.ts'
 import { store } from '../server/store.ts'
 import * as propagation from '../server/propagation.ts'
+import { ComponentError, type InstanceChange } from '../shared/componentCommands.ts'
+import type { PartOverride } from '../shared/components.ts'
 import { renderedHtml } from './rendered.ts'
 
 /* An override on a part of a component that is itself a `<doop-use>` (NavBar's Logo) applies to
@@ -28,6 +30,7 @@ import { renderedHtml } from './rendered.ts'
    shared/componentEngine.ts `foldNestedParts`; refusals in `nestedPartRefusal`. */
 
 const OWNER = 'owner-nested'
+const ADA = { name: 'Ada', kind: 'user' as const, color: '#2743ee' }
 let client: Client
 
 /* tool results are whatever JSON each tool returns; the assertions are the type check */
@@ -93,23 +96,21 @@ async function navBarScreen() {
 const PROTO = (target: string) => ({ 'data-doop-on': 'click', 'data-doop-action': `navigate:${target}` })
 const LOGO_WITH_CLICK = /<a class="logo"[^>]*data-doop-on="click"/
 
-// Set up historical overrides through the expanded-storage writer. All reads,
-// subsequent edits, compaction and propagation run with the current defaults.
-async function legacyOverrides(args: Record<string, unknown>) {
-  stubEnv('DOOP_COMPACT_FRAME_STORAGE', 'false')
+// Agents can no longer write these overrides, but frames made before still hold them. Set them up
+// with the command below that check. All reads and later edits go through the tools.
+async function legacyOverrides(canvasId: string, frameId: string, overrides: InstanceChange['overrides']) {
   try {
-    return await call('update_instances', args)
-  } finally {
-    unstubAllEnvs()
+    changeInstances(canvasId, frameId, [{ instanceId: 'nav111', overrides }], ADA)
+  } catch (error) {
+    if (!(error instanceof ComponentError)) throw error
+    return { isError: true, text: error.message }
   }
+  await propagation.whenIdle()
+  return { isError: false, text: '' }
 }
 
-function overrideLogo(canvasId: string, frameId: string, part: Record<string, unknown>, key: string) {
-  return legacyOverrides({
-    canvas_id: canvasId,
-    frame_id: frameId,
-    instances: [{ instance_id: 'nav111', overrides: { [key]: part } }],
-  })
+function overrideLogo(canvasId: string, frameId: string, part: PartOverride, key: string) {
+  return legacyOverrides(canvasId, frameId, { [key]: part })
 }
 
 describe('an attrs override on a part that is a nested instance', () => {
@@ -154,7 +155,7 @@ describe('an attrs override on a part that is a nested instance', () => {
     expect(renderedHtml(screen)).toMatch(LOGO_WITH_CLICK)
     /* a person's edit of the written-out markup: the rendered root's value is what the frame keeps */
     const full = store.getFrame(screen)!.html.replace(`navigate:${home}`, 'back')
-    actions.updateFrame(screen, { html: full }, { name: 'Ada', kind: 'user', color: '#2743ee' })
+    actions.updateFrame(screen, { html: full }, ADA)
     await propagation.whenIdle()
     expect(renderedHtml(screen)).toMatch(/<a class="logo"[^>]*data-doop-action="back"/)
     expect(renderedHtml(screen)).not.toContain(`navigate:${home}`)
@@ -180,7 +181,7 @@ describe('an attrs override on a part that is a nested instance', () => {
 
   it('keeps a click through hiding and showing the nested instance', async () => {
     const { canvas, home, screen, logoKey } = await navBarScreen()
-    const change = async (part: Record<string, unknown>) => {
+    const change = async (part: PartOverride) => {
       const result = await overrideLogo(canvas.id, screen, part, logoKey)
       expect(result.isError, result.text).toBe(false)
     }
@@ -198,7 +199,7 @@ describe('an attrs override on a part that is a nested instance', () => {
     const changed = await overrideLogo(
       canvas.id,
       screen,
-      { attrs: PROTO(home), use: { parts: { unused: null } } },
+      { attrs: PROTO(home), use: { parts: { unused: null } } } as unknown as PartOverride,
       logoKey,
     )
     expect(changed.isError, changed.text).toBe(false)
@@ -221,15 +222,8 @@ describe('an attrs override on a part that is a nested instance', () => {
       /<doop-use[^>]*data-doop-part="([a-z]+)"/.exec(
         store.getComponents(canvas.id).find((d) => d.name === name)!.template,
       )![1]!
-    const changed = await legacyOverrides({
-      canvas_id: canvas.id,
-      frame_id: screen,
-      instances: [
-        {
-          instance_id: 'nav111',
-          overrides: { [keyOf('NavBar')]: { use: { parts: { [keyOf('MobileMenu')]: { attrs: PROTO(home) } } } } },
-        },
-      ],
+    const changed = await legacyOverrides(canvas.id, screen, {
+      [keyOf('NavBar')]: { use: { parts: { [keyOf('MobileMenu')]: { attrs: PROTO(home) } } } },
     })
     expect(changed.isError).toBe(false)
     expect(renderedHtml(screen)).toMatch(/<div class="sheet"[^>]*>\s*<a class="logo"[^>]*data-doop-on="click"/)

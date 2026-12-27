@@ -163,7 +163,7 @@ export const SearchFields: Story = {
           variant="bar"
           placeholder="Search canvases"
           aria-label="Search canvases"
-          inputClassName="text-copy md:text-copy"
+          inputClassName="text-copy desktop:text-copy"
         />
         <p className="px-4 py-5 text-body text-ink-faint">the palette's results go here</p>
       </div>

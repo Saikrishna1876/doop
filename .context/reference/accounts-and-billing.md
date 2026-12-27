@@ -35,7 +35,7 @@ page: [INDEX.md](INDEX.md).
   workspaces, members, roles, policies, folders, grants and groups) is written to Postgres before memory
   changes and before it answers (`accessWrite`, which empties the cache once it lands): a write that fails
   changes nothing, broadcasts nothing, and answers 503 `access_not_saved` ("Couldn't save that change. Try
-  again."). A new canvas's row is written before it is handed out (`store.createStoredCanvas`), so a canvas
+  again."; the shared `mustSave`, [canvas-writes.md](canvas-writes.md)). A new canvas's row is written before it is handed out (`store.createStoredCanvas`), so a canvas
   with no row gives nobody anything. A person's canvas list (Home, the search palette, MCP `list_canvases`,
   home activity: `canvasesFor`, `listedCanvasesFor`) reads the person once, then the rows of the canvases they
   own, are invited to or whose workspace they are in, from Postgres (`readCanvasesReaching`: the ids they are
@@ -62,8 +62,8 @@ page: [INDEX.md](INDEX.md).
   transaction: on PGlite it would wait for the transaction itself (automations read first).
 - Workspace membership: canvas access reads `workspace_members` from Postgres, so a row written there
   by hand opens or closes the workspace's canvases without a restart. The workspace pages, the plan
-  and the Stripe seat count still go by the server's copy (`server/workspaces.ts`, loaded at boot)
-  until the next restart. Every add goes through `addMember`: a workspace
+  and the member count Stripe bills still go by the server's copy (`server/workspaces.ts`, loaded at boot)
+  until the next restart; what billing itself decides reads Postgres (Plans, below). Every add goes through `addMember`: a workspace
   admin's invite (`POST /api/workspaces/:id/members`), the default workspace at signup, or an instance
   admin's Admin → Accounts → Add to workspace (`GET /api/admin/workspaces`,
   `POST /api/admin/workspaces/:id/members` with `{ userId, role }`), which works on a workspace the
@@ -148,8 +148,7 @@ page: [INDEX.md](INDEX.md).
   prune deletes expired refresh tokens and expired access tokens but keeps the newest access
   token per user and client, since `allowance.ts` reads any row as proof an agent once connected.
   Tests: `mcpConsent.server.test.ts`, `mcpConnections.server.test.ts`, `mcpTokens.test.ts`,
-  `mcpOAuthAliases.server.test.ts`, `mcpOAuthPaths.fast.test.ts`, `mcpLoginPage.server.test.ts`,
-  `oauthProviderMigration.server.test.ts` (a 1.6 database booted on this version).
+  `mcpOAuthAliases.server.test.ts`, `mcpOAuthPaths.fast.test.ts`, `mcpLoginPage.server.test.ts`.
 - Reading a failed auth call (`src/lib/authError.ts`): only our own API sends a string
   `error.code`, so `authErrorCode` is what `AuthPage.tsx` matches on and `authErrorMessage`
   is what it shows. A reverse proxy may return its own error body when it cannot reach the
@@ -175,10 +174,15 @@ page: [INDEX.md](INDEX.md).
   their access from their top-level folder: an `access` level for the workspace's other members
   (`none` hides it) plus grants to people and groups at view, comment, edit or approve. Groups are
   named sets of members (Workspace → Groups). Any member adds folders; admins decide who sees them
-  and manage groups; only an empty folder is deleted. A change refreshes every open room in the
-  workspace and pings its members' dashboards (`folders.onAccessChanged`); one that can take access away
-  (a folder's access, a grant, a group member or a group removed) is saved before it answers, so a failed
-  save is a 500 and a restart never brings the access back. `canvasesFor` lists only
+  and manage groups; only an empty folder is deleted. The server keeps no copy: every read of a folder,
+  grant or group is a query (a list is one, whatever its length), so a row changed in the database shows in the
+  next answer, and only who may open what follows the 10 s above. Every change, a rename included, is stored
+  before it answers and before anyone hears of it. One Postgres refuses changes nothing and answers 503:
+  `not_saved` for a rename, `access_not_saved` for the rest, except that changing a folder's access or a grant,
+  deleting a group and taking someone out of one answer a 500 that says what failed. What two requests at once
+  could break is decided inside the write's transaction: a group's name is taken once per workspace, a folder
+  nests ten deep at most, and none is deleted with something in it. A change of access refreshes every open room
+  in the workspace and pings its members' dashboards (`folders.onAccessChanged`). `canvasesFor` lists only
   canvases a person has for good, and comment mail and @mentions follow that durable access (a share
   link only keeps a visitor who wrote in the thread on it). An owner's own powers (link access, the
   Community listing) need durable edit too (`ownsCanvas`); inviting and removing people is
@@ -187,7 +191,7 @@ page: [INDEX.md](INDEX.md).
   in the rail and as tiles, with a folder view, its Share dialog and "Move to folder…"; MCP has
   `list_folders`, `create_canvas { folder_id }`, and in `server/mcp/tools/folders.ts` `create_folder`,
   `update_folder`, `delete_folder`, `duplicate_canvas`, `move_canvas` and `delete_canvas` (which takes the canvas's name too). Spec: `.context/specs/folders-and-groups.md`.
-  Tests: `folders.server.test.ts`.
+  Tests: `folders.server.test.ts`, `folderWrites.server.test.ts`.
 - Workspace admins can change frame statuses in Settings. Each status belongs to draft, review, approved
   or done (`shared/frameStatuses.ts`). Approved and done sign off the current design. Editing it returns
   the frame to review. The canvas room sends status list changes to open editors. See `tests/frameStatuses.server.test.ts`.
@@ -301,3 +305,26 @@ page: [INDEX.md](INDEX.md).
   first. Checkout (`createCheckout` in `server/billing.ts`) requires a billing address and offers a tax id
   field to business buyers, and saves both onto the Stripe customer for later invoices and the portal. "Team API keys for CLI and CI" is listed as Soon: not built. Tests: `planLimits.server.test.ts`,
   `upgradeModal.test.tsx`.
+- Billing fields (`server/workspaces.ts`): checkout, the portal, a sync, a seat change and the Stripe webhook decide
+  from the workspace's row in Postgres (`readBilling`), and every change goes through `changeBilling`: one
+  transaction on the locked row, awaited before anything answers. The server's copy, which the workspace page and the
+  plan checks read, takes the same change once it is stored, one write at a time per workspace. A write that fails
+  changes nothing and answers 503 `not_saved`; the webhook answers 500, so Stripe sends the event again.
+  - Checkout stores the Stripe customer and the seats before it opens. `ensureCustomer` sends an idempotency key made
+    from the workspace id, email and name, so asking again (a write that failed, two checkouts at once) gives the same
+    customer, and a rename asks for a new one. Two open checkouts can both be paid; the one bought first is then
+    cancelled (below).
+  - A seat change asks Stripe first and writes the row second (`chooseSeats`): a refusal (502) leaves the old number in
+    the row, and a row that cannot be written gives Stripe its old quantity back. If the server stops between the two,
+    or Stripe cannot be given its quantity back (`billing.seats_put_back` in the error reports), Stripe bills the new
+    number until the owner tries again or the next member change sets it to what the row says.
+  - The row mirrors Stripe, which is the truth. A webhook event only says which subscription to look at: what lands in
+    the row is what Stripe answers for it then (`readSubscription`), so late or reordered events do no harm. The
+    post-checkout sync does the same (`applySubscription`), one at a time per workspace, together with seat changes.
+    When another server stored one between the question and the write (`billing_event_at` moved), nothing is stored and
+    Stripe's next delivery asks again.
+  - A workspace keeps one subscription. When Stripe reports another than the one on file, the live one stays, and of
+    two live ones the one bought last. The other is cancelled before the row is written: if Stripe refuses that, the
+    webhook answers 500 and the event's next delivery tries again.
+  - Tests: `billing.server.test.ts`, with Stripe's API stood in for on the same machine (`tests/stripeStandIn.ts`, through
+    `STRIPE_API_URL`), and `billingCheckout.test.ts`.

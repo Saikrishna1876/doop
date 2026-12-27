@@ -11,7 +11,7 @@ import { DownloadIcon } from './ui/icons'
 import { PropertySection } from './ui/property-field'
 
 const actionClass =
-  'h-7 w-full rounded-row bg-sub px-2 text-label font-normal text-ink hover:bg-paper-deep max-md:min-h-10'
+  'h-7 w-full rounded-row bg-sub px-2 text-label font-normal text-ink hover:bg-paper-deep phone:min-h-10'
 
 /** The bottom of an element's Design tab, as Figma ends a layer's
  *  properties: the scale and format the frame Inspector shares, then this

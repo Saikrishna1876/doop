@@ -10,7 +10,7 @@ import { boundsOf, formatRulerValue, rulerTicks } from '../lib/rulers'
 import { snapFrame } from '../lib/snap'
 import { canEditOpenCanvas, useStore } from '../lib/store'
 import { useCamera } from '../lib/camera'
-import { useIsMobile } from '../hooks/use-mobile'
+import { useCanvasLayout } from '../hooks/use-mobile'
 import { cn } from '../lib/utils'
 import { useT } from '../lib/i18n'
 
@@ -412,7 +412,7 @@ export function Rulers({ stage }: { stage: RefObject<HTMLDivElement | null> }) {
  *  click one and Delete removes it. */
 export const GuideLines = memo(function GuideLines({ stage }: { stage: RefObject<HTMLDivElement | null> }) {
   /* the same breakpoint snapping reads, so a guide is drawn exactly when it snaps */
-  const phone = useIsMobile()
+  const phone = useCanvasLayout() === 'phone'
   /* the filtered list is a fresh array each time: the same guides are the same list, so an edit to a frame does
      not draw them again */
   const guides = useStoreWithEqualityFn(useStore, (s) => visibleGuides({ ...s, phone }), shallow)

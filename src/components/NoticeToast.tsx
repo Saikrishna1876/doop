@@ -67,7 +67,7 @@ export function NoticeToast({ notice }: { notice: Notice | null }) {
               id={fieldId}
               readOnly
               value={details.items.length ? details.items.map((item) => `• ${item}`).join('\n\n') : copy?.empty}
-              className="min-h-48 resize-y bg-paper p-4 text-copy leading-relaxed md:text-copy/6"
+              className="min-h-48 resize-y bg-paper p-4 text-copy leading-relaxed desktop:text-copy/6"
             />
           </div>
           <ModalActions className="mt-5">

@@ -10,8 +10,8 @@ import { findInLibraries, libraryOrigin, snapshotClosure } from './componentLibr
 import { takeUpNamed, type NameResolution } from '../shared/libraryCommands.ts'
 import { env } from './env.ts'
 import { store } from './store.ts'
+import { holdsMain } from './storedText.ts'
 import { noteCanvas } from './workBudget.ts'
-import { DOOP_ATTR } from '../shared/doopAttrs.ts'
 
 /**
  * Where components meet the server's frame store. The pass every frame write is prepared
@@ -34,16 +34,16 @@ export function writeStoreFor(canvasId: string): FrameWriteStore {
     canvasId,
     components: () => store.getComponents(canvasId),
     frameHtml: (frameId) => store.getFrame(frameId)?.html,
-    frameHoldsMain: (frameId, componentId) =>
-      !!store.getFrame(frameId)?.html.includes(`${DOOP_ATTR.component}="${componentId}"`),
+    frameHoldsMain(frameId, componentId) {
+      const frame = store.getFrame(frameId)
+      return !!frame && holdsMain(frame, componentId)
+    },
     saveComponent: (def) => store.saveComponent(canvasId, def),
     iconOrigin: env.BETTER_AUTH_URL,
     get leanFrames() {
       return env.DOOP_LEAN_FRAME_STORAGE
     },
-    get compactFrames() {
-      return env.DOOP_COMPACT_FRAME_STORAGE
-    },
+    compactFrames: true,
     missingComponent: (ref, adoption, issues) => fromLibrary(canvasId, ref, adoption, issues),
     noteWork: () => noteCanvas(canvasId),
   }

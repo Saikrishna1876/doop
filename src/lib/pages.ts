@@ -54,7 +54,7 @@ const BOX_KEYS: ReadonlySet<string> = new Set(['x', 'y', 'width', 'height', 'rot
 
 /* the same frames in the same order, differing in nothing but their boxes */
 function sameButBoxes(a: Frame[], b: Frame[]): boolean {
-  return a.length === b.length && a.every((frame, i) => sameButBox(frame, b[i]!))
+  return a === b || (a.length === b.length && a.every((frame, i) => sameButBox(frame, b[i]!)))
 }
 
 function sameButBox(a: Frame, b: Frame): boolean {
@@ -72,6 +72,14 @@ function sameButBox(a: Frame, b: Frame): boolean {
  *  frame menus). */
 export function usePageFramesIgnoringBoxes(): Frame[] {
   return useStoreWithEqualityFn(useStore, activePageFrames, sameButBoxes)
+}
+
+const NO_FRAMES: Frame[] = []
+
+/** Every page's frames, as `usePageFramesIgnoringBoxes` gives the active one's. A page not loaded has none of its
+ *  frames' HTML here. */
+export function useCanvasFramesIgnoringBoxes(): Frame[] {
+  return useStoreWithEqualityFn(useStore, (state) => state.canvas?.frames ?? NO_FRAMES, sameButBoxes)
 }
 
 export function usePageCanvas() {

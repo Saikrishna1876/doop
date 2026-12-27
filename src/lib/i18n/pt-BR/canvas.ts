@@ -83,8 +83,6 @@ export const canvas: Catalog['canvas'] = {
   canvasActionsDescription:
     'Camadas, importar, exportar, compartilhar, modo Protótipo ou as configurações da sua conta.',
   layers: 'Camadas',
-  importWebsite: 'Importar site',
-  shareCanvas: 'Compartilhar canvas',
   prototypeMode: 'Modo Protótipo',
   leavePrototypeMode: 'Sair do modo Protótipo',
   frameInspector: 'Inspetor do frame',

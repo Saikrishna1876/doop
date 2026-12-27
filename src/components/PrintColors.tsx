@@ -146,7 +146,7 @@ function InkFields({
             inputSize="sm"
             min={0}
             max={100}
-            className="min-w-0 flex-1 [appearance:textfield] text-right font-mono tabular-nums md:text-caption [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+            className="min-w-0 flex-1 [appearance:textfield] text-right font-mono tabular-nums desktop:text-caption [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
             placeholder="–"
             aria-label={t('panels.exportPrintInk', { ink: ink.toUpperCase() })}
             value={values[ink]}

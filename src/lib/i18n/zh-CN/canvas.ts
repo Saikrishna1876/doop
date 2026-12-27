@@ -83,8 +83,6 @@ export const canvas: Catalog['canvas'] = {
   resizeAgents: '调整 Agent 面板宽度',
   canvasActionsDescription: '图层、导入、导出、分享、原型模式或账号设置。',
   layers: '图层',
-  importWebsite: '导入网站',
-  shareCanvas: '分享画布',
   prototypeMode: '原型模式',
   leavePrototypeMode: '退出原型模式',
   frameInspector: '画框检查器',

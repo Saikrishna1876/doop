@@ -54,7 +54,8 @@ describe.skipIf(!findBrowserPath())('shared canvas guest authentication', () => 
     await owner.signUp('owner@example.test', 'Owner')
     const canvas = await (await owner.post('/api/canvases', { name: 'Shared design' })).json()
     await owner.patch(`/api/canvases/${canvas.id}`, { linkAccess: 'view' })
-    await owner.post(`/api/canvases/${canvas.id}/frames`, { name: 'Hero' })
+    const html = '<!doctype html><html><body><h1>Shared headline</h1></body></html>'
+    await owner.post(`/api/canvases/${canvas.id}/frames`, { name: 'Hero', html })
     url = `${server.base}/c/${canvas.id}`
     const locked = await (await owner.post('/api/canvases', { name: 'Private design' })).json()
     await owner.post(`/api/canvases/${locked.id}/frames`, { name: 'Hero' })
@@ -71,6 +72,20 @@ describe.skipIf(!findBrowserPath())('shared canvas guest authentication', () => 
     )
   })
 
+  it('shows the frames signed out, read in batches', async () => {
+    const page = await pages.open()
+    const batch = page.waitForResponse((response) => response.url().includes('/frame-views?'))
+    await page.goto(url)
+    expect((await batch).status()).toBe(200)
+    /* the frame may be swapping its document in while it is asked */
+    const headline = async () => {
+      const frame = await (await page.$('iframe[data-doop-frame]'))?.contentFrame()
+      return frame?.$eval('h1', (heading) => heading.textContent).catch(() => undefined)
+    }
+    await expect.poll(headline, { timeout: 15_000 }).toBe('Shared headline')
+    expect(await page.$('input[autocomplete="email"]')).toBeNull()
+  }, 30_000)
+
   it("plays the prototype link signed out, and asks a private canvas's visitor to sign in", async () => {
     const page = await pages.open()
     await page.goto(`${url}/proto`)
@@ -84,7 +99,7 @@ describe.skipIf(!findBrowserPath())('shared canvas guest authentication', () => 
 
   it('keeps the entered fields and verification result across rotation, canvas shortcuts and a signed-out session check', async () => {
     const page = await pages.open()
-    await page.setViewport({ width: 820, height: 1080 })
+    await page.setViewport({ width: 820, height: 1080, isMobile: true, hasTouch: true })
     await page.goto(url)
     await page.locator('#guest-account-actions button::-p-text(Sign up)').click()
     await page.type('[autocomplete="name"]', 'Reader')
@@ -97,7 +112,7 @@ describe.skipIf(!findBrowserPath())('shared canvas guest authentication', () => 
     await page.keyboard.press('k')
     await page.keyboard.up('Control')
     expect(await page.$$('[role="dialog"]')).toHaveLength(1)
-    await page.setViewport({ width: 1080, height: 820 })
+    await page.setViewport({ width: 1080, height: 820, isMobile: true, hasTouch: true })
     await page.waitForSelector('[data-guest-auth="signup"]', { visible: true })
     expect(await page.$eval('input[autocomplete="email"]', (input) => input.value)).toBe('reader@example.test')
 

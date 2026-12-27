@@ -1,6 +1,5 @@
 import { htmlComponentRuntime } from '../shared/htmlComponentRuntime.ts'
 import { isApproved } from '../shared/frameStatuses.ts'
-import type { DefaultTreeAdapterTypes as Tree } from 'parse5'
 import {
   USE_TAG,
   activeComponents,
@@ -25,27 +24,16 @@ import {
   type UpdateInput,
   type UpdateResult,
 } from '../shared/componentCommands.ts'
-import { describeInstance, type AgentInstance } from '../shared/agentFrame.ts'
+import { agentDocument, describeInstances, type AgentInstance } from '../shared/agentFrame.ts'
 import { editInForms, frameForms, type FrameEdit, type FrameForms } from '../shared/frameCommands.ts'
 import type { Actor, Canvas, Frame } from '../shared/types.ts'
 import { decodeQuotes, familyKey, fontFaceRule, usesFamily, type CustomFont } from '../shared/fonts.ts'
 import { fontsForCanvas } from './fonts.ts'
 import * as actions from './actions.ts'
-import { contextFor, referencesComponent, writeStoreFor } from './components.ts'
+import { contextFor, writeStoreFor } from './components.ts'
 import { componentStoreFor } from './componentCommandStore.ts'
 import { withIdStream } from '../shared/elementId.ts'
-import {
-  attrOf,
-  compactDocument,
-  findMarked,
-  isElement,
-  kidsOf,
-  measureTree,
-  tagBalance,
-  BALANCED_TAGS,
-  type BalancedTag,
-  type TagCount,
-} from './componentEngine.ts'
+import { tagBalance, BALANCED_TAGS, type BalancedTag, type TagCount } from './componentEngine.ts'
 import {
   findInLibraries,
   libraryOrigin,
@@ -64,15 +52,14 @@ import {
   type LibraryChangeEntry,
 } from './componentLibrary.ts'
 import * as propagation from './propagation.ts'
-import { parse, WorkBudgetError } from './workBudget.ts'
+import { WorkBudgetError } from './workBudget.ts'
 import { afterCommit, atomic } from './journal.ts'
 import { NOT_PLACED, placementsOf } from './componentPlacements.ts'
-import { usageOf } from './componentUsage.ts'
+import { instancesOf, usageOf } from './componentUsage.ts'
+import { RetryLaterError } from './retryLater.ts'
 import { store } from './store.ts'
-import { sourceHtml } from './frameCompose.ts'
 import { readAgentFrame } from './framePatch.ts'
 import { mayPublishLibrary } from './workspaces.ts'
-import { DOOP_ATTR } from '../shared/doopAttrs.ts'
 
 /**
  * What a person or an agent can do with components. Each operation ends in an
@@ -102,8 +89,6 @@ export class LibraryPlanError extends ComponentError {
 
 /** Publishing where the workspace keeps it to its owner and admins. REST answers 403. */
 export class LibraryPublisherError extends ComponentError {}
-
-type Element = Tree.Element
 
 /** A component in use, by id or name. A deleted one is not found here: see findDeletedComponent. */
 export function findComponent(canvasId: string, ref: string): ComponentDef | undefined {
@@ -309,7 +294,8 @@ export function componentDetail(canvas: Canvas, def: ComponentDef, placements = 
  *  lean storage still carries one): agents write `var(--name)` and never the block. */
 export function compactFrameHtml(frame: Frame): string {
   const read = readAgentFrame(frame)
-  return read ? read.html : sourceHtml(frame.canvasId, compactDocument(frame.html, contextFor(frame.canvasId)))
+  if (read) return read.html
+  return agentDocument(frame.html, contextFor(frame.canvasId), store.getCanvas(frame.canvasId)?.components ?? [])
 }
 
 /**
@@ -387,9 +373,7 @@ function netWords(net: number): string {
 /** Every instance in a frame: what each is, its props, what it overrides. */
 export function instancesIn(frame: Frame): readonly AgentInstance[] {
   const read = readAgentFrame(frame)
-  if (read) return read.instances
-  const ctx = contextFor(frame.canvasId)
-  return findMarked(frame.html, DOOP_ATTR.instance).flatMap(({ el }) => describeInstance(el, ctx) ?? [])
+  return read ? read.instances : describeInstances(frame.html, contextFor(frame.canvasId))
 }
 
 /* ------------------------------------------------------------------ */
@@ -553,33 +537,38 @@ export function detachAllInstances(canvasId: string, ref: string, actor: Actor):
   }
 }
 
+type Detached = Pick<ReturnType<typeof changeInstances>, 'frame' | 'detached'>
+
 /** One frame's turn in the detach queue: an ordinary write, so history is filed, sign-off on
- *  an approved frame goes back to review and the room sees it. */
-export function detachInFrame(
+ *  an approved frame goes back to review and the room sees it. `detach` cuts the instances of
+ *  these components loose, on this thread when it is left out. */
+export async function detachInFrame(
   canvasId: string,
   frameId: string,
   componentIds: string[],
   actor: Actor,
-): propagation.FrameOutcome {
+  turn?: propagation.FrameTurn,
+  detach: (componentIds: string[]) => Detached | Promise<Detached> = (ids) =>
+    changeInstances(canvasId, frameId, [], actor, undefined, ids),
+): Promise<propagation.FrameOutcome> {
+  turn?.signal.throwIfAborted()
+  const canvas = store.getCanvas(canvasId)
   const frame = store.getFrame(frameId)
-  if (!frame || frame.canvasId !== canvasId) return {}
+  if (!canvas || !frame || frame.canvasId !== canvasId) return {}
   /* a frame an agent is streaming into is not rewritten under it. The request is kept until
      the stream closes (actions.finishStream resumes it), not dropped and not retried meanwhile */
   if (actions.isFrameMidStream(frameId)) return { defer: true }
-  let html = frame.html
-  let count = 0
-  for (const id of componentIds) {
-    const def = store.getComponents(canvasId).find((candidate) => candidate.id === id)
-    if (!def || !referencesComponent(html, id)) continue
-    const cut = commands.detachAllOf(html, def)
-    html = cut.html
-    count += cut.count
+  const used = componentIds.filter((id) => instancesOf(canvas, frame, id))
+  if (!used.length) return {}
+  const approvalLost = isApproved(frame.approval)
+  try {
+    const { frame: updated, detached } = await detach(used)
+    if (!detached) return {}
+    return { count: detached, touched: { id: updated.id, name: updated.name, approvalLost } }
+  } catch (error) {
+    if (error instanceof RetryLaterError) return { requeue: true }
+    throw error
   }
-  if (!count) return {}
-  const wasApproved = isApproved(frame.approval)
-  const updated = actions.updateFrame(frame.id, { html }, actor)
-  if (!updated) return {}
-  return { count, touched: { id: updated.id, name: updated.name, approvalLost: wasApproved } }
 }
 
 function detachDrained(canvasId: string, report: propagation.DrainReport, actor: Actor) {
@@ -597,140 +586,6 @@ function detachDrained(canvasId: string, report: propagation.DrainReport, actor:
 }
 
 propagation.registerFrameTask('detach', { frame: detachInFrame, drained: detachDrained })
-
-/* ------------------------------------------------------------------ */
-/* Finding what should be a component                                  */
-/* ------------------------------------------------------------------ */
-
-interface Occurrence {
-  frame: Frame
-  el: Element
-}
-
-const NOT_CANDIDATES = new Set([
-  'svg',
-  'path',
-  'style',
-  'script',
-  'html',
-  'head',
-  'body',
-  'br',
-  'hr',
-  'option',
-  'title',
-  'meta',
-  'link',
-])
-
-function collectShapes(canvas: Canvas): { shapes: Map<string, Occurrence[]>; sizes: Map<Element, number> } {
-  const shapes = new Map<string, Occurrence[]>()
-  const sizes = new Map<Element, number>()
-  for (const frame of canvas.frames) {
-    if (frame.demo) continue
-    const doc = parse(frame.html, { sourceCodeLocationInfo: true })
-    const measured = measureTree(doc)
-    const stack: Tree.ChildNode[] = [...doc.childNodes]
-    for (let node = stack.pop(); node; node = stack.pop()) {
-      if (!isElement(node)) continue
-      if (attrOf(node, DOOP_ATTR.instance) !== undefined || attrOf(node, DOOP_ATTR.component) !== undefined) continue
-      if (node.tagName === 'svg' || node.tagName === 'head' || node.tagName === 'style' || node.tagName === 'script')
-        continue
-      stack.push(...node.childNodes)
-      if (NOT_CANDIDATES.has(node.tagName)) continue
-      const info = measured.get(node)
-      /* something worth naming: styled, or more than a lone tag */
-      if (!info?.shape || (info.size < 2 && !attrOf(node, 'class'))) continue
-      sizes.set(node, info.size)
-      const list = shapes.get(info.shape)
-      if (list) list.push({ frame, el: node })
-      else shapes.set(info.shape, [{ frame, el: node }])
-    }
-  }
-  return { shapes, sizes }
-}
-
-function pathTo(el: Element): string {
-  const steps: string[] = []
-  let node: Element | undefined = el
-  while (node && node.tagName !== 'html') {
-    const parent: Tree.ParentNode | null = node.parentNode
-    if (!parent) break
-    const tag: string = node.tagName
-    const nth = kidsOf(parent)
-      .filter((kid) => kid.tagName === tag)
-      .indexOf(node)
-    steps.unshift(`${tag}:nth-of-type(${nth + 1})`)
-    node = isElement(parent as Element) ? (parent as Element) : undefined
-  }
-  return steps.join(' > ')
-}
-
-function textSample(el: Element): string {
-  const parts: string[] = []
-  const stack: Tree.ChildNode[] = [...el.childNodes].reverse()
-  for (let node = stack.pop(); node && parts.join(' ').length < 80; node = stack.pop()) {
-    if (node.nodeName === '#text') parts.push((node as Tree.TextNode).value.trim())
-    else if (isElement(node)) stack.push(...[...node.childNodes].reverse())
-  }
-  return parts.filter(Boolean).join(' ').slice(0, 80)
-}
-
-function suggestedName(el: Element): string {
-  const fromClass = attrOf(el, 'class')
-    ?.split(/\s+/)
-    .find((name) => /^[a-zA-Z][a-zA-Z-]{2,}$/.test(name) && !/^(flex|grid|block|inline|relative|absolute)/.test(name))
-  const raw = attrOf(el, 'data-name') ?? fromClass ?? el.tagName
-  return raw
-    .split(/[-_\s]+/)
-    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
-    .join(' ')
-}
-
-/** Repeated structures on a canvas, largest payoff first: what an agent or a person
- *  should turn into components, typically in a canvas that grew without any. Groups
- *  under `minOccurrences`, or spread over fewer than `minFrames` frames, never hide the
- *  repeats inside them. */
-export function findComponentCandidates(canvas: Canvas, limit = 12, minOccurrences = 2, minFrames = 1) {
-  const { shapes, sizes } = collectShapes(canvas)
-  const groups = [...shapes]
-    .filter(([, occurrences]) => occurrences.length >= minOccurrences)
-    .map(([shape, occurrences]) => ({ shape, occurrences, size: sizes.get(occurrences[0]!.el) ?? 1 }))
-    .sort((a, b) => b.size * b.occurrences.length - a.size * a.occurrences.length)
-  const covered = new Set<Element>()
-  const candidates: ReturnType<typeof describeCandidate>[] = []
-  for (const group of groups) {
-    const fresh = group.occurrences.filter((occurrence) => !covered.has(occurrence.el))
-    if (fresh.length < minOccurrences) continue
-    if (new Set(fresh.map((occurrence) => occurrence.frame.id)).size < minFrames) continue
-    /* everything inside a repeated block is repeated as well: the block is the finding */
-    for (const occurrence of fresh) markCovered(occurrence.el, covered)
-    candidates.push(describeCandidate(group.shape, fresh, group.size))
-    if (candidates.length >= limit) break
-  }
-  return candidates
-}
-
-function markCovered(el: Element, covered: Set<Element>) {
-  const stack = [el]
-  for (let next = stack.pop(); next; next = stack.pop()) {
-    covered.add(next)
-    stack.push(...kidsOf(next))
-  }
-}
-
-function describeCandidate(shape: string, occurrences: Occurrence[], size: number) {
-  const first = occurrences[0]!
-  return {
-    suggested_name: suggestedName(first.el),
-    occurrences: occurrences.length,
-    frames: new Set(occurrences.map((occurrence) => occurrence.frame.id)).size,
-    elements_each: size,
-    sample_text: textSample(first.el),
-    example: { frame_id: first.frame.id, frame_name: first.frame.name, element: pathTo(first.el) },
-    shape: shape.slice(0, 160),
-  }
-}
 
 /* ------------------------------------------------------------------ */
 /* Libraries: another canvas's component, pulled in on request.         */

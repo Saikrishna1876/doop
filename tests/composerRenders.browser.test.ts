@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { Page } from 'puppeteer-core'
 import { findBrowserPath } from '../server/screenshot'
-import { nextFrames, pagePerTest } from './browser'
+import { nextFrames, pagePerTest, waitForFrameZoom } from './browser'
 import { canvasFrame, openCanvasPage } from './canvasPageFixture'
 import { countRenders, renderCount, resetRenderCounts } from './renderCounts'
 
@@ -34,6 +34,8 @@ describe.skipIf(!findBrowserPath())('the composer while other frames change', ()
     await countRenders(page, { PromptBar: FIELD })
     await openCanvasPage(page, [HERO, OTHER])
     await page.waitForSelector(FIELD)
+    /* a click made while the frames are being sharpened hits the stage instead */
+    await waitForFrameZoom(page, 2)
   })
 
   /** the name the scope chip shows, beside its remove button */

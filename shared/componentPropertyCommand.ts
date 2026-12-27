@@ -286,6 +286,13 @@ export function referenceChange(patch: PropertyPatch): ReferenceChange | undefin
   return { before: change.before, after: change.after, baseVersion: patch.baseVersion }
 }
 
+/** An edit as its receipt keeps it, for the one that takes it back. */
+export interface StoredEdit {
+  inverse: string | null
+  expiresAt: number
+  version: number
+}
+
 interface Receipt {
   digest: string
   version: number
@@ -327,7 +334,7 @@ export function propertyRequest(owner: 'actor' | 'server', canvasId: string, pri
     requestId,
     prepare(
       stored: PropertySnapshot,
-      previous?: { inverse: string | null; expiresAt: number; version: number },
+      previous?: StoredEdit,
       // Large server-owned documents are checked on a worker before taking locks.
       source = propertyEditSource(stored.frameId, stored.source, stored.components),
     ) {

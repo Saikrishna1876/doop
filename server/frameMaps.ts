@@ -4,7 +4,7 @@ import { compactMap, type FrameMap } from '../shared/frameMap.ts'
 import { wakingHtml, type WakeTrace } from '../shared/frameWake.ts'
 import type { Frame } from '../shared/types.ts'
 import { env } from './env.ts'
-import { frameMaps, readsThrough, resident, setRenderedHtml } from './frameHtml.ts'
+import { frameMaps, htmlAtHand, readsThrough, renderedAtHand, resident, setRenderedHtml } from './frameHtml.ts'
 import { WORKER_THRESHOLD } from './frameThread.ts'
 import { runOperation } from './workBudget.ts'
 
@@ -57,7 +57,7 @@ function viewLength({ source, spans }: FrameMap): number {
 function compacted(frame: Frame, map: FrameMap): FrameMap | undefined {
   const standing = readers.get(map)
   if (standing && readsThrough(frame, standing)) return map
-  if (!env.DOOP_COMPACT_FRAME_STORAGE || !env.DOOP_LEAN_FRAME_STORAGE || !map.exact || resident(frame)) return undefined
+  if (!env.DOOP_LEAN_FRAME_STORAGE || !map.exact || resident(frame)) return undefined
   const { view, source, defs } = map
   if (frame.html !== view || source.length * 2 > view.length) return undefined
   const { id, canvasId } = frame
@@ -75,12 +75,25 @@ function compacted(frame: Frame, map: FrameMap): FrameMap | undefined {
   return compact
 }
 
+/** Can `currentFrameMap` answer without writing out a large document? It compares the frame's HTML with the one its
+ *  map is of, and neither has to be in memory. */
+export function mapAtHand(frame: Frame): boolean {
+  const map = frameMaps.get(frame)
+  return htmlAtHand(frame, MAX_PARSE_HERE) && renderedAtHand(map && readers.get(map), MAX_PARSE_HERE)
+}
+
+/** Is the frame still what its map says, with these definitions? Then nothing of either has to be read to tell. */
+export function mapStands(frame: Frame, defs: readonly ComponentDef[]): boolean {
+  const map = standingMap(frame)
+  return !!map && rendersFrom(map, defs)
+}
+
 /** The map of a loaded frame's HTML as it stands, moved along by what was written since the one
  *  it has. Undefined where only converting the whole frame can tell. */
 export function currentFrameMap(frame: Frame, defs: readonly ComponentDef[]): FrameMap | undefined {
   const held = frameMaps.get(frame)
   if (!held) return undefined
-  if (standingMap(frame) && rendersFrom(held, defs)) return held
+  if (mapStands(frame, defs)) return held
   try {
     const map = moveFrameMap(held, frame.html, defs, { maxParse: MAX_PARSE_HERE })
     if (map && map !== held) keepFrameMap(frame, map)

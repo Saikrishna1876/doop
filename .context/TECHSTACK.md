@@ -83,9 +83,10 @@ One line each; the reference page has the detail.
 - A tag goes into a frame's head or body through `placeInHead` / `bodySlots` (`shared/htmlSlots.ts`), never a search
   for `<head`, which also finds `<header>` and comments. [reference/frame-storage.md](reference/frame-storage.md)
 - Browser saves and imports move new base64 images and fonts to asset URLs (`server/frameAssets.ts`).
-  Other new base64 URIs and long blocks are refused (`shared/inlineData.ts`).
+  What can't move stays in a person's own save and is refused from anyone else (`shared/inlineData.ts`).
   [reference/frame-storage.md](reference/frame-storage.md)
-- A canvas with `frame_store = 'actor'` keeps its frames in its actor, which writes it from its birth.
+- A canvas with `frame_store = 'actor'` keeps its frames in its actor, which writes it from its birth. Server code
+  does not check which kind it has: load and save through `server/canvasBackend.ts`, write through `runCanvasWrite`.
   [reference/canvas-actors.md](reference/canvas-actors.md), [reference/actor-writes.md](reference/actor-writes.md)
 - UI strings go through `useT()` with English in `src/lib/i18n/en/` and typed `pt-BR`, `zh-CN` and `ru` catalogs.
   See [reference/app-shell.md](reference/app-shell.md).
@@ -124,7 +125,7 @@ One line each; the reference page has the detail.
   projects, the browser fixtures and the canvas page fixture work: [TESTING.md](TESTING.md).
 - Chrome for Testing, the build named in `.chrome-version` - the browser CI runs the browser tests on.
   `bun run test:linux [vitest args]` runs the suite in a two-CPU Linux container (needs Docker).
-- `bun run test:actors` - canvas actor tests that need the local actor runtime.
+- `bun run test:actors` - the tests that need the local actor runtime, found by their gate ([TESTING.md](TESTING.md)).
 
 ## 9. CI/CD and Delivery
 

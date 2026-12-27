@@ -51,8 +51,13 @@ export interface Server {
    *  awaits before it stops the server to read or reboot its database, instead of sleeping past
    *  the debounce. */
   settleWrites(): Promise<void>
-  /** Runs one SQL statement on the server's database and resolves with its rows: a test stands in
-   *  for someone changing the database by hand (POST /test/sql). */
+  /** Drops from memory what nobody is using, as the idle sweep does, and resolves with whether the
+   *  canvas named (every canvas, when none is) is gone. The next request reads it from storage:
+   *  what a test uses to check stored state, instead of a restart. Agents' presence ends too, and
+   *  the next edit starts a new entry in the design history (POST /test/drop-idle). */
+  dropIdle(canvasId?: string): Promise<boolean>
+  /** Runs one SQL statement on the server's database and resolves with its rows: a test looks at
+   *  what is stored, or stands in for someone changing it by hand (POST /test/sql). */
   sql(statement: string): Promise<Record<string, unknown>[]>
 }
 
@@ -196,6 +201,8 @@ export async function boot(
         /* a store write outside any write boundary is an error here (server/journal.ts),
              so a path that escapes the all-or-nothing guarantee fails the test that takes it */
         DOOP_WRITE_BOUNDARY: 'throw',
+        /* and so is writing out a canvas of frames in one turn (server/writeOutGuard.ts) */
+        DOOP_WRITE_OUT_GUARD: 'throw',
         /* POST /test/settle-writes, behind Server.settleWrites */
         DOOP_TEST_HOOKS: 'true',
         ...env,
@@ -239,6 +246,15 @@ function serverAt(address: ServerAddress, stop: Server['stop']): Server {
       /* under the 30 s test timeout, so a write that never lands fails here, by name */
       const res = await fetch(`${base}/test/settle-writes`, { method: 'POST', signal: AbortSignal.timeout(25_000) })
       if (!res.ok) throw new Error(`settling the server's writes failed: ${res.status} ${await res.text()}`)
+    },
+    async dropIdle(canvasId?: string) {
+      const query = canvasId ? `?canvasId=${encodeURIComponent(canvasId)}` : ''
+      const res = await fetch(`${base}/test/drop-idle${query}`, {
+        method: 'POST',
+        signal: AbortSignal.timeout(25_000),
+      })
+      if (!res.ok) throw new Error(`dropping idle canvases failed: ${res.status} ${await res.text()}`)
+      return ((await res.json()) as { dropped: boolean }).dropped
     },
     async sql(statement: string) {
       const res = await fetch(`${base}/test/sql`, {

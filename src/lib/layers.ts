@@ -134,6 +134,13 @@ export function layerName(node: LayerNode): string {
   return node.detail ? `${node.tag}${node.detail}` : node.label
 }
 
+/** What a component's main or instance is called in the panel: the component's name, unless the instance has a name
+ *  of its own. A name inherited from the main is not its own; `rootKey` is the component's `rootPartKey`. */
+export function componentRowName(node: LayerNode, component: { name: string }, rootKey: string | undefined): string {
+  const own = node.component === 'instance' && !!rootKey && !!node.namedParts?.includes(rootKey)
+  return own ? node.label : component.name
+}
+
 export function ancestorsOf(nodes: LayerNode[], selector: string): LayerNode[] | null {
   for (const node of nodes) {
     if (node.selector === selector) return []
@@ -297,19 +304,6 @@ export function readDocument(html: string): Document {
   const doc = parse(html)
   lastRead = { html, doc }
   return doc
-}
-
-/** Keep the nodes whose label or detail matches `query`, plus their ancestors. */
-export function filterLayers(nodes: LayerNode[], query: string): LayerNode[] {
-  const q = query.trim().toLowerCase()
-  if (!q) return nodes
-  const out: LayerNode[] = []
-  for (const n of nodes) {
-    const children = filterLayers(n.children, q)
-    const hit = n.label.toLowerCase().includes(q) || n.detail.toLowerCase().includes(q) || n.tag.includes(q)
-    if (hit || children.length) out.push({ ...n, children: hit ? n.children : children })
-  }
-  return out
 }
 
 function parse(html: string): Document {

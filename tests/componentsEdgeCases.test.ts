@@ -251,6 +251,26 @@ describe('components edge cases', () => {
     expect(store.getFrame(page.id)!.html).toContain('<p>Custom</p>')
   })
 
+  it('round-trips a slot hosted on an HTML template without changing the next instance', () => {
+    const { def } = makeComponent(
+      canvasId,
+      'Menu',
+      (id) =>
+        `<section data-doop-component="${id}"><template data-doop-slot="actions"><b>Save</b></template></section>`,
+    )
+    const use = (fill: string) => `<doop-use component="${def.id}">${fill}</doop-use>`
+    const custom = '<template slot="actions"><i>Open</i><template>More</template></template>'
+    const empty = '<template slot="actions"></template>'
+    const page = makeFrame(use(custom) + use(empty) + use(''))
+    const frame = store.getFrame(page)!
+    const compact = compactFrameHtml(frame)
+    const fills = [...compact.matchAll(/<doop-use\b[^>]*>(.*?)<\/doop-use>/gs)].map((match) => match[1])
+    expect(fills).toEqual([custom, empty, '<template slot="actions"><b>Save</b></template>'])
+    const before = frame.html
+    actions.updateFrame(page, { html: compact }, actor)
+    expect(store.getFrame(page)!.html).toBe(before)
+  })
+
   const revOf = (id: string) => store.getComponents(canvasId).find((candidate) => candidate.id === id)!.rev
   const html = renderedHtml
 

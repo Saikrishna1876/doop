@@ -251,6 +251,16 @@ shells display an update hint; browser sessions display a desktop-only hint.
 Subscription availability is governed by Anthropic's current terms and account
 policy; an existing CLI login is not a promise of unlimited usage.
 
+Before a release that changes the runner, sign-in or consent, check by hand with a rebuilt shell, on an OS
+account or machine that has no Claude login (never sign out of your own to do it):
+
+1. Settings → Doop Agent → **Claude Plan** → **Sign in**. Finish in the browser; the app returns to the
+   connected state and shows the right account.
+2. From a Doop account that has not given consent, connect and cancel the native dialog: the provider stays
+   off. Connect again and accept: the app stays responsive and the provider becomes active.
+3. Start a small canvas task and change the Claude model while it runs: that task finishes and the next one uses
+   the new model. Stopping a task or disconnecting still cancels it.
+
 ## Build
 
 ```sh

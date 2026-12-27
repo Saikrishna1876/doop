@@ -22,7 +22,7 @@ import { requireSession } from './middleware/session.ts'
 import { composeFrames } from './middleware/frameComposition.ts'
 import { mountCanvasLoading } from './middleware/canvasLoading.ts'
 import { requestOperation } from './middleware/operation.ts'
-import { canvasWriteRefusal, undoRequest, accessNotSaved, workBudgetRefusal } from './middleware/errors.ts'
+import { canvasRefusal, undoRequest, notSaved, workBudgetRefusal } from './middleware/errors.ts'
 import { mountHealthRoutes } from './routes/health.ts'
 import { mountRelayRoutes } from './routes/relay.ts'
 import { mountFrameImageRoutes, mountPublicAssetRoutes, mountCanvasAssetRoutes } from './routes/assets.ts'
@@ -32,6 +32,7 @@ import { mountAgentMcpRoutes, mountMcpConsentRoutes, mountMcpRoutes } from './ro
 import { mountIngestRoutes, mountSyncRoutes } from './routes/sync.ts'
 import { mountMeRoutes } from './routes/me.ts'
 import { mountCanvasResourceRoutes, mountCanvasRoutes } from './routes/canvases.ts'
+import { mountFrameViewRoutes } from './routes/frameViews.ts'
 import { mountAgentSettingsRoutes, mountAgentConnectionRoutes } from './routes/agentSettings.ts'
 import { mountCanvasMemberRoutes } from './routes/canvasMembers.ts'
 import { mountGithubRoutes } from './routes/github.ts'
@@ -84,6 +85,7 @@ export function createApp(trackRequests: express.RequestHandler): express.Expres
      the gate looks at that session (shared/desktopConnect.ts) */
   app.get('/api/integrations/:provider/callback', relayDesktopCallback)
   app.use('/api/live-activities', logLiveActivityRequests)
+  mountFrameViewRoutes(app)
   app.use('/api', requireSession)
   mountEditorSessionRoutes(app)
   mountCliSessionRoutes(app)
@@ -138,11 +140,12 @@ export function createApp(trackRequests: express.RequestHandler): express.Expres
 export function mountFallbacks(app: express.Express): void {
   mountStaticRoutes(app)
 
-  /* after every route: a handler that threw is undone, one that ran out of work budget
-     answers 422, and whatever is left answers as a JSON error (server/http.ts) */
+  /* after every route: a handler that threw is undone, one whose change was not stored
+     answers 503, one that ran out of work budget 422, and whatever is left answers as a
+     JSON error (server/http.ts) */
   app.use(undoRequest)
-  app.use(accessNotSaved)
+  app.use(notSaved)
   app.use(workBudgetRefusal)
-  app.use(canvasWriteRefusal)
+  app.use(canvasRefusal)
   app.use(routeErrorAnswer)
 }

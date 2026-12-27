@@ -178,10 +178,10 @@ describe.skipIf(!findBrowserPath())('page list controls and keyboard history', (
       return [style.fontFamily, style.fontSize, style.fontWeight, style.letterSpacing, style.textTransform]
     }
     const frameTypography = await page.$eval('[data-slot="frame-section-heading"]', typography)
-    /* pages sit above the frames, Figma-style, with the search underneath both */
+    /* pages sit above the frames, Figma-style, with Find in the Pages heading */
     expect(await page.$$('[data-page-id]')).toHaveLength(1)
     await page.waitForSelector('button[aria-label="Add page"]')
-    expect(await page.$('input[placeholder="Search layers"]')).not.toBeNull()
+    expect(await page.$('[data-slot="pages-panel"] button[aria-label="Find"]')).not.toBeNull()
     expect(await page.$('[data-slot="frame-section-heading"]')).not.toBeNull()
     expect(await page.$eval('button[aria-label="Add page"] svg', (el) => el.outerHTML)).toBe(framePlus)
     expect(await page.$eval('[data-slot="page-section-heading"]', typography)).toEqual(frameTypography)

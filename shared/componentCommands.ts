@@ -52,6 +52,7 @@ import {
   type PartOverride,
 } from './components.ts'
 import { withIdStream } from './elementId.ts'
+import { firstBlock } from './htmlBlocks.ts'
 import { bodySlots, placeInHead } from './htmlSlots.ts'
 import { resolveElement } from './elementIds.ts'
 import { InvalidCommandError, isRecord, type FrameFields, type NewFrameFields } from './frameCommands.ts'
@@ -59,6 +60,7 @@ import { blankComponent, bumpRevision, contextFor, withinRevision, type FrameWri
 import type { Frame } from './types.ts'
 import { DOOP_ATTR } from './doopAttrs.ts'
 import { slotsAsEdited } from './slotKeys.ts'
+import { pushAll } from './pushAll.ts'
 
 /**
  * The component commands of the canvas write entry (server/canvasWrites.ts: `create-component`,
@@ -179,6 +181,11 @@ export interface ComponentCommandStore extends FrameWriteStore {
   /** create the library's tokens these linked components name and the canvas lacks */
   carryLibraryTokens(defs: readonly ComponentDef[]): void
 }
+
+/** What placing an instance in a frame and changing the ones in it take of the host: that frame alone, so a server
+ *  can run them on a copy of it (server/frameChange/changeInstances.ts). */
+export type InstanceCommandStore = FrameWriteStore &
+  Pick<ComponentCommandStore, 'agent' | 'frame' | 'readHtml' | 'writeFrame' | 'optional'>
 
 /** The ids a command writes under, minted by whoever sent it: definitions and frames in the
  *  order the command makes them, a Components page if it makes one, and the seed of the stream
@@ -457,7 +464,7 @@ export function requireComponent(store: FrameWriteStore, ref: string): Component
 }
 
 /** A frame of this canvas with its HTML as memory holds it. */
-function requireFrame(store: ComponentCommandStore, frameId: string): Frame {
+function requireFrame(store: InstanceCommandStore, frameId: string): Frame {
   const fields = store.frame(frameId)
   const html = fields && store.readHtml(frameId)
   if (!fields || html === undefined) fail(`no frame ${frameId} on this canvas`)
@@ -576,7 +583,7 @@ function findElement(doc: Tree.Document, element: string): Element | undefined {
   for (let node = stack.pop(); node; node = stack.pop()) {
     if (!isElement(node)) continue
     if (attrOf(node, DOOP_ATTR.id) === element) return node
-    stack.push(...node.childNodes)
+    pushAll(stack, node.childNodes)
   }
   return resolveElement(doc, element)
 }
@@ -884,7 +891,8 @@ export interface UpdateResult {
   propagation?: Propagation
 }
 
-function propagationOf(store: ComponentCommandStore, before: ComponentDef, impact: UpdateResult['impact']) {
+/** How an update reaches the instances, asked of the host it was written on; `before`: the definition until then. */
+export function propagationOf(store: ComponentCommandStore, before: ComponentDef, impact: UpdateResult['impact']) {
   const after = requireComponent(store, before.id)
   const frames = impact.frames.filter((frame) => frame.id !== after.mainFrameId).length
   if (store.propagationPending(before.id)) return { status: 'queued' as const, frames }
@@ -892,8 +900,7 @@ function propagationOf(store: ComponentCommandStore, before: ComponentDef, impac
   return moved ? { status: 'deferred' as const, frames } : { status: 'none' as const, frames: 0 }
 }
 
-/** A rewrite of the main: old element keys carried over wherever tag and place line up,
- *  bindings and all, so overrides on instances survive an agent resending the markup. */
+/** Carry over part keys so overrides on instances survive an agent resending the main. */
 function alignedRoot(html: string, def: ComponentDef): Element {
   const root = singleRoot(html)
   alignParts(root, parseTemplateRoot(def.template))
@@ -1087,8 +1094,8 @@ function withHeadTags(html: string, previous: string[], next: string[]): string 
 
 function withSourceCss(html: string, id: string, css: string): string {
   const block = `<style ${DOOP_ATTR.componentSource}="${id}">\n${css}\n</style>`
-  const existing = new RegExp(`<style[^>]*\\b${DOOP_ATTR.componentSource}="${id}"[^>]*>[\\s\\S]*?</style>`, 'i')
-  if (existing.test(html)) return html.replace(existing, () => block)
+  const existing = firstBlock(html, 'style', new RegExp(`\\b${DOOP_ATTR.componentSource}="${id}"`, 'i'))
+  if (existing) return html.slice(0, existing.start) + block + html.slice(existing.end)
   return placeInHead(html, `${block}\n`, 'end')
 }
 
@@ -1226,7 +1233,7 @@ function useFor(def: ComponentDef, props: Record<string, string> | undefined, in
 
 /** An instance of a component placed in a frame, and its id when that can be read back. */
 export function insertInstanceIn(
-  store: ComponentCommandStore,
+  store: InstanceCommandStore,
   input: InsertInput,
 ): { frame: Frame; instanceId: string } {
   const def = requireComponent(store, input.component)
@@ -1309,7 +1316,7 @@ function validateProps(def: ComponentDef, props: Record<string, string> | undefi
 /** Every instance of one component in this markup cut loose with its look, nested ones and
  *  ones without an id included: the background queue's detach turn (server/componentActions.ts
  *  `detachInFrame`), and `detachComponents` of `change-instances` on any host. */
-export function detachAllOf(html: string, def: ComponentDef): { html: string; count: number } {
+function detachAllOf(html: string, def: ComponentDef): { html: string; count: number } {
   let next = html
   let count = 0
   for (;;) {
@@ -1329,7 +1336,7 @@ export function detachAllOf(html: string, def: ComponentDef): { html: string; co
  *  components in the frame cut loose first, by component (a detach-all's turn), whether or not
  *  it carries an id; `detached` counts them. */
 export function changeInstancesIn(
-  store: ComponentCommandStore,
+  store: InstanceCommandStore,
   frameId: string,
   changes: readonly InstanceChange[],
   detachComponents: readonly string[] = [],
@@ -1353,7 +1360,7 @@ export function changeInstancesIn(
     detached += cut.count
   }
   /* innermost first, a pass at a time: a change inside an instance is read back by the one around it */
-  for (;;) {
+  while (pending.size) {
     const found = findAllMarked(html, DOOP_ATTR.instance).filter((el) => pending.has(attrOf(el.el, DOOP_ATTR.id) ?? ''))
     if (!found.length) break
     // A legacy row can contain two distinct instances with the same ID.

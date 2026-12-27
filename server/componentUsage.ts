@@ -62,14 +62,24 @@ function scan(
   canvas: Canvas,
   visit: (frame: Frame, index: DependencyIndex, counts: ReadonlyMap<string, number>) => void,
 ) {
-  let kept = scanned.get(canvas)
-  if (!kept) scanned.set(canvas, (kept = new DependencyIndex()))
+  const kept = indexOf(canvas)
   const present = new Set<string>()
   for (const frame of canvas.frames) {
     present.add(frame.id)
     visit(frame, kept, countsOf(kept, frame))
   }
   for (const frameId of kept.sources()) if (!present.has(frameId)) kept.delete(frameId)
+}
+
+/** How many instances of a component one frame has, nested ones included. */
+export function instancesOf(canvas: Canvas, frame: Frame, id: string): number {
+  return countsOf(indexOf(canvas), frame).get(id) ?? 0
+}
+
+function indexOf(canvas: Canvas): DependencyIndex {
+  let kept = scanned.get(canvas)
+  if (!kept) scanned.set(canvas, (kept = new DependencyIndex()))
+  return kept
 }
 
 /** Usage of every component used anywhere on the canvas, by component id. One pass. */

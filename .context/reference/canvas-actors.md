@@ -20,6 +20,37 @@ page: [INDEX.md](INDEX.md).
   actor stores it at rest like any write. Both forms are read; an actor's existing frames go to rest on their
   next write.
 
+## Backends
+
+- A canvas's design (frame HTML, components, tokens) is kept by its backend, `CanvasBackend` in
+  `server/canvasBackend.ts`: `postgresBackend` (`server/postgresBackend.ts`) or `actorBackend`
+  (`server/actorBackend.ts`, over the `server/actor*.ts` modules). Both are here to stay: Postgres is what
+  self-hosting runs on. `server/db/persist.ts` hands every save, copy and deletion to the backend, and `server/store.ts`
+  every load, and neither asks which one it is. persist.ts keeps what is the same for both: the canvas row, the queue of
+  frame rows, versions, history. The store keeps the canvas in memory and decides when a page or a canvas is read and
+  leaves. A backend imports neither; what both use is in `server/db/writes/`.
+- Loading: `isOpen` says whether a canvas's frames can be read by page. A Postgres canvas always is; an actor canvas is
+  while its actor is followed. `open` settles which frames there are and reads the ones asked for, `readHtml` reads a
+  later page, `close` ends it once no page is in memory. Both reads fill the memory they are handed (`CanvasMemory`, the
+  store's side: which frames the canvas has, and a frame's stored HTML taken in as it renders). `begin` is for a canvas
+  made here, open from the start. `contentLeftOut` answers how to read the components and tokens a canvas's rows lack.
+  `/healthz/store` groups its counts by `Canvas.frameStore`, the one place the store looks at it other than to
+  find the backend.
+- There are two ways to find one, and they can differ. `backendOf(canvasId)` is the backend that takes the canvas's
+  writes now (`server/actorCanvasRegistry.ts`). `backendNamed(frameStore)` is the one the canvas or its row names, for
+  a canvas the first cannot know: a copy being stored, or an account's canvas this process never read. A new actor
+  canvas names its actor from the start and is Postgres's until the operation that makes it commits; `runCanvasWrite`
+  refuses to write its design meanwhile. The store loads and closes by the name, as such a canvas is open on its actor
+  before the commit. Tests: `tests/canvasBackend.test.ts`, `tests/actorLoad.test.ts`.
+- `readStreams` answers which frames an agent is still streaming into, by what the actor has stored: a restarted server
+  has forgotten its streams. Postgres stores none.
+- Write commands do not go through the backend: `writerOf` in `server/canvasWrites.ts` says who runs one, this server
+  or the canvas's actor. A command is implemented once for each, and `tests/actorHost.test.ts` runs every command on
+  both kinds of canvas and compares what they leave. Its last test fails for a new command it does not run yet.
+- Other server code does not check which kind of canvas it has (`isActorCanvas`, `frameStore === 'actor'`). When
+  something new differs between the two, give `CanvasBackend` a method. The few checks left are for who runs a write
+  command, browsers that talk to the actor directly, checks below the store, labels and counts.
+
 ## Rendered frames
 
 - The actor can also answer its frames rendered (`renderedFrames(ids)`):
@@ -224,7 +255,7 @@ page: [INDEX.md](INDEX.md).
   about it is the same: the server holds it in memory like any
   canvas while it is open (metadata from its rows, no actor asked), pages, history and activity stay in Postgres, the
   room carries its frames. Its actor is read and followed only while a page of the canvas is loaded: the
-  first `store.loadPages` (`fillFromActor`, `openActorCanvas`) reads the actor as an index (`index`: ids,
+  first `store.loadPages` (`openActor` in `server/actorLoad.ts`, `openActorCanvas`) reads the actor as an index (`index`: ids,
   versions, HTML sizes in bytes) and then, in reads of at most 4M characters (`frames`, three at once; one answer
   with every frame whole stopped coming back past tens of megabytes), the frames of the pages asked for plus
   any frame the rows lack or hold at another version, takes that as the authority over the rows (rows brought in
@@ -233,10 +264,9 @@ page: [INDEX.md](INDEX.md).
   command's, a browser's edit) comes on the socket as a `committed-write` event, which the feeder applies
   ([actor-writes.md](actor-writes.md)); the socket opens on the index, and memory behind it is read again.
   `evictIdle` drops its pages like any other canvas's, and
-  once none is left `closeActorCanvas` closes the socket. `/healthz/store` counts actor canvases apart (`byStore.actor`, [frame-storage.md](frame-storage.md)). A load
+  once none is left `closeActor` closes the socket. `/healthz/store` counts actor canvases apart (`byStore.actor`, [frame-storage.md](frame-storage.md)). A load
   whose actor does not answer fails, never an empty canvas: a room join closes with 1011 and the browser
-  retries. The flag points are hooks in
-  `server/db/persist.ts` (saves, deletes, copies, loads, HTML reads), `placeCanvas` in `store.createCanvas` /
+  retries. The flag points are the canvas's backend (Backends, above), `placeCanvas` in `store.createCanvas` /
   `duplicateCanvas`, and `api.updateFrame` on the client, which
   sends plain edits on such a canvas straight to its actor (`src/lib/actorFrames.ts`, ticket from
   `GET /api/canvases/:id/actor?frameId=`, which loads that frame's page, the whole canvas when no frame is

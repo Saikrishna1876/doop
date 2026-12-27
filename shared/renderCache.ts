@@ -19,6 +19,10 @@ export class RenderCache<Key extends symbol | string = symbol> {
     this.units -= html.length
   }
 
+  has(key: Key) {
+    return this.entries.has(key)
+  }
+
   get(key: Key) {
     const hit = this.entries.get(key)
     if (hit !== undefined) {

@@ -1,14 +1,14 @@
 import { atomic } from '../journal.ts'
 import { store } from '../store.ts'
-import * as persist from '../db/persist.ts'
 import { htmlLoaded } from '../frameHtml.ts'
 import { keepFrameMap } from '../frameMaps.ts'
-import type { Actor, Frame } from '../../shared/types.ts'
+import type { Actor, Frame, FrameVersion } from '../../shared/types.ts'
 import { broadcast, logActivity } from './effects.ts'
 import { recordFrameWork } from './tasks.ts'
 import { priorStateWithout, priorState, noteHtmlChange, agentWroteFrame } from './versions.ts'
 import { finishReveal } from './playback.ts'
 import { prepareWrite } from './components.ts'
+import { takePrepared, type PreparedEdit } from './frames.ts'
 import { propagateFromFrameWrite } from './propagation.ts'
 import { finishStream } from './streams.ts'
 
@@ -48,38 +48,35 @@ export type RestoredFrame = {
   replacedByAgent: boolean
 }
 
-/** Put a frame back to one of its recorded versions (HTML and size; the name
- *  and position stay). null = no such version on this frame. The state being
- *  replaced is filed as a version first, so a restore is itself reversible. */
-export const restoreFrameVersion = atomic(async function restoreFrameVersion(
-  frameId: string,
-  versionId: string,
-  actor: Actor,
-): Promise<RestoredFrame | null | undefined> {
-  const version = await persist.getFrameVersion(frameId, versionId)
-  if (!version) return null
-  return restoreVersionNow(frameId, version, actor)
-})
+type Version = Pick<FrameVersion, 'html' | 'width' | 'height' | 'savedBy'>
 
-/** A version restore once its version is read: synchronous, so nothing comes between. */
-function restoreVersionNow(
+/** Put a frame back to one of its recorded versions (HTML and size; the name
+ *  and position stay). The state being replaced is filed as a version first, so
+ *  a restore is itself reversible. `ahead`: its document as a worker prepared it
+ *  (server/frameRestore.ts), checked immediately before this call; `unchanged`
+ *  when the frame shows that very design already. */
+export const restoreFrameVersion = atomic(function restoreFrameVersion(
   frameId: string,
-  version: { html: string; width: number; height: number; savedBy: string },
+  version: Version,
   actor: Actor,
+  ahead?: { edit: PreparedEdit; unchanged: boolean },
 ): RestoredFrame | undefined {
   const before = store.getFrame(frameId)
   if (!before) return undefined
-  const replaced = { html: before.html, width: before.width, height: before.height }
+  const { canvasId, html, width, height } = before
+  const replaced = { html, width, height }
   const replacedByAgent = agentWroteFrame(frameId)
+  const sameSize = width === version.width && height === version.height
   /* a version is stored as a frame's row is, its instances as references: rendered from the
      components as they are now, then written like any other document */
   /* what waking it mints is the restore's own, from its id stream, as on a canvas actor
      (shared/frameWake.ts `ReadIds`) */
-  const html = store.wakeHtml(before.canvasId, version.html, frameId, undefined, { ownIds: true })
-  if (before.html === html && before.width === version.width && before.height === version.height)
-    return { frame: before, replaced, replacedByAgent }
+  const woken = ahead ? undefined : store.wakeHtml(canvasId, version.html, frameId, undefined, { ownIds: true })
+  if (sameSize && (ahead?.unchanged ?? woken === html)) return { frame: before, replaced, replacedByAgent }
   /* prepared first: a refusal (the work budget) must find the frame's stream as it was */
-  const prepared = prepareWrite(before.canvasId, frameId, html, before.html, actor.name)
+  const prepared = ahead
+    ? takePrepared(canvasId, frameId, actor.name, ahead.edit)
+    : prepareWrite(canvasId, frameId, woken ?? '', html, actor.name)
   /* whoever restores takes over: any live stream or playback ends */
   finishStream(frameId, false)
   finishReveal(frameId)
@@ -89,9 +86,9 @@ function restoreVersionNow(
   if (!frame) return undefined
   if (prepared.map) keepFrameMap(frame, prepared.map)
   noteHtmlChange(prior, actor, 'replace')
-  broadcast(frame.canvasId, { type: 'frame:updated', frame, actor })
-  if (prepared.changed.length) propagateFromFrameWrite(frame.canvasId, prepared.changed, actor, frameId)
-  logActivity(frame.canvasId, actor, `restored “${frame.name}” to an earlier version by ${version.savedBy}`, frame.id)
+  broadcast(canvasId, { type: 'frame:updated', frame, actor })
+  if (prepared.changed.length) propagateFromFrameWrite(canvasId, prepared.changed, actor, frameId)
+  logActivity(canvasId, actor, `restored “${frame.name}” to an earlier version by ${version.savedBy}`, frame.id)
   recordFrameWork(frame, actor)
   return { frame, replaced, replacedByAgent }
-}
+})
