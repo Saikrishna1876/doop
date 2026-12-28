@@ -25,6 +25,8 @@ import { WriteRefusedError } from '../../lib/writeRefusal.ts'
 import { frameMeta, loadedHtmlLength, unloadHtml } from '../frames/frameHtml.ts'
 import { WORKER_THRESHOLD } from '../frames/frameThread.ts'
 import { keepFrameMap } from '../frames/frameMaps.ts'
+import { authorOf, noteMadeBy } from '../frames/contentVersion.ts'
+import { typistIn } from '../frames/frameInUse.ts'
 import type { Actor, Frame, FramePatch } from '../../../shared/types.ts'
 import { broadcast, emitEvent, logActivity, resolveActor, touch } from './effects.ts'
 import { priorState, planHtmlChange, noteHtmlChange, startFrameHistory, forgetFrameHistory } from './versions.ts'
@@ -104,6 +106,7 @@ export const createFrame = atomic(function createFrame(
   }
   const frame = opts.adopted ? store.adoptFrame(canvasId, opts.adopted) : store.createFrame(canvasId, input, actor.name)
   if (!frame) return undefined
+  noteMadeBy(frame, actor)
   const reveal = actor.kind === 'agent' && !opts.unloaded && !opts.copied && frame.html.length > 0
   recordFrameWork(frame, actor, reveal ? 'Designing' : undefined)
   if (opts.adopted && opts.unloaded) {
@@ -175,6 +178,8 @@ export const updateFrame = atomic(function updateFrame(
     preparedEdit?: PreparedEdit
     /** An actor commit, or a server property edit with its row and history already stored. */
     adopted?: { updatedAt: number; stored?: boolean; property?: boolean }
+    /** the commit left the HTML alone (server/canvas/frames/contentVersion.ts) */
+    sameContent?: boolean
   } = {},
 ): Frame | undefined {
   const before = store.getFrame(frameId)
@@ -200,9 +205,12 @@ export const updateFrame = atomic(function updateFrame(
   const prevHidden = !!before.hidden
   const prevLocked = !!before.locked
   const prior = { ...priorState(before), html: prevHtml }
+  const { adopted, sameContent, heightMeasured } = opts
   const frame = store.updateFrame(frameId, patch, actor.name, {
-    adopted: opts.adopted,
-    heightMeasured: opts.heightMeasured,
+    adopted,
+    sameContent,
+    heightMeasured,
+    author: authorOf(actor),
   })
   if (!frame) return undefined
   if (map) keepFrameMap(frame, map)
@@ -230,7 +238,9 @@ export const updateFrame = atomic(function updateFrame(
       logActivity(frame.canvasId, actor, `tweaked the design of “${frame.name}”`, frame.id)
       work = 'Tweaking'
     } else {
-      startReveal(frame, actor, prefix)
+      /* no text can stay open in a frame that is played back */
+      if (typistIn(frame) === undefined) startReveal(frame, actor, prefix)
+      else broadcast(frame.canvasId, { type: 'frame:updated', frame, actor })
       logActivity(frame.canvasId, actor, `updated the design of “${frame.name}”`, frame.id)
       work = 'Redesigning'
     }
@@ -317,7 +327,7 @@ export const setFrameStatus = atomic(function setFrameStatus(
     frameId,
     { approval },
     actor.name,
-    adopted ? { adopted: { updatedAt: adopted.updatedAt } } : {},
+    adopted ? { adopted: { updatedAt: adopted.updatedAt }, sameContent: true } : {},
   )!
   broadcast(frame.canvasId, { type: 'frame:updated', frame: frameForViewers(frame), actor })
   logActivity(
