@@ -1,9 +1,21 @@
 import type { Frame } from '../../../shared/types.ts'
 import { noteFailedWrite, swallow } from './lifecycle.ts'
 
+/** One frame's saves, as the queue shows them to the writer of its row. */
+export interface FrameSaves {
+  /** the latest save not yet stored: another one after each save, none once stored or cancelled */
+  generation: () => symbol | undefined
+  /** the row holds the frame as of this generation */
+  stored: (generation: symbol | undefined) => void
+}
+
+/** Writes a frame's row. `mustLand`: the caller needs a row of the frame as it is or newer on disk
+ *  when this resolves, so a save made meanwhile is written too rather than left to its own turn. */
+export type FrameWriter = (frame: Frame, mustLand: boolean, saves: FrameSaves) => Promise<void>
+
 /** The writer owns SQL and compaction. The queue owns debounce, generation
  * checks and retries. A write finishing late can only clear its own generation. */
-export function createFrameQueue(writeFrameRow: (frame: Frame, mustLand: boolean) => Promise<void>) {
+export function createFrameQueue(writeFrameRow: FrameWriter) {
   /* Streaming appends update a frame's html on every chunk — debounce per frame
    so the DB sees one row write per burst, not one per keystroke of the reveal. */
   const frameTimers = new Map<string, NodeJS.Timeout>()
@@ -56,7 +68,7 @@ export function createFrameQueue(writeFrameRow: (frame: Frame, mustLand: boolean
   async function writeFrame(f: Frame, mustLand = false) {
     writesInFlight.set(f.id, (writesInFlight.get(f.id) ?? 0) + 1)
     try {
-      await writeFrameRow(f, mustLand)
+      await writeFrameRow(f, mustLand, savesOf(f.id))
     } catch (error) {
       /* not given up: the frame stays dirty, and the idle sweep writes it again (retryFrameWrite) */
       noteFailedWrite('frames', false)
@@ -87,9 +99,12 @@ export function createFrameQueue(writeFrameRow: (frame: Frame, mustLand: boolean
     frameTimers.delete(frameId)
   }
 
-  function saved(frameId: string, generation: symbol | undefined) {
-    if (dirtyFrames.get(frameId) === generation) dirtyFrames.delete(frameId)
-  }
+  const savesOf = (frameId: string): FrameSaves => ({
+    generation: () => dirtyFrames.get(frameId),
+    stored: (generation) => {
+      if (dirtyFrames.get(frameId) === generation) dirtyFrames.delete(frameId)
+    },
+  })
 
   function drain(getFrame: (id: string) => Frame | undefined, includeFailed: boolean) {
     const ids = includeFailed ? [...dirtyFrames.keys()] : [...frameTimers.keys()]
@@ -112,9 +127,7 @@ export function createFrameQueue(writeFrameRow: (frame: Frame, mustLand: boolean
     // A row may be clean while this save is still replacing its asset refs.
     frameWriteBusy: (id: string) => dirtyFrames.has(id) || writesInFlight.has(id),
     cancel,
-    saved,
     drain,
-    generation: (id: string) => dirtyFrames.get(id),
     dirtyCount: () => dirtyFrames.size,
     scheduled: () => frameTimers.size > 0,
   }

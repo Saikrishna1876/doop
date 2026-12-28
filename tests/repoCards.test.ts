@@ -3,21 +3,10 @@ import type { RepoScreenRef } from '../shared/types.ts'
 
 /* Same stubs as residentQueue.test.ts: the queue mirrors into Postgres and
    broadcasts; a unit test only cares about the cards themselves. */
-vi.mock('../server/db/persist.ts', () => ({
-  readTasks: async () => ({ tasks: [], feedback: [] }),
-  saveTask: () => {},
-  saveFeedback: () => {},
-  saveComment: () => {},
-  readComments: async () => [],
-  hasOpenAgentComments: async () => false,
-  saveActivity: () => {},
-  saveDecision: () => {},
-  saveProposal: () => {},
-  saveCanvas: () => {},
-}))
+vi.mock('../server/db/persist.ts', async () => (await import('./support/persistStandIn.ts')).persistStandIn())
 
-const actions = await import('../server/actions.ts')
-const { store } = await import('../server/store.ts')
+const actions = await import('../server/canvas/actions.ts')
+const { store } = await import('../server/canvas/store.ts')
 const { DEFAULT_ROLE_ID, roleName } = await import('../shared/agents.ts')
 
 const AGENT = roleName(DEFAULT_ROLE_ID)

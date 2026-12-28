@@ -1,47 +1,32 @@
-import { activityOf, saveActivity } from './support/activityLog.ts'
+import { activityOf } from './support/persistStandIn.ts'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import type { Actor } from '../shared/types.ts'
 
 /* persist mocked: the copies here are either in memory (a canvas the server keeps itself) or
    committed by the actor, so the page copy has nothing to store */
-vi.mock('../server/db/persist.ts', () => ({
-  writeCanvasAccess: async () => ({ linkClosed: false }),
-  noteActorSettings: () => {},
-  saveCanvas: () => {},
-  refreshAssetRefs: () => {},
-  saveFrame: () => {},
-  saveFrameNow: async () => {},
-  adoptActorFrame: () => {},
-  saveFrameVersion: () => {},
-  deleteFrame: () => {},
-  frameWritePending: () => false,
-  componentWritePending: () => false,
-  saveActivity: (...args: Parameters<typeof saveActivity>) => saveActivity(...args),
-  saveTask: () => {},
-  saveComponent: () => {},
-  deleteComponent: () => {},
+vi.mock('../server/db/persist.ts', async () => (await import('./support/persistStandIn.ts')).persistStandIn())
+vi.mock('../server/db/writes/actorFrameRows.ts', () => ({
   openActorFrames: async (_canvasId: string, known: { id: string }[]) => ({
     frames: [],
     held: known.map((frame) => frame.id),
     aligned: true,
   }),
-  savePageCopy: async () => {},
 }))
-vi.mock('../server/fonts.ts', () => ({ fontsForCanvas: () => [] }))
+vi.mock('../server/assets/fonts.ts', () => ({ fontsForCanvas: () => [] }))
 
-const { actors } = await import('../server/actorClient.ts')
-const actions = await import('../server/actions.ts')
-const { store } = await import('../server/store.ts')
-const { runCanvasWrite, wireCanvasWrites } = await import('../server/canvasWrites.ts')
-const { recover } = await import('../server/actorHost.ts')
+const { actors } = await import('../server/canvas/actor/actorClient.ts')
+const actions = await import('../server/canvas/actions.ts')
+const { store } = await import('../server/canvas/store.ts')
+const { runCanvasWrite, wireCanvasWrites } = await import('../server/canvas/canvasWrites.ts')
+const { recover } = await import('../server/canvas/actor/actorHost.ts')
 const { seedFromMemory } = await import('./support/actorSeed.ts')
-const { PageCopyRefusedError } = await import('../server/actorHostCommands.ts')
-const { isActorCanvas } = await import('../server/actorFrames.ts')
-const { restingHtml } = await import('../server/frameRest.ts')
-const { runOperation } = await import('../server/workBudget.ts')
+const { PageCopyRefusedError } = await import('../server/canvas/actor/actorHostCommands.ts')
+const { isActorCanvas } = await import('../server/canvas/actor/actorFrames.ts')
+const { restingHtml } = await import('../server/canvas/frames/frameRest.ts')
+const { runOperation } = await import('../server/canvas/workBudget.ts')
 const { canvasPages } = await import('../shared/pages.ts')
 
-/* Copying a page of a canvas kept in an actor (server/actorHostCommands.ts `copy-page`):
+/* Copying a page of a canvas kept in an actor (server/canvas/actor/actorHostCommands.ts `copy-page`):
    the frames are copied by the actor in one commit, the page joins the server's list as that
    commit is applied. Held against the same copy on a canvas the server writes itself. Against
    the local actor runtime

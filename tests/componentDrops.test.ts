@@ -1,30 +1,12 @@
-import { stubEnv, unstubAllEnvs } from './envStub.ts'
 import { describe, expect, it, vi } from 'vitest'
 import type { Actor } from '../shared/types'
 
-vi.mock('../server/db/persist.ts', () => ({
-  saveTask: () => {},
-  saveFeedback: () => {},
-  saveComment: () => {},
-  readComments: async () => [],
-  hasOpenAgentComments: async () => false,
-  saveActivity: () => {},
-  saveDecision: () => {},
-  saveProposal: () => {},
-  saveCanvas: () => {},
-  refreshAssetRefs: () => {},
-  saveFrame: () => {},
-  saveToken: () => {},
-  deleteToken: () => {},
-  saveComponent: () => {},
-  saveCanvasCopy: async () => {},
-  saveFrameVersion: () => {},
-}))
-vi.mock('../server/fonts.ts', () => ({ fontsForCanvas: () => [] }))
+vi.mock('../server/db/persist.ts', async () => (await import('./support/persistStandIn.ts')).persistStandIn())
+vi.mock('../server/assets/fonts.ts', () => ({ fontsForCanvas: () => [] }))
 
-const actions = await import('../server/actions.ts')
-const { store } = await import('../server/store.ts')
-const { componentWriteNotes, runComponentTool } = await import('../server/componentTools.ts')
+const actions = await import('../server/canvas/actions.ts')
+const { store } = await import('../server/canvas/store.ts')
+const { componentWriteNotes, runComponentTool } = await import('../server/agents/componentTools.ts')
 
 /**
  * Two ways a component went missing in agents' frames with nothing said: an image prop bound
@@ -115,8 +97,8 @@ describe('a <doop-use> that would render nothing', () => {
   })
 
   it('places an unclosed one in a saved html override too, and expands what follows it there', async () => {
-    const { contextFor } = await import('../server/components.ts')
-    const { renderInstance } = await import('../server/componentEngine.ts')
+    const { contextFor } = await import('../server/canvas/components/components.ts')
+    const { renderInstance } = await import('../server/canvas/components/componentEngine.ts')
     const canvasId = await canvasWith({
       Card: '<article class="card"><div data-doop-slot="body"></div></article>',
       Badge: '<span class="badge" data-doop-prop="label">New</span>',
@@ -165,7 +147,7 @@ describe('a <doop-use> that would render nothing', () => {
 
 describe('an agent write that leaves a <doop-use> open (#528)', () => {
   const refusal = async (run: () => unknown) => {
-    const { WriteRefusedError } = await import('../server/writeRefusal.ts')
+    const { WriteRefusedError } = await import('../server/lib/writeRefusal.ts')
     try {
       await run()
     } catch (error) {
@@ -183,7 +165,7 @@ describe('an agent write that leaves a <doop-use> open (#528)', () => {
   }
 
   it('names each <doop-use> a whole write would leave open, and only those', async () => {
-    const { unclosedUses } = await import('../server/componentEngine.ts')
+    const { unclosedUses } = await import('../server/canvas/components/componentEngine.ts')
     expect(
       unclosedUses(
         '<doop-use component="Card"><p>a</p><doop-use component="Badge" label="x"></doop-use><doop-use component="Nav" />',
@@ -214,7 +196,7 @@ describe('an agent write that leaves a <doop-use> open (#528)', () => {
   })
 
   it('words the refusal by where the tag is written', async () => {
-    const { unclosedUseRefusal } = await import('../server/writeRefusal.ts')
+    const { unclosedUseRefusal } = await import('../server/lib/writeRefusal.ts')
     const two = unclosedUseRefusal(['Card', 'Hero'], 'frame')
     expect(two).toContain(
       'Refused, nothing was written: <doop-use component="Card">, <doop-use component="Hero"> are opened and never closed',
@@ -285,9 +267,7 @@ describe('an agent write that leaves a <doop-use> open (#528)', () => {
     expect(html).not.toMatch(/<doop-use[\s/>]/)
   })
 
-  it('refuses a component whose template leaves a <doop-use> open, made or updated, and an override', async ({
-    onTestFinished,
-  }) => {
+  it('refuses a component whose template leaves a <doop-use> open, made or updated, and an override', async () => {
     const canvasId = await canvasWith({ Card: '<article class="card"><div data-doop-slot="body"></div></article>' })
     const context = {
       canvas: store.getCanvas(canvasId)!,
@@ -364,10 +344,6 @@ describe('an agent write that leaves a <doop-use> open (#528)', () => {
         context,
       )
     expect(await change()).toMatchObject({ ok: false, error: expect.stringContaining('named slot') })
-    expect(store.getFrame(frame.id)!.html).toBe(before)
-    stubEnv('DOOP_COMPACT_FRAME_STORAGE', 'false')
-    onTestFinished(unstubAllEnvs)
-    expect(await change()).toMatchObject({ ok: false, error: expect.stringContaining('Saved, it would be placed') })
     expect(store.getFrame(frame.id)!.html).toBe(before)
     expect(store.getComponents(canvasId).find((component) => component.name === 'Closed')!.template).toBe(
       closed.template,

@@ -24,11 +24,11 @@ through tools, and read them back in a short form.
 ## Model
 
 Instances are **materialized for whoever reads a frame**: its HTML holds the full markup, written out when it is
-read where the server holds a large frame as its references (`server/frameMaps.ts`). Everything
+read where the server holds a large frame as its references (`server/canvas/frames/frameMaps.ts`). Everything
 that reads frame markup (comments, Layers, the engine, the room, every client) works unchanged, and a
 deleted component loses nothing visually: deleting changes no frame's markup (see Deleting and restoring).
 
-**At rest an instance is a reference** (compact frame storage, `server/frameRest.ts`). The `frames.html`
+**At rest an instance is a reference** (compact frame storage, `server/canvas/frames/frameRest.ts`). The `frames.html`
 and `frame_versions.html` columns hold each outermost instance as
 `<doop-use component="<id>" id="<element id>" …>` with its props, part overrides and slot content, the
 form agents read, named by id so a rename cannot break it; an instance inside a main keeps its part key
@@ -70,10 +70,8 @@ for byte.
   `asset_refs` brought up to date (`persist.refreshAssetRefs`); a frame out of memory keeps the ones of
   its last write until it is written again.
 - **Both forms are read, always.** Existing frames are stored written out and go compact on their next
-  write; there is no backfill. `DOOP_COMPACT_FRAME_STORAGE=false` is the temporary switch back to storing
-  instances written out; reading is the same under either setting.
-- **Rolling the code back** past this needs the compact rows written out first (switch the setting off and
-  write each frame once): older code shows a `<doop-use>` it finds in a row as nothing until that frame's
+  write; there is no backfill.
+- **Rolling the code back** past this needs the compact rows written out first: older code shows a `<doop-use>` it finds in a row as nothing until that frame's
   next write expands it.
 
 A component's **stylesheet and head tags are not stored in the frames using it** (lean frame storage,
@@ -171,7 +169,7 @@ template's value removes the override.
 
 A changed main reaches the frames using it **without writing them**. A frame at rest holds references, so
 one that is not in memory needs nothing: it is rendered from the component as it then is when its page is
-read. The frames that are in memory are rendered again **in the background** (`server/propagation.ts`): the
+read. The frames that are in memory are rendered again **in the background** (`server/canvas/frames/propagation.ts`): the
 write that changed the main only queues the component (`actions.queuePropagation`) and returns. The queue is
 per canvas and per frame, visits ONE frame per event-loop tick (`setImmediate` between frames) and lets
 canvases take turns; a frame waits once however many components ask for it. For a changed main it takes in
@@ -189,7 +187,7 @@ frame as a write would and then:
   of two copies with one `updatedAt`, the greater `rendered`), so a save's response that left the server
   before the re-render cannot put the old rendering back. Render caches follow: a markup change bumps the
   component's style version (`store.saveComponent`), which retires images of every frame using it, loaded
-  or not, and `rendered` is part of a render's stamp (`server/styleVersion.ts`) and of the usage index's;
+  or not, and `rendered` is part of a render's stamp (`server/canvas/frames/styleVersion.ts`) and of the usage index's;
 - what the frame stores changed too (an instance kept written out, a main built from what changed, compact
   storage switched off): an ordinary write, as before. History is filed and the room sees `frame:updated`.
 
@@ -235,7 +233,7 @@ detach every instance on every frame in one synchronous request.
   away. The main is the markup still carrying the marker, re-read through an ordinary write so that edits
   made to it meanwhile become a new revision; if none is left, a main is written from the kept definition.
 - **Detach all** (`detachAllInstances`) is its own, explicit act: the `detach` task of the background queue
-  (`server/propagation.ts`), one frame per tick, each an ordinary write. A frame an agent is streaming into is not rewritten under it: its request is
+  (`server/canvas/frames/propagation.ts`), one frame per tick, each an ordinary write. A frame an agent is streaming into is not rewritten under it: its request is
   kept outside the queue (`defer`) and resumed when the stream closes or is abandoned (`finishStream` →
   `propagation.resumeFrame`). It is not undone by a restore.
 - Surfaces: `DELETE /api/canvases/:id/components/:componentId`, `POST …/undelete`,
@@ -262,8 +260,8 @@ Tests: `componentSoftDelete.test.ts`, `componentSoftDeleteRoutes.server.test.ts`
 Compact storage tests: `frameRest.test.ts` (the round trip and its idempotence, overrides of every kind,
 element ids, a main's nested instances, a property-style run over frames made at random through the real
 write paths, the damaged-definition cases, cost, a changed main with pages in and out of memory),
-`compactFrames.server.test.ts` (the real server and database under both settings: restarts, an inline edit
-kept as an override, versions, copies, a missing definition, a database holding both forms),
+`compactFrames.server.test.ts` (the real server and database: restarts, an inline edit
+kept as an override, versions, copies, a missing definition, rows stored written out),
 `frameRerenderStore.test.ts` (the browser's side of a re-render), `componentsBehind.test.ts` and
 `componentsCatchUp.test.ts` (instances stored behind are current when read), `workBudgetCommit.test.ts`
 (its modelled database holds frames at rest).
@@ -271,7 +269,7 @@ kept as an override, versions, copies, a missing definition, a database holding 
 ## Work budget
 
 The engine is synchronous, and what it costs is parsing. Every engine parse goes through `parse` /
-`parseFragment` in `server/workBudget.ts`, which charge the **operation** they run in: an
+`parseFragment` in `server/canvas/workBudget.ts`, which charge the **operation** they run in: an
 `AsyncLocalStorage` context opened per HTTP request (middleware in `server/index.ts`), per MCP tool call
 (`withArgsCanvases`), per resident tool call (`execTool`), per frame of the propagation queue and for an
 idle stream's settling pass. An operation may hand the parser `DOOP_WORK_BUDGET_PARSE_MB` (96) of HTML and
@@ -303,7 +301,7 @@ Tests: `workBudget.test.ts`, `workBudget.server.test.ts`.
 
 Two questions, two answers.
 
-Where is each component used, for the lists people and agents read: `server/componentPlacements.ts`, from what each
+Where is each component used, for the lists people and agents read: `server/canvas/components/componentPlacements.ts`, from what each
 frame places ([`component_refs`](../reference/frame-storage.md)) and what each component is built from (its definition).
 `instances` counts the ones placed, swapped ones and ones in a slot included; `inside` names the components that have it
 in their template; `usage_by_frame` lists the frames placing it. A frame that has it only through another component is
@@ -311,7 +309,7 @@ not listed: an instance may hide, swap or fill in what its template holds, which
 component is in use while it, or a component built from it, is placed. No frame is rendered, and none out of memory is read. `catalog(canvas)` (the list in `get_canvas`,
 `list_components` and the resident prompt) takes every component's answer from one pass.
 
-What does a change to one component reach: `server/componentUsage.ts`, from the frames as they render, nested copies
+What does a change to one component reach: `server/canvas/components/componentUsage.ts`, from the frames as they render, nested copies
 counted one by one. One pass over the canvas's frames: a string scan for instance markers, never a parse, kept per frame
 until that frame is written (its `updatedAt` moves) or rendered again (its `rendered` moves). `update_component`'s impact
 (instances, frames, approvals affected) and a deletion's count read this and parse no frame; there is no dry run and no
@@ -320,12 +318,12 @@ orphaned-override report, since an update is undone with `restore_component_vers
 
 ## Agent surface
 
-`server/componentTools.ts` holds each tool's schema and handler once, for MCP and the resident agent:
+`server/agents/componentTools.ts` holds each tool's schema and handler once, for MCP and the resident agent:
 `list_components`, `get_component`, `create_component`, `update_component`, `insert_instance`,
 `update_instances`, `delete_component`, `restore_component`, `restore_component_version`,
 `import_component`, `sync_component`. Previews are `get_component_preview` (MCP) and
 `screenshot_component` (resident). `get_canvas` carries the catalog; `get_frame` and `edit_frame_html` speak
-the compact form. Instructions are `COMPONENTS` in `server/guide.ts`.
+the compact form. Instructions are `COMPONENTS` in `server/agents/guide.ts`.
 
 ## Editor
 

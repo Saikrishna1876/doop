@@ -36,10 +36,10 @@ import {
 } from './frameFields.ts'
 import { restingHtml } from './frameRest.ts'
 import { MAX_STACK_WRITES, stackOf, type StackWrite } from './frameStack.ts'
-import { remapFrameTargets } from './prototype.ts'
+import { namesFrame, opensFrame, remapFrameTargets } from './prototype.ts'
 
 /**
- * The frame commands of the canvas write entry (server/canvasWrites.ts) beyond writing a
+ * The frame commands of the canvas write entry (server/canvas/canvasWrites.ts) beyond writing a
  * frame's HTML: its metadata (`frame-meta`), places in the stack (`restack-frames`), sign-off
  * (`set-approval`, `agent-approval`), deletion (`delete-frame`), a recorded version put back
  * (`restore-version`), element ids stamped in (`stamp-element-id`, `stamp-element-ids`) and the
@@ -50,7 +50,7 @@ import { remapFrameTargets } from './prototype.ts'
  * and the write every command that writes a frame's fields goes through (`fieldsAfter`,
  * `applyWrite`).
  *
- * The server's local host runs its actions (server/actions.ts), which call the same rules:
+ * The server's local host runs its actions (server/canvas/actions.ts), which call the same rules:
  * the metadata patch checked (`checkFrameMetaPatch`), the sign-off made (`statusRecord`), a main
  * released from a deleted frame (`releasedMain`), element ids stamped (shared/elementIds.ts).
  * What only the server knows travels in the command: whether an agent is streaming into the
@@ -255,7 +255,7 @@ function restack(store: FrameMetaCommandStore, command: Of<'restack-frames'>, no
 }
 
 /** The version check the entry makes before a command with `ifUpdatedAt` runs
- *  (server/canvasWrites.ts `checkCommand`), then the frame. */
+ *  (server/canvas/canvasWrites.ts `checkCommand`), then the frame. */
 function current(
   store: FrameMetaCommandStore,
   frameId: string,
@@ -445,7 +445,7 @@ function copyFrames(store: FrameMetaCommandStore, command: Of<'copy-frames'>, no
      from its template, which its stored reference does not spell out */
   const linking = store
     .components()
-    .filter((def) => !isDeleted(def) && remapFrameTargets(def.template, ids) !== def.template)
+    .filter((def) => !isDeleted(def) && opensFrame(def, ids))
     .map((def) => def.id)
   const frames = sources.map(({ fields, stored }) => {
     const { approval: _approval, ...kept } = fields
@@ -464,10 +464,6 @@ function copyFrames(store: FrameMetaCommandStore, command: Of<'copy-frames'>, no
   })
   return { ok: true, frames, wrote: frames.length > 0, ...nothing }
 }
-
-/** A link to a frame wherever it is written: in an attribute `remapFrameTargets` reads, or in what
- *  a stored reference keeps beside it (a prop's value, an override's or a slot's markup as JSON). */
-const A_TARGET = /\b(?:navigate|swap-overlay|overlay):([\w-]{1,64})(?![\w-])/g
 
 /**
  * A copied frame's HTML as it is stored, its links to copied frames pointed at the copies, as
@@ -493,7 +489,7 @@ function copiedHtml(
   if (!stored.includes('<doop-use')) return plain
   const viaInstance =
     (linking.length > 0 && store.components().some((def) => !isDeleted(def) && stored.includes(def.id))) ||
-    [...plain.matchAll(A_TARGET)].some((match) => ids.has(match[1]!))
+    namesFrame(plain, ids)
   if (!viaInstance) return plain
   const rendered = store.wakeHtml(stored)
   const remapped = remapFrameTargets(rendered, ids)

@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type Anthropic from '@anthropic-ai/sdk'
 import type { ComponentDef } from '../shared/components.ts'
-import type { ActivityItem, Actor, Canvas, Frame, FrameVersion, ServerMessage } from '../shared/types.ts'
+import type { Actor, Canvas, Frame, FrameVersion, ServerMessage } from '../shared/types.ts'
 
 /* The database, as far as this file needs one: what each persist call would leave in its
    table. A refused operation must leave it exactly as it was, and after any operation it
    must hold what memory holds. A frame's row holds it at rest, its component instances as
-   references (server/frameRest.ts), as the real persist layer writes it: what the row
+   references (server/canvas/frames/frameRest.ts), as the real persist layer writes it: what the row
    holds is what reading it back gives (`stored`), so a frame rendered again in memory
    because its component changed, with no row written, is still what the database holds. */
 const rest = vi.hoisted(() => ({ of: (_canvasId: string, html: string) => html }))
@@ -15,55 +15,44 @@ const db = vi.hoisted(() => ({
   components: new Map<string, { canvasId: string; id: string; row: string }>(),
   pages: new Map<string, string>(),
   activity: new Map<string, string[]>(),
-  versions: new Map<string, unknown>(),
+  versions: new Map<string, FrameVersion>(),
   library: new Map<string, { canvasId: string; id: string; rev: number }>(),
   tasks: new Map<string, { canvasId: string; row: string }>(),
   tokens: new Map<string, { canvasId: string; row: string }>(),
 }))
 
 /* access reads from the server's memory: there is no database here */
-vi.mock('../server/accessReads.ts', () => import('./memoryAccess.ts'))
-vi.mock('../server/db/persist.ts', () => ({
-  readTasks: async () => ({ tasks: [], feedback: [] }),
-  writeCanvasAccess: async () => ({ linkClosed: false }),
-  noteActorSettings: () => {},
-  saveCanvas: (c: Canvas) => void db.pages.set(c.id, JSON.stringify(c.pages ?? null)),
-  refreshAssetRefs: () => {},
-  saveFrame: (f: Frame) =>
-    void db.frames.set(f.id, { canvasId: f.canvasId, name: f.name, html: rest.of(f.canvasId, f.html) }),
-  deleteFrame: (id: string) => void db.frames.delete(id),
-  saveActivity: (canvasId: string, item: ActivityItem) =>
-    void db.activity.set(canvasId, [item.id, ...(db.activity.get(canvasId) ?? [])]),
-  saveFrameVersion: (version: FrameVersion) => void db.versions.set(version.id, version),
-  getFrameVersion: (_frameId: string, versionId: string) => Promise.resolve(db.versions.get(versionId)),
-  saveTask: (canvasId: string, task: { id: string }) =>
-    void db.tasks.set(task.id, { canvasId, row: JSON.stringify(task) }),
-  saveComponent: (canvasId: string, def: ComponentDef) =>
-    void db.components.set(`${canvasId}:${def.id}`, { canvasId, id: def.id, row: JSON.stringify(def) }),
-  deleteComponent: (canvasId: string, id: string) => void db.components.delete(`${canvasId}:${id}`),
-  saveLibraryComponent: (snapshot: { canvasId: string; id: string; rev: number }) =>
-    void db.library.set(`${snapshot.canvasId}:${snapshot.id}`, {
-      canvasId: snapshot.canvasId,
-      id: snapshot.id,
-      rev: snapshot.rev,
-    }),
-  deleteLibraryComponent: (canvasId: string, id: string) => void db.library.delete(`${canvasId}:${id}`),
-  saveToken: (canvasId: string, token: { name: string }) =>
-    void db.tokens.set(`${canvasId}:${token.name}`, { canvasId, row: JSON.stringify(token) }),
-  deleteToken: (canvasId: string, name: string) => void db.tokens.delete(`${canvasId}:${name}`),
-  saveFeedback: () => {},
-  saveComment: () => {},
-  readComments: async () => [],
-  hasOpenAgentComments: async () => false,
-  saveDecision: () => {},
-  saveProposal: () => {},
-  saveGuideline: () => {},
-  saveGuidelineVersion: () => {},
-}))
+vi.mock('../server/workspaces/accessReads.ts', () => import('./memoryAccess.ts'))
+vi.mock('../server/db/persist.ts', async () =>
+  (await import('./support/persistStandIn.ts')).persistStandIn({
+    saveCanvas: (_rows, c) => void db.pages.set(c.id, JSON.stringify(c.pages ?? null)),
+    saveFrame: (f) =>
+      void db.frames.set(f.id, { canvasId: f.canvasId, name: f.name, html: rest.of(f.canvasId, f.html) }),
+    deleteFrame: (id) => void db.frames.delete(id),
+    saveActivity: (_rows, canvasId, item) =>
+      void db.activity.set(canvasId, [item.id, ...(db.activity.get(canvasId) ?? [])]),
+    saveFrameVersion: (version) => void db.versions.set(version.id, version),
+    getFrameVersion: async (_frameId, versionId) => db.versions.get(versionId),
+    saveTask: (_rows, canvasId, task) => void db.tasks.set(task.id, { canvasId, row: JSON.stringify(task) }),
+    saveComponent: (canvasId, def) =>
+      void db.components.set(`${canvasId}:${def.id}`, { canvasId, id: def.id, row: JSON.stringify(def) }),
+    deleteComponent: (canvasId, id) => void db.components.delete(`${canvasId}:${id}`),
+    saveLibraryComponent: (_rows, snapshot) =>
+      void db.library.set(`${snapshot.canvasId}:${snapshot.id}`, {
+        canvasId: snapshot.canvasId,
+        id: snapshot.id,
+        rev: snapshot.rev,
+      }),
+    deleteLibraryComponent: (_rows, canvasId, id) => void db.library.delete(`${canvasId}:${id}`),
+    saveToken: (_rows, canvasId, token) =>
+      void db.tokens.set(`${canvasId}:${token.name}`, { canvasId, row: JSON.stringify(token) }),
+    deleteToken: (_rows, canvasId, name) => void db.tokens.delete(`${canvasId}:${name}`),
+  }),
+)
 
 /* a workspace is its id here (a real one lives in the database), and every one has a library */
-vi.mock('../server/workspaces.ts', async (original) => ({
-  ...(await original<typeof import('../server/workspaces.ts')>()),
+vi.mock('../server/workspaces/workspaces.ts', async (original) => ({
+  ...(await original<typeof import('../server/workspaces/workspaces.ts')>()),
   getWorkspace: (id: string) => ({ id, name: 'Team' }),
   isActive: () => true,
   mayPublishLibrary: () => true,
@@ -89,12 +78,12 @@ vi.mock('parse5', async (original) => {
   }
 })
 
-import { store } from '../server/store.ts'
-import * as actions from '../server/actions.ts'
-import { settleIdleStreams } from '../server/canvasWrites.ts'
-import * as propagation from '../server/propagation.ts'
-import { blankComponent } from '../server/components.ts'
-import { publishedOn, publishLibrary } from '../server/componentLibrary.ts'
+import { store } from '../server/canvas/store.ts'
+import * as actions from '../server/canvas/actions.ts'
+import { settleIdleStreams } from '../server/canvas/canvasWrites.ts'
+import * as propagation from '../server/canvas/frames/propagation.ts'
+import { blankComponent } from '../server/canvas/components/components.ts'
+import { publishedOn, publishLibrary } from '../server/canvas/components/componentLibrary.ts'
 import {
   changeInstances,
   createComponentFromElement,
@@ -105,14 +94,14 @@ import {
   insertInstance,
   restoreComponent,
   updateComponent,
-} from '../server/componentActions.ts'
-import { runComponentTool, type ToolContext } from '../server/componentTools.ts'
-import { reviewWrittenFrame } from '../server/frameReview.ts'
-import { execTool, newRunState } from '../server/resident.ts'
-import { parse, runOperation, WorkBudgetError } from '../server/workBudget.ts'
+} from '../server/canvas/components/componentActions.ts'
+import { runComponentTool, type ToolContext } from '../server/agents/componentTools.ts'
+import { reviewWrittenFrame } from '../server/agents/frameReview.ts'
+import { execTool, newRunState } from '../server/agents/resident.ts'
+import { parse, runOperation, WorkBudgetError } from '../server/canvas/workBudget.ts'
 import { canvasPages } from '../shared/pages.ts'
 import { stubEnv, unstubAllEnvs } from './envStub.ts'
-import { restingHtml, wakingHtml } from '../server/frameRest.ts'
+import { restingHtml, wakingHtml } from '../server/canvas/frames/frameRest.ts'
 import { DOOP_ATTR } from '../shared/doopAttrs.ts'
 
 /** The modelled database's own parsing (a row made compact, a row read back) is not part of
@@ -374,7 +363,7 @@ async function behindItsLibrary({ page, library, badgeMain }: Made) {
 /** A version of the page to go back to: its design is replaced, which files the one before. */
 function replaced({ page }: Made) {
   actions.updateFrame(page.id, { html: doc('<h1>Another design altogether</h1>') }, actor, { replace: true })
-  return [...db.versions.values()].at(-1) as FrameVersion
+  return [...db.versions.values()].at(-1)!
 }
 
 interface Case {

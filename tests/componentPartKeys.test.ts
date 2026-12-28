@@ -1,22 +1,16 @@
 import { describe, expect, it, vi } from 'vitest'
 
-vi.mock('../server/db/persist.ts', () => ({
-  saveCanvas: () => {},
-  refreshAssetRefs: () => {},
-  saveFrame: () => {},
-  saveFrameNow: async () => {},
-  saveActivity: () => {},
-  saveFrameVersion: () => {},
-  saveTask: () => {},
-  saveComponent: () => {},
-  deleteComponent: () => {},
-}))
+vi.mock('../server/db/persist.ts', async () => (await import('./support/persistStandIn.ts')).persistStandIn())
 
-import * as actions from '../server/actions.ts'
-import { compactFrameHtml, createComponentFromHtml, updateComponent } from '../server/componentActions.ts'
-import { alignParts, attrOf, parseTemplateRoot, templateElements } from '../server/componentEngine.ts'
-import { whenIdle } from '../server/propagation.ts'
-import { store } from '../server/store.ts'
+import * as actions from '../server/canvas/actions.ts'
+import {
+  compactFrameHtml,
+  createComponentFromHtml,
+  updateComponent,
+} from '../server/canvas/components/componentActions.ts'
+import { alignParts, attrOf, parseTemplateRoot, templateElements } from '../server/canvas/components/componentEngine.ts'
+import { whenIdle } from '../server/canvas/frames/propagation.ts'
+import { store } from '../server/canvas/store.ts'
 import type { Actor } from '../shared/types.ts'
 import { DOOP_ATTR } from '../shared/doopAttrs.ts'
 

@@ -5,18 +5,7 @@ import type { CustomAgent } from '../shared/customAgents.ts'
 
 /* the queue mirrors every claim into Postgres; only which items it claims
    matters here */
-vi.mock('../server/db/persist.ts', () => ({
-  readCanvas: async () => undefined,
-  readTasks: async () => ({ tasks: [], feedback: [] }),
-  saveTask: () => {},
-  saveFeedback: () => {},
-  saveComment: () => {},
-  readComments: async () => [],
-  hasOpenAgentComments: async () => false,
-  saveActivity: () => {},
-  saveDecision: () => {},
-  saveProposal: () => {},
-}))
+vi.mock('../server/db/persist.ts', async () => (await import('./support/persistStandIn.ts')).persistStandIn())
 
 const {
   AGENT_ROLES,
@@ -31,8 +20,8 @@ const {
 const { handleFor, isAgentHandle, parseCustomAgentInput, parseCustomAgentPatch } =
   await import('../shared/customAgents.ts')
 const { normalizeSteps } = await import('../shared/automations.ts')
-const actions = await import('../server/actions.ts')
-const { systemFor } = await import('../server/resident.ts')
+const actions = await import('../server/canvas/actions.ts')
+const { systemFor } = await import('../server/agents/resident.ts')
 
 const seo: CustomAgent = {
   id: 'seo',
@@ -183,7 +172,7 @@ describe('work addressed to an agent the canvas no longer has', () => {
     })
     actions.setComments(CANVAS, [{ ...comment }])
     expect(await actions.pendingWorkAgents(CANVAS)).toEqual([DEFAULT_ROLE_NAME])
-    expect(actions.takeAgentCommentsFor(CANVAS, DEFAULT_ROLE_NAME).map((c) => c.id)).toEqual(['c1'])
+    expect((await actions.takeAgentCommentsFor(CANVAS, DEFAULT_ROLE_NAME)).map((c) => c.id)).toEqual(['c1'])
     expect((await actions.takeFeedbackFor(CANVAS, { name: DEFAULT_ROLE_NAME })).map((f) => f.id)).toEqual(['f1'])
   })
 

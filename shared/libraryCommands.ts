@@ -32,7 +32,7 @@ import { DOOP_ATTR } from './doopAttrs.ts'
  * a write that names it or on request, an update a library published pulled, the library's
  * tokens those name, and a component copied from another canvas. The rules are here, over the
  * component commands' store (shared/componentCommands.ts), so the server (over its memory,
- * server/componentLibrary.ts and server/componentActions.ts) and a canvas actor's dry run
+ * server/canvas/components/componentLibrary.ts and server/canvas/components/componentActions.ts) and a canvas actor's dry run
  * (over its SQLite, actors/actorComponentStore.ts) take the same definitions and tokens.
  *
  * What only the server knows (which libraries a canvas may use, whether its plan allows it,
@@ -304,7 +304,7 @@ export interface SnapshotKey {
 /**
  * What the server resolved for a command that takes components from elsewhere, handed to a host
  * that cannot resolve it itself (a canvas actor): the published snapshots, which never change,
- * and what the canvas's libraries are to it now. Built by server/libraryAttachment.ts.
+ * and what the canvas's libraries are to it now. Built by server/canvas/components/libraryAttachment.ts.
  */
 export interface LibraryAttachment {
   /** the published snapshots the rest names, each once */
@@ -573,7 +573,8 @@ function refuseSiblings(store: ComponentCommandStore, source: CopySource, origin
 function keepImportProgress(store: ComponentCommandStore, progress: ImportProgress) {
   progress.kept.push(...progress.pending)
   progress.pending = []
-  store.checkpoint()
+  /* not awaited: when it is undone, the operation is over and fails at its end */
+  void store.checkpoint()
 }
 
 /** Copy `origin` and what it is built from into this canvas, each linked to its origin; one
@@ -698,7 +699,7 @@ export function syncCopy(
 /* them (a canvas actor), with what the server attached                */
 /* ------------------------------------------------------------------ */
 
-/** The library commands of the canvas write entry (server/canvasWrites.ts `LibraryWrite`), as a
+/** The library commands of the canvas write entry (server/canvas/canvasWrites.ts `LibraryWrite`), as a
  *  host takes them with what the server resolved attached (`library`). `by` is the writer's
  *  name; `ids` what a copy writes under (its mains' frames, a Components page, the seed). */
 export type LibraryCommand = (

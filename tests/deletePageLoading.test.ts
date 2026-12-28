@@ -5,14 +5,21 @@ import type { Frame, WireCanvas } from '../shared/types'
 /* A frame selected on a page this browser has not read yet (from Activity or
    a comment, while the page loads) holds a blank copy here. Deleting it waits
    for the page, so undo brings back the real design; copying it copies
-   nothing rather than the blank copy. */
+   nothing rather than the blank copy. A duplicated page is such a page too:
+   its frames are answered without their HTML. */
 
-const api = vi.hoisted(() => ({ deleteFrame: vi.fn(), createFrame: vi.fn() }))
+const api = vi.hoisted(() => ({
+  deleteFrame: vi.fn(),
+  createFrame: vi.fn(),
+  setPages: vi.fn(),
+  duplicatePage: vi.fn(),
+}))
 vi.mock('../src/lib/api', () => ({ api, ApiError: class extends Error {} }))
 vi.mock('../src/lib/posthog', () => ({ posthog: { capture: vi.fn() } }))
 const { useStore } = await import('../src/lib/store')
-const { clearHistory, deleteFramesTracked, replaceFramesTracked, undo } = await import('../src/lib/history')
+const { clearHistory, deleteFramesTracked, replaceFramesTracked, redo, undo } = await import('../src/lib/history')
 const { copyFrames } = await import('../src/lib/frameClipboard')
+const { duplicatePage } = await import('../src/lib/pageEdits')
 
 const frame: Frame = {
   id: 'f',
@@ -125,4 +132,30 @@ it('waits for a pending delete before undo recreates the frame', async () => {
   await step
   expect(early).toBe(0)
   expect(api.createFrame).toHaveBeenCalledTimes(1)
+})
+
+it('undoes a duplicated page once it has read it, so redo brings the designs back', async () => {
+  useStore.getState().setPageFrames('second', [frame])
+  const page = { id: 'copy', name: 'Exploration copy' }
+  const pages = useStore.getState().canvas!.pages!
+  const copied = { ...meta, id: 'copied', pageId: 'copy' }
+  const theirs = { ...meta, id: 'theirs', pageId: 'copy' }
+  api.setPages.mockImplementation(async (_canvasId: string, next: unknown) => next)
+  api.duplicatePage.mockResolvedValue({ page, pages: [...pages, page], frames: [copied, theirs] })
+  await duplicatePage(useStore.getState().canvas!, 'second')
+  expect(useStore.getState().stalePages.copy).toBe(true)
+  /* a collaborator deletes one before this browser has read the page */
+  useStore.getState().removeFrame('theirs')
+
+  const undone = undo()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(api.deleteFrame).not.toHaveBeenCalledWith('copied')
+  useStore.getState().setPageFrames('copy', [{ ...copied, html: frame.html }])
+  await undone
+  expect(api.deleteFrame).toHaveBeenCalledWith('copied')
+  expect(useStore.getState().canvas!.pages).toEqual(pages)
+
+  await redo()
+  expect(api.createFrame).toHaveBeenCalledTimes(1)
+  expect(api.createFrame).toHaveBeenCalledWith('c', expect.objectContaining({ pageId: 'copy', html: frame.html }))
 })

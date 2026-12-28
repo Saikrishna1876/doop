@@ -1,12 +1,14 @@
 import express from 'express'
 import type { AddressInfo } from 'node:net'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { emptyBodyByDefault, INTERNAL_ERROR, routeErrorAnswer } from '../server/http.ts'
-import { CanvasLoadConflict } from '../server/canvasLifecycle.ts'
-import { CanvasBusyError } from '../server/frameChange/change.ts'
-import { canvasRefusal, importRefusal } from '../server/middleware/errors.ts'
-import * as ingest from '../server/ingest.ts'
-import { mountIngestRoutes } from '../server/routes/sync.ts'
+import { AccessNotSaved } from '../server/workspaces/accessReads.ts'
+import { emptyBodyByDefault, INTERNAL_ERROR, routeErrorAnswer } from '../server/http/http.ts'
+import { CanvasLoadConflict } from '../server/canvas/canvasLifecycle.ts'
+import { CanvasBusyError } from '../server/canvas/frames/frameChange/change.ts'
+import { canvasRefusal, importRefusal, notSaved } from '../server/http/middleware/errors.ts'
+import * as ingest from '../server/imports/ingest.ts'
+import { NotSaved } from '../server/db/writes/notSaved.ts'
+import { mountIngestRoutes } from '../server/imports/routes/sync.ts'
 
 /* An async handler's rejection reaches the error handlers (Express 5 passes it to `next`; Express 4
    dropped it and the request was never answered), and the last one, routeErrorAnswer, answers it
@@ -104,7 +106,21 @@ describe('an async handler that rejects', () => {
       },
       importRefusal('import failed'),
     )
+    app.get('/not-saved', async () => {
+      throw new NotSaved(new Error('Failed query: update "workspaces"'))
+    })
+    app.get('/access-not-saved', async () => {
+      throw new AccessNotSaved(new Error('Failed query: update "canvases"'))
+    })
+    app.get(
+      '/import-not-saved',
+      async () => {
+        throw new NotSaved(new Error('Failed query: insert into "canvas_tokens"'))
+      },
+      importRefusal('import failed'),
+    )
     mountIngestRoutes(app)
+    app.use(notSaved)
     app.use(canvasRefusal)
     app.use(routeErrorAnswer)
     const server = app.listen(0)
@@ -133,6 +149,21 @@ describe('an async handler that rejects', () => {
     expect(res.status).toBe(503)
     expect(res.headers.get('Retry-After')).toBe('1')
     expect(await res.json()).toEqual({ error: new CanvasBusyError().message })
+  })
+
+  it('says a change was not saved, and leaves sending it again to the person', async () => {
+    const error = "Couldn't save that change. Try again."
+    for (const [path, code] of [
+      ['/not-saved', 'not_saved'],
+      ['/import-not-saved', 'not_saved'],
+      ['/access-not-saved', 'access_not_saved'],
+    ] as const) {
+      const res = await fetchWithin(path)
+      expect(res.status, path).toBe(503)
+      /* the browser sends a 503 with `Retry-After` again by itself */
+      expect(res.headers.get('Retry-After'), path).toBeNull()
+      expect(await res.json(), path).toEqual({ error, code })
+    }
   })
 
   it('preserves the retry response when a sync upload cannot load the canvas', async ({ onTestFinished }) => {

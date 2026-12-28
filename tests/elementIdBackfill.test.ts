@@ -1,5 +1,6 @@
 import { Piscina } from 'piscina'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type MockInstance } from 'vitest'
+import { blankComponent } from '../shared/framePipeline.ts'
 import type { Canvas, ElementComment, Frame } from '../shared/types.ts'
 
 /**
@@ -15,36 +16,22 @@ const mocks = vi.hoisted(() => ({
   /* runs while a frame write is out, for whatever a person does meanwhile */
   duringFrameWrite: undefined as (() => Promise<unknown>) | undefined,
 }))
-vi.mock('../server/db/persist.ts', () => ({
-  frameCanvasId: async () => undefined,
-  saveTask: () => {},
-  saveFeedback: () => {},
-  saveComment: (c: ElementComment) => {
-    writes.push(`comment:${c.id}`)
-  },
-  saveActivity: () => {},
-  saveDecision: () => {},
-  saveProposal: () => {},
-  refreshAssetRefs: () => {},
-  saveFrame: () => {},
-  saveCanvas: () => {},
-  deleteFrame: (id: string) => {
-    writes.push(`delete:${id}`)
-  },
-  saveFrameNow: async (f: Frame) => {
-    await mocks.duringFrameWrite?.()
-    if (mocks.frameFails) throw new Error('db down')
-    writes.push(`frame:${f.id}`)
-  },
-  saveCommentNow: async (c: ElementComment) => {
-    writes.push(`comment:${c.id}`)
-  },
-}))
-vi.mock('../server/distill.ts', () => ({ onDecision: () => {} }))
+vi.mock('../server/db/persist.ts', async () =>
+  (await import('./support/persistStandIn.ts')).persistStandIn({
+    saveComment: (_rows, c) => void writes.push(`comment:${c.id}`),
+    deleteFrame: (id) => void writes.push(`delete:${id}`),
+    saveFrameNow: async (f) => {
+      await mocks.duringFrameWrite?.()
+      if (mocks.frameFails) throw new Error('db down')
+      writes.push(`frame:${f.id}`)
+    },
+  }),
+)
+vi.mock('../server/canvas/distill.ts', () => ({ onDecision: () => {} }))
 
-const actions = await import('../server/actions.ts')
-const { setActorCanvas } = await import('../server/actorCanvasRegistry.ts')
-const { store } = await import('../server/store.ts')
+const actions = await import('../server/canvas/actions.ts')
+const { setActorCanvas } = await import('../server/canvas/actor/actorCanvasRegistry.ts')
+const { store } = await import('../server/canvas/store.ts')
 
 const frame = (id: string, html: string): Frame => ({
   id,
@@ -341,6 +328,16 @@ describe('an element of a large frame, which a worker reads', () => {
     expect(html()).not.toBe(seen)
     meanwhile(() => actions.deleteFrame('f1', user))
     expect(await actions.ensureElementId('f1', 'body > h1', 'bob')).toBeUndefined()
+  })
+
+  it('is stamped once however much else changes on the canvas meanwhile', async () => {
+    meanwhile(() => {
+      canvas.tokens = [{ name: '--ink', type: 'color', value: '#111111', order: 0, updatedAt: 1, updatedBy: 'carol' }]
+      canvas.components = [blankComponent(() => 'cbadge0000', { name: 'Badge', by: 'carol', now: 1 })]
+    })
+    const { id } = (await actions.ensureElementId('f1', 'body > h1', 'bob'))!
+    expect(html()).toContain(`<h1 data-doop-id="${id}">`)
+    expect(jobsRun()).toEqual(['stampElement'])
   })
 
   it('has one id for two people who point at it at once', async () => {

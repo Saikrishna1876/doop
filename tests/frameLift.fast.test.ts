@@ -112,6 +112,19 @@ describe('a map', () => {
     expect(moveFrameMap(map(), edited, defs, { stored: (def) => def.name !== 'Button' })).toBeUndefined()
   })
 
+  it('answers nothing where telling takes reading more than it may', () => {
+    const text = '<p>Plain text</p>'.repeat(200)
+    const long = prepared(`<main><h1>Title</h1>${text}${DOCUMENTS.cards}${text}</main>`)
+    const held = restingMap(long, defs).map!
+    const maxParse = text.length
+    /* all of the text before the first reference, as it was and as it is */
+    expect(moveFrameMap(held, long.replace('Title', 'New'), defs)).toBeDefined()
+    expect(moveFrameMap(held, long.replace('Title', 'New'), defs, { maxParse })).toBeUndefined()
+    /* what comes after the last one is read as it was, however long it is */
+    const ended = long.slice(0, -'</main>'.length) + '<p>End</p></main>'
+    expect(moveFrameMap(held, ended, defs, { maxParse: 0 })?.source).toBe(restingHtml(ended, defs))
+  })
+
   it('is not made for a frame with an instance left written out', () => {
     expect(restingMap(source, defs, { stored: (def) => def.name === 'Icon' }).map).toBeUndefined()
     const deleted = defs.map((def) => (def.name === 'Icon' ? { ...def, status: 'deleted' as const } : def))

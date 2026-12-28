@@ -1,32 +1,18 @@
-import { activityOf, saveActivity } from './support/activityLog.ts'
+import { activityOf } from './support/persistStandIn.ts'
+import { changeOnItsWay } from './support/refusedChange.ts'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 /* access reads from the server's memory: there is no database here */
-vi.mock('../server/accessReads.ts', () => import('./memoryAccess.ts'))
-vi.mock('../server/db/persist.ts', () => ({
-  readTasks: async () => ({ tasks: [], feedback: [] }),
-  writeCanvasAccess: async () => ({ linkClosed: false }),
-  noteActorSettings: () => {},
-  saveCanvas: () => {},
-  refreshAssetRefs: () => {},
-  saveFrame: () => {},
-  saveActivity: (...args: Parameters<typeof saveActivity>) => saveActivity(...args),
-  saveFrameVersion: () => {},
-  saveTask: () => {},
-  saveComponent: () => {},
-  deleteComponent: () => {},
-  saveLibraryComponent: () => {},
-  saveCanvasCopy: async () => {},
-  deleteLibraryComponent: () => {},
-}))
+vi.mock('../server/workspaces/accessReads.ts', () => import('./memoryAccess.ts'))
+vi.mock('../server/db/persist.ts', async () => (await import('./support/persistStandIn.ts')).persistStandIn())
 
 /* a workspace is its id here: creating a real one writes to the database. Its
    publish setting is this switch, and its only admin the account named in it */
 const policy = vi.hoisted(() => ({ adminsOnly: false, admin: '' }))
-vi.mock('../server/workspaces.ts', async (original) => ({
-  ...(await original<typeof import('../server/workspaces.ts')>()),
+vi.mock('../server/workspaces/workspaces.ts', async (original) => ({
+  ...(await original<typeof import('../server/workspaces/workspaces.ts')>()),
   getWorkspace: (id: string) => ({ id, name: 'Team' }),
   /* the account these tests connect as is in every workspace here */
   isWorkspaceMember: (_id: string, userId: string | undefined) => userId === OWNER,
@@ -35,12 +21,12 @@ vi.mock('../server/workspaces.ts', async (original) => ({
     !policy.adminsOnly || userId === policy.admin,
 }))
 
-import { buildMcpServer } from '../server/mcp.ts'
-import { store } from '../server/store.ts'
-import { unpublishLibrary } from '../server/componentLibrary.ts'
+import { buildMcpServer } from '../server/agents/mcp.ts'
+import { store } from '../server/canvas/store.ts'
+import { unpublishLibrary } from '../server/canvas/components/componentLibrary.ts'
 
 /* The workspace library as an agent meets it: the same tools the resident
-   agent runs (server/componentTools.ts), over MCP. */
+   agent runs (server/agents/componentTools.ts), over MCP. */
 
 const OWNER = 'owner-1'
 const AGENT = { agent_name: 'Tester' }
@@ -313,6 +299,25 @@ describe('workspace library tools', () => {
       { canvas_id: landing.id, canvas_name: 'Landing', components: ['Card'] },
       { canvas_id: pricing.id, canvas_name: 'Pricing', components: ['Card'] },
     ])
+  })
+
+  it('says which canvases it has updated though somebody loses a change of the library meanwhile', async () => {
+    const workspace = createWorkspace('Team', OWNER)
+    const library = await workspaceCanvas('Design system', workspace.id)
+    await card(library.id)
+    await call('publish_library', { canvas_id: library.id })
+    const landing = await workspaceCanvas('Landing', workspace.id)
+    await call('import_component', { canvas_id: landing.id, source_canvas_id: library.id, component: 'Card' })
+    await call('update_component', { canvas_id: library.id, component: 'Card', find: 'Title', replace: 'Heading' })
+    await call('publish_library', { canvas_id: library.id })
+
+    const other = changeOnItsWay(library.id)
+    const done = call('update_library_everywhere', { canvas_id: library.id })
+    /* it has said so on the library, and waits for what is on its way there */
+    await vi.waitUntil(() => activityOf(library.id).some(({ message }) => message.startsWith('updated 1 canvas')))
+    await other.refuse()
+    expect(await done).toMatchObject({ isError: false, data: { canvases: [{ canvas_id: landing.id }] } })
+    vi.restoreAllMocks()
   })
 
   it('refuses to update everywhere from a canvas that has not published', async () => {

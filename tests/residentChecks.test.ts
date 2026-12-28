@@ -1,50 +1,32 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type Anthropic from '@anthropic-ai/sdk'
 import type { AgentTask } from '../shared/types.ts'
-import type { LocalHarnessRequest } from '../server/localAgentRuns.ts'
+import type { LocalHarnessRequest } from '../server/models/localAgentRuns.ts'
 import type { LocalAgentResult } from '../shared/localAgent.ts'
-import type { AgentTurnRequest } from '../server/agentModel.ts'
+import type { AgentTurnRequest } from '../server/models/agentModel.ts'
 
-/* What a resident run has to look at before it may finish (server/changeChecks.ts), on the
+/* What a resident run has to look at before it may finish (server/agents/changeChecks.ts), on the
    API path and on the Claude Plan's desktop harness, which learns it from tool results. */
 const mocks = vi.hoisted(() => ({ pickModel: vi.fn() }))
 
 /* access reads from the server's memory: there is no database here */
-vi.mock('../server/accessReads.ts', () => import('./memoryAccess.ts'))
-vi.mock('../server/agentFeedback.ts', () => ({ recordAgentFeedback: async () => ({ ok: true, id: 'report' }) }))
-vi.mock('../server/db/persist.ts', () => ({
-  readTasks: async () => ({ tasks: [], feedback: [] }),
-  refreshAssetRefs: () => {},
-  saveCanvas: () => {},
-  saveFrame: () => {},
-  saveFrameNow: async () => {},
-  saveFrameVersion: () => {},
-  deleteFrame: () => {},
-  saveComponent: () => {},
-  deleteComponent: () => {},
-  saveTask: () => {},
-  saveFeedback: () => {},
-  saveComment: () => {},
-  readComments: async () => [],
-  hasOpenAgentComments: async () => false,
-  saveActivity: () => {},
-  saveDecision: () => {},
-  saveProposal: () => {},
-}))
-vi.mock('../server/agentModel.ts', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../server/agentModel.ts')>()),
+vi.mock('../server/workspaces/accessReads.ts', () => import('./memoryAccess.ts'))
+vi.mock('../server/agents/agentFeedback.ts', () => ({ recordAgentFeedback: async () => ({ ok: true, id: 'report' }) }))
+vi.mock('../server/db/persist.ts', async () => (await import('./support/persistStandIn.ts')).persistStandIn())
+vi.mock('../server/models/agentModel.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../server/models/agentModel.ts')>()),
   pickModel: mocks.pickModel,
 }))
 
-const actions = await import('../server/actions.ts')
-const { store } = await import('../server/store.ts')
-const resident = await import('../server/resident.ts')
-const screenshot = await import('../server/screenshot.ts')
-const website = await import('../server/website.ts')
-const { WebsiteCaptureUnavailableError } = await import('../server/websiteAccess.ts')
-const propagation = await import('../server/propagation.ts')
-const { stillToCheck } = await import('../server/changeChecks.ts')
-const { instancesIn } = await import('../server/componentActions.ts')
+const actions = await import('../server/canvas/actions.ts')
+const { store } = await import('../server/canvas/store.ts')
+const resident = await import('../server/agents/resident.ts')
+const screenshot = await import('../server/render/screenshot.ts')
+const website = await import('../server/agents/website.ts')
+const { WebsiteCaptureUnavailableError } = await import('../server/imports/websiteAccess.ts')
+const propagation = await import('../server/canvas/frames/propagation.ts')
+const { stillToCheck } = await import('../server/agents/changeChecks.ts')
+const { instancesIn } = await import('../server/canvas/components/componentActions.ts')
 const { DEFAULT_ROLE_ID, roleName } = await import('../shared/agents.ts')
 
 type RunState = Parameters<typeof resident.execTool>[3]
@@ -172,7 +154,7 @@ it('reads agent instance IDs and one binding, refusing a mixed property edit wit
 })
 
 it('distinguishes component markers from text and URLs when inspecting a property', async () => {
-  const { inspectFrameInstances } = await import('../server/agentPropertyEdits.ts')
+  const { inspectFrameInstances } = await import('../server/canvas/frames/frameRead.ts')
   const frame = store.getFrame(bookedId)!
   const instance_id = instancesIn(frame)[0]!.instance_id
   const inspect = (html: string) => inspectFrameInstances({ ...frame, html }, { instance_id, property: 'label' })
@@ -180,41 +162,41 @@ it('distinguishes component markers from text and URLs when inspecting a propert
     const value = 'Try ' + marker + '=here'
     const label = frame.html.replace('>Add<', '>' + value + '<').replace('&quot;Add&quot;', '&quot;' + value + '&quot;')
     expect(label).not.toBe(frame.html)
-    expect(inspect(label)).toMatchObject({ binding: { instance_id, value } })
-    expect(inspect(frame.html + '<a href="/?' + marker + '=foo">Demo</a>')).toMatchObject({
+    expect(await inspect(label)).toMatchObject({ binding: { instance_id, value } })
+    expect(await inspect(frame.html + '<a href="/?' + marker + '=foo">Demo</a>')).toMatchObject({
       binding: { instance_id },
     })
-    expect(inspect(frame.html + '<template>' + value + '</template>')).toMatchObject({ binding: { instance_id } })
+    expect(await inspect(frame.html + '<template>' + value + '</template>')).toMatchObject({ binding: { instance_id } })
   }
   for (const marker of ['data-doop-overrides', 'data-doop-lost-use']) {
     const real = '<p ' + marker + ' = "real">Example</p>'
-    expect(inspect(frame.html + real).error).toBeTruthy()
-    expect(inspect(frame.html + '<template><template>' + real + '</template></template>').error).toBeTruthy()
+    expect((await inspect(frame.html + real)).error).toBeTruthy()
+    expect((await inspect(frame.html + '<template><template>' + real + '</template></template>')).error).toBeTruthy()
   }
   const inert = frame.html + '<template><p data-doop-instance="other" data-doop-id="abc123"></p></template>'
-  expect(inspect(inert).error).toBeTruthy()
-  expect(inspectFrameInstances({ ...frame, html: inert }, {})).toEqual(inspectFrameInstances(frame, {}))
+  expect((await inspect(inert)).error).toBeTruthy()
+  expect(await inspectFrameInstances({ ...frame, html: inert }, {})).toEqual(await inspectFrameInstances(frame, {}))
 })
 
 it('allows property inspection beside a main but refuses a placement inside it', async () => {
-  const { inspectFrameInstances } = await import('../server/agentPropertyEdits.ts')
+  const { inspectFrameInstances } = await import('../server/canvas/frames/frameRead.ts')
   const frame = store.getFrame(bookedId)!
   const { instance_id, component_id } = instancesIn(frame)[0]!
   const inspect = (html: string) => inspectFrameInstances({ ...frame, html }, { instance_id, property: 'label' })
   const main = `<section data-doop-component="${component_id}">Book</section>`
   for (const sibling of [main, '<template><template>' + main + '</template></template>']) {
-    expect(inspect(frame.html.replace('</body>', sibling + '</body>'))).toMatchObject({
+    expect(await inspect(frame.html.replace('</body>', sibling + '</body>'))).toMatchObject({
       binding: { instance_id, value: 'Add' },
     })
   }
   const inside = frame.html
     .replace('<body>', '<body><section data-doop-component="owner">')
     .replace('</body>', '</section></body>')
-  expect(inspect(inside)).toMatchObject({ error: 'Edit this placement through its main.' })
+  expect(await inspect(inside)).toMatchObject({ error: 'Edit this placement through its main.' })
 })
 
 it('requires one screenshot on the first acknowledged retry, even after a lost reply', async () => {
-  const writes = await import('../server/canvasWrites.ts')
+  const writes = await import('../server/canvas/canvasWrites.ts')
   const save = vi
     .spyOn(writes, 'runPropertyWrite')
     .mockResolvedValueOnce({ kind: 'pending' })

@@ -3,16 +3,7 @@ import type { AgentRole } from '../shared/agents.ts'
 import type { AgentTask, ElementComment } from '../shared/types.ts'
 
 /* the queue mirrors every write into Postgres; only what a run reads matters here */
-vi.mock('../server/db/persist.ts', () => ({
-  saveTask: () => {},
-  saveFeedback: () => {},
-  saveComment: () => {},
-  readComments: async () => [],
-  hasOpenAgentComments: async () => false,
-  saveActivity: () => {},
-  saveDecision: () => {},
-  saveProposal: () => {},
-}))
+vi.mock('../server/db/persist.ts', async () => (await import('./support/persistStandIn.ts')).persistStandIn())
 
 const body = (name: string) => `Follow the ${name} rules on every heading and label.`
 const row = (scope: string, handle: string) => ({
@@ -36,9 +27,9 @@ vi.mock('../server/db/index.ts', async (original) => ({
   },
 }))
 
-const actions = await import('../server/actions.ts')
-const { hydrateSkills } = await import('../server/skills.ts')
-const { requestedSkillsPrompt } = await import('../server/resident.ts')
+const actions = await import('../server/canvas/actions.ts')
+const { hydrateSkills } = await import('../server/workspaces/skills.ts')
+const { requestedSkillsPrompt } = await import('../server/agents/resident.ts')
 
 const CANVAS = 'canvas-1'
 const ours = { workspaceId: 'ours', ownerId: 'alice' }

@@ -1,3 +1,4 @@
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import { beforeEach, expect, it, vi } from 'vitest'
 import type { Canvas, Frame } from '../shared/types.ts'
 
@@ -8,33 +9,17 @@ const rig = vi.hoisted(() => ({
   /* the page list each page copy handed to its durable write */
   copiedLists: [] as string[][],
 }))
-vi.mock('../server/db/persist.ts', () => {
-  const noop = () => undefined
-  return {
-    deleteCanvas: noop,
-    dropFrameSaves: noop,
-    deleteFrame: noop,
-    deleteGuideline: noop,
-    deleteToken: noop,
-    deleteMember: noop,
-    deleteReference: noop,
-    saveCanvas: noop,
-    saveCanvasCopy: noop,
-    refreshAssetRefs: () => {},
-    saveFrame: (frame: Frame, immediate?: boolean) =>
-      rig.savedFrames.push({ id: frame.id, pageId: frame.pageId, immediate }),
-    saveGuideline: noop,
-    saveToken: noop,
-    savePageCopy: async (canvas: Canvas) => {
+vi.mock('../server/db/persist.ts', async () =>
+  (await import('./support/persistStandIn.ts')).persistStandIn({
+    saveFrame: (frame, immediate) => void rig.savedFrames.push({ id: frame.id, pageId: frame.pageId, immediate }),
+    savePageCopy: async (canvas) => {
       rig.copiedLists.push((canvas.pages ?? []).map((page) => page.name))
       rig.duringCopy?.()
     },
-    saveMember: noop,
-    saveReference: noop,
-  }
-})
-import { store } from '../server/store.ts'
-import { unloadHtml } from '../server/frameHtml.ts'
+  }),
+)
+import { store } from '../server/canvas/store.ts'
+import { unloadHtml } from '../server/canvas/frames/frameHtml.ts'
 import { canvasPages, pageFrames } from '../shared/pages.ts'
 import { MAX_GUIDES } from '../shared/guides.ts'
 
@@ -138,6 +123,23 @@ it('keeps a page copy within the guide limit when guides are added while it is w
   const copy = await store.duplicatePage(canvas.id, page!.id, 'alice')
   expect(copy!.guides).toHaveLength(5)
   expect(store.getCanvas(canvas.id)!.guides).toHaveLength(MAX_GUIDES)
+})
+
+it('stores a page renamed while a large page was copied under its new name', async () => {
+  const canvas = store.createCanvas('Rename race', 'alice')
+  const [page] = canvasPages(canvas)
+  store.setPages(canvas.id, [page!, { id: 'other-page', name: 'Other' }])
+  /* copied over several turns of the event loop */
+  const html = `<p>${'word '.repeat(20_000)}</p>`
+  for (let i = 0; i < 12; i++) store.createFrame(canvas.id, { name: `Large ${i}`, pageId: page!.id, html }, 'alice')
+  const copying = store.duplicatePage(canvas.id, page!.id, 'alice')
+  await nextTurn()
+  expect(rig.copiedLists).toEqual([])
+  store.setPages(canvas.id, [page!, { id: 'other-page', name: 'Renamed' }])
+  const copy = await copying
+  expect(rig.copiedLists).toEqual([[page!.name, copy!.page.name, 'Renamed']])
+  expect(copy!.pages.map(({ name }) => name)).toEqual([page!.name, copy!.page.name, 'Renamed'])
+  expect(copy!.frames).toHaveLength(12)
 })
 
 it('points a copied page’s prototype links and flow start at the copied frames', async () => {

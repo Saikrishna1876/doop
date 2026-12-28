@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { expect, inject } from 'vitest'
 import WebSocket from 'ws'
-import { withDefaultHeaders } from '../server/defaultHeaders.ts'
+import { withDefaultHeaders } from '../server/lib/defaultHeaders.ts'
 import { optionalEnv } from '../server/optionalEnv.ts'
 
 /**
@@ -46,13 +46,21 @@ export interface Server {
   /** Stops the server the way SIGTERM does (its debounced writes flushed) and resolves once the
    *  process is gone and, unless `keepData`, its data directory removed. */
   stop(opts?: { keepData?: boolean }): Promise<void>
+  /** Ends the server the way a crash does: at once, with nothing it still had to write written. Its
+   *  data directory stays, for startServer to reboot. */
+  kill(): Promise<void>
   /** Resolves once the writes the server's persistence has waiting have landed (a frame row on
    *  its debounce, a version, a component, a canvas row; persist.settleWrites): what a test
    *  awaits before it stops the server to read or reboot its database, instead of sleeping past
    *  the debounce. */
   settleWrites(): Promise<void>
-  /** Runs one SQL statement on the server's database and resolves with its rows: a test stands in
-   *  for someone changing the database by hand (POST /test/sql). */
+  /** Drops from memory what nobody is using, as the idle sweep does, and resolves with whether the
+   *  canvas named (every canvas, when none is) is gone. The next request reads it from storage:
+   *  what a test uses to check stored state, instead of a restart. Agents' presence ends too, and
+   *  the next edit starts a new entry in the design history (POST /test/drop-idle). */
+  dropIdle(canvasId?: string): Promise<boolean>
+  /** Runs one SQL statement on the server's database and resolves with its rows: a test looks at
+   *  what is stored, or stands in for someone changing it by hand (POST /test/sql). */
   sql(statement: string): Promise<Record<string, unknown>[]>
 }
 
@@ -193,10 +201,10 @@ export async function boot(
              would file every test run's tool calls and reactions as real ones */
         GLASSRAY_API_KEY: '',
         GLASSRAY_ENDPOINT: '',
-        /* a store write outside any write boundary is an error here (server/journal.ts),
+        /* a store write outside any write boundary is an error here (server/db/writes/journal.ts),
              so a path that escapes the all-or-nothing guarantee fails the test that takes it */
         DOOP_WRITE_BOUNDARY: 'throw',
-        /* and so is writing out a canvas of frames in one turn (server/writeOutGuard.ts) */
+        /* and so is writing out a canvas of frames in one turn (server/canvas/frames/writeOutGuard.ts) */
         DOOP_WRITE_OUT_GUARD: 'throw',
         /* POST /test/settle-writes, behind Server.settleWrites */
         DOOP_TEST_HOOKS: 'true',
@@ -224,10 +232,15 @@ export async function boot(
       if (Date.now() > deadline) throw new Error('server did not boot within 60s')
       await new Promise((r) => setTimeout(r, 50))
     }
-    return serverAt({ base, port, startupUrl, dataDir }, async ({ keepData } = {}) => {
+    const server = serverAt({ base, port, startupUrl, dataDir }, async ({ keepData } = {}) => {
       await stopProcess(proc, stopped)
       if (!keepData) removeDataDir(dataDir)
     })
+    server.kill = async () => {
+      proc.kill('SIGKILL')
+      await stopped
+    }
+    return server
   }
 }
 
@@ -237,10 +250,20 @@ function serverAt(address: ServerAddress, stop: Server['stop']): Server {
   return {
     ...address,
     stop,
+    kill: () => Promise.reject(new Error('a shared server cannot be killed: boot one with startServer()')),
     async settleWrites() {
       /* under the 30 s test timeout, so a write that never lands fails here, by name */
       const res = await fetch(`${base}/test/settle-writes`, { method: 'POST', signal: AbortSignal.timeout(25_000) })
       if (!res.ok) throw new Error(`settling the server's writes failed: ${res.status} ${await res.text()}`)
+    },
+    async dropIdle(canvasId?: string) {
+      const query = canvasId ? `?canvasId=${encodeURIComponent(canvasId)}` : ''
+      const res = await fetch(`${base}/test/drop-idle${query}`, {
+        method: 'POST',
+        signal: AbortSignal.timeout(25_000),
+      })
+      if (!res.ok) throw new Error(`dropping idle canvases failed: ${res.status} ${await res.text()}`)
+      return ((await res.json()) as { dropped: boolean }).dropped
     },
     async sql(statement: string) {
       const res = await fetch(`${base}/test/sql`, {

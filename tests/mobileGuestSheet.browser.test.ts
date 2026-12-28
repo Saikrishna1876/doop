@@ -2,7 +2,7 @@ import { symlinkSync } from 'node:fs'
 import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { Client, startServer, type Server } from './harness'
-import { findBrowserPath } from '../server/screenshot'
+import { findBrowserPath } from '../server/render/screenshot'
 import { browserRig, pagePerTest } from './browser'
 import { canvasFrame, openCanvasPage } from './canvasPageFixture'
 
@@ -54,7 +54,8 @@ describe.skipIf(!findBrowserPath())('shared canvas guest authentication', () => 
     await owner.signUp('owner@example.test', 'Owner')
     const canvas = await (await owner.post('/api/canvases', { name: 'Shared design' })).json()
     await owner.patch(`/api/canvases/${canvas.id}`, { linkAccess: 'view' })
-    await owner.post(`/api/canvases/${canvas.id}/frames`, { name: 'Hero' })
+    const html = '<!doctype html><html><body><h1>Shared headline</h1></body></html>'
+    await owner.post(`/api/canvases/${canvas.id}/frames`, { name: 'Hero', html })
     url = `${server.base}/c/${canvas.id}`
     const locked = await (await owner.post('/api/canvases', { name: 'Private design' })).json()
     await owner.post(`/api/canvases/${locked.id}/frames`, { name: 'Hero' })
@@ -70,6 +71,20 @@ describe.skipIf(!findBrowserPath())('shared canvas guest authentication', () => 
       `app-argument=doop://canvas/${url.split('/').pop()}?server=${encodeURIComponent(server.base)}`,
     )
   })
+
+  it('shows the frames signed out, read in batches', async () => {
+    const page = await pages.open()
+    const batch = page.waitForResponse((response) => response.url().includes('/frame-views?'))
+    await page.goto(url)
+    expect((await batch).status()).toBe(200)
+    /* the frame may be swapping its document in while it is asked */
+    const headline = async () => {
+      const frame = await (await page.$('iframe[data-doop-frame]'))?.contentFrame()
+      return frame?.$eval('h1', (heading) => heading.textContent).catch(() => undefined)
+    }
+    await expect.poll(headline, { timeout: 15_000 }).toBe('Shared headline')
+    expect(await page.$('input[autocomplete="email"]')).toBeNull()
+  }, 30_000)
 
   it("plays the prototype link signed out, and asks a private canvas's visitor to sign in", async () => {
     const page = await pages.open()

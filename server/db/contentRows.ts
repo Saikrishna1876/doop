@@ -3,8 +3,8 @@ import type { DesignToken } from '../../shared/designTokens.ts'
 import { frameRowFields, type FrameRowSource } from '../../shared/frameFields.ts'
 
 /* A frame, a component, one of its earlier revisions and a design token as rows of their
-   tables: what a save writes (server/db/persist.ts) and what moving a canvas back from its
-   actor writes (server/canvasMoves.ts). */
+   tables: what a save writes (server/db/writes/) and what moving a canvas back from its
+   actor writes (server/canvas/canvasMoves.ts). */
 
 /** A frame's row, with `html` as its HTML (at rest, or '' when the actor holds it). The
  *  fields follow shared/frameFields.ts `frameRowFields`, as an actor's own rows do. */

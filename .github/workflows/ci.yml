@@ -71,23 +71,21 @@ jobs:
       # would run Bun's own runner against the same files
       - run: bun run test -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}
 
+  # The tests that need the local actor runtime, which skip themselves in the shards above.
+  # The command finds them itself (scripts/actorTests.ts). The browser tests get a runner of their
+  # own: beside them the longest file, canvasActors.server.test.ts, took a fifth longer.
   test-actors:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [browser, '!browser']
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/chrome
       - run: bun run actors:check
-      - run: >-
-          bun run test:actors --
-          tests/canvasActors.server.test.ts
-          tests/actorHost.test.ts
-          tests/actorRenderedFrames.test.ts
-          tests/actorPreparedWrite.test.ts
-          tests/actorWriter.test.ts
-          tests/actorWriteStore.test.ts
-          tests/frameReadBudget.test.ts
-          tests/componentThumbnails.server.test.ts
+      - run: bun run test:actors -- --project '${{ matrix.project }}'
 
   # One status that stands for every shard, so a required check or a merge
   # queue names "tests" rather than each "test (N)"; renumbering the matrix

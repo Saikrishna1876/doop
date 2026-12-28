@@ -6,58 +6,118 @@ page: [INDEX.md](INDEX.md).
 
 ## Canvas writes
 
-- `server/actions.ts` is the public entry point. It lists the exports by module. Within `server/actions/`,
+- `server/canvas/actions.ts` is the public entry point. It lists the exports by module. Within `server/canvas/actions/`,
   import helpers directly from the module that owns them to avoid a cycle through the entry point.
   `effects.ts` handles commit and rollback for the action modules. For a frame edit, start in `frames.ts`.
   `versions.ts` groups edits into versions, `restore.ts` restores them, `streams.ts` handles incoming chunks,
   and `playback.ts` controls what viewers see while a frame is being written.
 
-- Write boundary (`server/journal.ts`): every operation is one transaction over the in-memory
+- Write boundary (`server/db/writes/journal.ts`): every operation is one transaction over the in-memory
   state. `runOperation` opens it (an MCP tool call, detached from its HTTP request; a resident tool
   call; one frame of the propagation queue; an idle stream's settling), and the HTTP middleware
   opens one per request, committed as the response starts and undone by `undoRequest` when the
   handler threw. A write changes memory at once and records its undo (`recordUndo`); everything that
-  leaves the process waits for the commit in order (`afterCommit`: `persist.*` rows, room
-  broadcasts, activity, frame versions, canvas events, thumbnail purges, `propagation.enqueue` /
-  `resumeFrame`, kicks to the resident agents), and `postCommit` runs follow-up work as a
-  transaction of its own. A throw, a `WorkBudgetError` above all, undoes in reverse and drops the
-  queue. Inside an open transaction `transaction` / `atomic` is a savepoint; the frame, token and
-  component actions are `atomic`, so one called outside any operation (a job, a timer) is still
-  all-or-nothing. `checkpoint()` is a sub-commit, for partial progress that is meant to stay
-  (a pulled component of an import, each canvas of
-  `update_library_everywhere`) and before an await that depends on committed work (the element-id
-  stamp's durable write). No isolation: an undo restores only what is still its own write (a
-  frame's `updatedAt`, a definition's identity). Presence touches are never queued.
-  `store.duplicateCanvas` / `duplicatePage` are durable first and not undone (a page copy of a canvas
-  kept in an actor is the actor's commit instead: actor-writes.md). Every store write
+  leaves the process waits for the commit: its rows (`storeRow`), which are stored first (next entry), then, in
+  order, what `afterCommit` queued (frame versions, thumbnail purges, `propagation.enqueue` / `resumeFrame`, kicks
+  to the resident agents) and what `atCommit` did, for effects that depend on a record (room broadcasts and canvas
+  events, through `atCommitOn`; saves and deletions of frames and components). `postCommit` runs follow-up work as a
+  transaction of its own. A throw, a `WorkBudgetError` above all, undoes in reverse and drops the queue. Inside an open transaction `transaction` / `atomic` is a savepoint; the frame, token
+  and component actions are `atomic`, so one called outside any operation (a job, a timer) is still
+  all-or-nothing. `await checkpoint()` is a sub-commit, for partial progress that is meant to stay
+  (a pulled component of an import). No isolation: an undo takes back only its own change (`rememberFields`,
+  `server/canvas/ownChange.ts`): field by field, and lists item by item, it leaves what someone else has written since.
+  Presence touches are never queued.
+  `store.duplicateCanvas` / `duplicatePage` are durable first and not undone (`stand`, next entry; a page copy of a
+  canvas kept in an actor is the actor's commit instead: actor-writes.md). Every store write and every `storeRow`
   calls `requireBoundary`: outside a transaction and not marked with `outsideOperation(reason, …)`
   it does what `DOOP_WRITE_BOUNDARY` says (`warn` in development, `throw` in the integration
   harness, `off` in production). Tests: `journal.test.ts`, `storeJournal.test.ts`, the
   fault-injection sweep `workBudgetCommit.test.ts` (memory, a modelled database and a viewer's
   replayed copy, for every write operation) and `writeBoundary.server.test.ts` (the real server: a
   refused write leaves the canvas's rows as they were, one that lands survives a reboot).
-- Background row writes (`queueRowWrite` in `server/db/writes/rowQueue.ts`): memory changes first and the row
-  follows after the commit, awaited by nobody. Canvas rows, members, comments, activity, tasks,
-  feedback, guidelines and their versions, tokens, library components, design memory and a canvas's
-  deletion go through one queue keyed by table and row: a row's writes run one at a time
-  in the order they were made, and a write that fails is tried again after 0.5, 5 and 30 s (a
-  shutdown cuts the waits short) before the row's next write runs, so a retry never lands over a
-  newer state. Each write carries its row as committed when it was queued, and a retry
-  is the same write again (an insert of a fixed id does nothing on conflict). A canvas delete waits
-  for every queued write of the canvas first. A write its caller awaits (a page copy, `saveCommentNow`)
-  runs in its row's order too (`inRowOrder`), once, its failure the caller's. A frame's page
-  repair, its delete and its asset refs are not retried: a frame's own saves are outside this queue,
-  so a late retry could undo a newer one. Component rows
-  have their own queue (`componentQueue.ts`, only the latest state waits, same retries).
-  Frame versions serialize by frame in `versionQueue.ts`. Frames use `frameQueue.ts` for debounce and the
-  idle sweep's retry (`retryFrameWrite`). Every failed try is counted by table, and the writes that
-  failed their last try (now only in memory) apart, on `/healthz/store` under `writeFailures`
-  (`{ canvases: { failed, gaveUp } }`); each is logged as `[db] <table> write failed`. Tests:
-  `persistShutdown.test.ts`, `componentPersistOrder.test.ts`.
-- Canvas writes (`server/canvasWrites.ts`): a frame's
-  HTML and metadata are written through one entry, `runCanvasWrite(canvasId, command)`, which first takes
-  every U+0000 out of the command's strings (`shared/nulBytes.ts`: Postgres stores none, so a frame holding
-  one failed every save and was lost at the next restart). It is a typed
+- Commits (`server/db/writes/commitQueue.ts`): the rows an operation changed are in Postgres before its caller is answered and
+  before the room hears of it. Those are the canvas's own row, comments, activity, tasks, feedback, guidelines and
+  their versions, tokens, library components, decisions and proposals. The commit puts each as it is by then into one
+  `RowBatch` (`server/db/writes/rowBatch.ts`), a single statement: all of them land or none, and no transaction is
+  held open (PGlite has one connection). The HTTP middleware holds the response back meanwhile
+  (`startWhenStored` in `server/http/middleware/operation.ts`); a `transaction` of async work resolves after it.
+  - Order: the commits on a canvas go one at a time, in the order they were made, so two changes of a row, and what
+    the room hears of them, stay in order. A write of its rows that is awaited by itself (a page copy) takes its turn
+    among them (`inCanvasOrder`).
+  - What is said is as of the commit too: memory goes on changing while the rows are on their way, by operations that
+    may yet be undone and otherwise tell of it with their own commit. A room message or a canvas event carries its
+    records as they were (`asItStands` in `server/canvas/actions/effects.ts`; a frame's HTML goes along as it is held,
+    neither copied nor written out), and whether a frame or component still is to be saved or deleted is decided then
+    (`atCommit`). Only presence and the settings an actor canvas is sent are of the moment they leave.
+  - When Postgres does not take a commit, nothing is sent again. The operation is undone, and so is every change
+    made on its canvases since, whose operations fail with it. Each caller is told: `NotSaved` (the entry on `mustSave`
+    below), or, only the one whose rows they are, `WriteRefusedError` (422) for a value or a reference Postgres does
+    not take (SQLSTATE classes 22 and 23). All of the request was undone, so its 503
+    has a `Retry-After: 1` (`resend`): the editor sends a design write again by itself (`sendWhileBusy` in
+    `src/lib/api.ts`), and shows the failure of any other. A person who joined, or a read answered, in between keeps
+    seeing the change until the next load. What an operation stored by itself on the way (a new canvas's
+    row, an access change) stays. A canvas's own row is stored with what an operation still at work has changed of it (its
+    name, pages, guides): when that one is undone, the row keeps this until the next change stored there. If the canvas
+    is loaded again before that, memory has it too, and it stays.
+  - What an answer rests on: an operation that changes nothing because "it is already so", or that refuses because of
+    what it finds, has read changes that may be undone. `restOn(canvasId)` makes its end wait for the commits on their
+    way there and fail with them; one that changed nothing also fails when a commit there was undone while it was at
+    work. Every request with more than view access to a canvas (`checkRole`), every tool call that can write and every
+    change of the tasks (`onTasks`) rests on its canvas; a read does not. An operation fails too when an earlier
+    part of it (`checkpoint()`) was undone.
+  - It is undone or failed for others' changes only when nothing it was asked for stays, or whoever asked would do it a
+    second time. That stays once a checkpoint of it is stored, once it is stored at once (`keep()` before the write: an
+    invitation, link access, a copy, an uploaded or generated picture; or as soon as it is known to be stored: a guarded
+    property edit), or once it is stored elsewhere. The operation's rows are then stored as they are without the changes
+    that were undone. Whatever else it writes at once does not count and needs no call (the pictures in a frame it
+    saves, a token renewed, a task charged): nobody sees that when the rest is undone, and to be told "done" would lose
+    the rest unheard. An operation that was undone already writes nothing at once (`onWrite` in
+    `server/db/writes/lifecycle.ts`).
+  - What is stored elsewhere stands: a page copy, a guarded property edit, a write on an actor, a card, a canvas's
+    deletion. The operation calls `stand()` before it sends it, which refuses one that was undone already, and is not
+    undone for its own rows either: the ones Postgres does not take are kept and stored later (`owe`), without the ones
+    a later commit has newer.
+  - Work nobody waits for (a job, a timer, the propagation queue) goes through `unattended` or `untilStored`: when it is
+    not stored it is done over from the start after 0.5 and 5 s and then every 30 s, for up to an hour. At a shutdown it
+    gets one last try. After that it is logged and left undone. Top-level work
+    that is not a promise is answered at once; a commit of it that fails is undone and logged.
+  - A commit on a canvas waits for those before it, so none may wait for ever: the time limits are in
+    [operations.md](operations.md) (Database pool). When a statement gets no answer (a lost connection), whether it
+    landed is unknown, so the batch is sent once more on another connection: the same rows again, which changes nothing
+    if they are there. The first one cannot land any more by then.
+  - Text: Postgres holds no U+0000, and its jsonb no half of a surrogate pair. `storable` (`shared/storableText.ts`)
+    takes the one out and puts U+FFFD for the other, in every JSON body before a route sees it (`storableBody`,
+    `server/http/http.ts`), in every canvas command, and in every row as it is stored.
+  - Deleting a canvas (`actions.deleteCanvas`) is an operation of its own. The canvas leaves memory first and is not
+    read again (`CanvasLifecycle.noteDeleted`), then the commit deletes every row it has (`deleteCanvasRows`), in one
+    transaction and in the order other transactions take those rows. A background sweep deletes what a frame, version
+    or component write on its way put back.
+
+  Failed commits are counted as `operations` on `/healthz/store` under `writeFailures`. Tests: `commitQueue.test.ts`,
+  `rowBatch.test.ts`, `ownChange.fast.test.ts`, `storeJournal.test.ts`, `requestOperation.test.ts`,
+  `refusedCommit.test.ts` (requests that overlap one that is refused), and `writeBoundary.server.test.ts` (a refused
+  row, a killed server, two quick changes, a canvas deleted while it is worked on).
+
+- Background writes: frames, frame versions and components are written behind the answer, each through a queue of
+  its own in `server/db/writes/`. Frames use `frameQueue.ts` for debounce and the idle sweep's retry
+  (`retryFrameWrite`). Frame versions serialize by frame in `versionQueue.ts`. In `componentQueue.ts` only a
+  component's latest state waits, and a write that fails is tried again after 0.5, 5 and 30 s (a shutdown cuts the
+  waits short). A frame's page repair, its delete and its asset refs are not retried: a late retry could undo a
+  newer save. Every failed try is counted by table on `/healthz/store` under `writeFailures`
+  (`{ components: { failed, gaveUp } }`), and the writes that failed their last try (now only in memory) apart.
+  Tests: `persistShutdown.test.ts`, `componentPersistOrder.test.ts`.
+- Writes stored before they are answered (`mustSave(where, write)` in `server/db/writes/notSaved.ts`): resolves once Postgres has
+  the write, and only then does the caller change memory and tell the room. One that fails is reported under `where`
+  and rejects with `NotSaved` ("Couldn't save that change. Try again."): over REST a 503 with `code: 'not_saved'` (the
+  `notSaved` handler in `server/http/middleware/errors.ts`, import routes included; no `Retry-After`, which would make the
+  browser send it again), to an agent the same sentence as its tool call's error, over MCP and in a Doop Agent run. A
+  job does its work over, as after any `RetryLaterError`. The write comes last in its operation: the journal undoes
+  memory, not a stored row. Shutdown and `settleWrites` wait for it.
+  Billing and the names of folders and groups use it, and access writes through `accessWrite`, whose
+  `AccessNotSaved` keeps the code `access_not_saved` ([accounts-and-billing.md](accounts-and-billing.md)).
+  Tests: `notSaved.test.ts`, `routeRejections.test.ts`, `sharedToolHandlers.test.ts`.
+- Canvas writes (`server/canvas/canvasWrites.ts`): a frame's
+  HTML and metadata are written through one entry, `runCanvasWrite(canvasId, command)`. It is a typed
   command carrying intent (`create-frame`, `write-frame`, `edit-frame-html` with its find and
   replace, `frame-meta`, `restack-frames`, `set-approval`, `agent-approval`, `delete-frame`,
   `restore-version`, `stamp-element-id`, `copy-page` (a page with its frames, from
@@ -69,12 +129,12 @@ page: [INDEX.md](INDEX.md).
   command carries its surface (`inline: 'mcp' | 'resident'`) and the host checks the HTML it adds
   for inline data against the frame as the host holds it, by that surface's rule (`heldForms` for
   MCP, read lazily; stored HTML for the resident; a chunk joined to its stream's tail).
-  For browser and import documents, `server/frameAssets.ts` turns new inline images and fonts
+  For browser and import documents, `server/canvas/frames/frameAssets.ts` turns new inline images and fonts
   into hosted URLs before dispatch to either host. Local browser uploads wait in the same
   per-frame queue as other saves. All streams check for inline data.
   Contract for every host: always a promise, a failure only its rejection, awaited
   inside an operation that awaits (Express 5 forwards rejected REST handlers to
-  `undoRequest` in `server/middleware/errors.ts`; MCP and resident tool calls), so a
+  `undoRequest` in `server/http/middleware/errors.ts`; MCP and resident tool calls), so a
   rejection undoes the operation. The entry refuses a frame on another canvas than `canvasId`
   (`CanvasMismatchError`) and enforces a command's `ifUpdatedAt` as it writes
   (`FrameVersionConflict`, answered over REST as the 409 `requireFrame` gives). A canvas kept in an
@@ -84,14 +144,14 @@ page: [INDEX.md](INDEX.md).
   version restore, `/element-id`, stream chunks (MCP, REST, the welcome demo)
   and idle settling. `wireCanvasWrites()`, called once at boot by `server/wiring.ts`, installs the
   actor canvas hooks and the idle stream settler (`settleIdleStreams`). The server starts the playback timer
-  in `server/actions/playback.ts` through `startBackgroundJobs`. The timer reports a missing settler when it finds
+  in `server/canvas/actions/playback.ts` through `startBackgroundJobs`. The timer reports a missing settler when it finds
   idle streams. A stream is settled only while it is
   still the one found idle (`lastActivity`); one whose settling fails for anything but its work
   budget is tried 3 times (`SETTLE_ATTEMPTS`, 1 s then 5 s apart), its error logged once, then
   closed unsettled, as a budget refusal is; a pass never rejects. Tokens from REST, MCP and the resident go through it. Component definitions
   go through it too (`create-component` from markup or an element, `create-components`, each
   entry its own unit, `update-component`, `delete-component`, `restore-component`,
-  `restore-component-version`), from REST, MCP and the resident (`server/componentTools.ts`); each
+  `restore-component-version`), from REST, MCP and the resident (`server/agents/componentTools.ts`); each
   can answer a `view` (catalog entry and touched frames, read in the write's own step) when it
   asks (`view: true`: the agent tools; REST never asks, and pays nothing for it), and reuse notes
   are read where they always were. Instances go through it too (`insert-instance`, `change-instances`,
@@ -111,19 +171,19 @@ page: [INDEX.md](INDEX.md).
   `import_webpage`, the PostHog pull,
   `/ingest`), a write's rejection is marked (`isImportWriteFailure`) so the import's own catch
   passes it on. The GitHub review round fetches inside its catch and writes outside it. Comment anchoring stamps through
-  `stamp-element-id` (a new or moved comment, and a charged task is given back when the comment is not posted, `server/chargedWork.ts`). The boot
+  `stamp-element-id` (a new or moved comment, and a charged task is given back when the comment is not posted, `server/workspaces/chargedWork.ts`). The boot
   backfill uses `stamp-element-ids` (`actions.stampElementIds`: every stamp of a frame in one
   annotation write, nothing for a frame mid-stream), one operation per frame, then stores the
-  row before the comments name the ids. `server/actions/annotations.ts` loads `canvasWrites.ts`
+  row before the comments name the ids. `server/canvas/actions/annotations.ts` loads `canvasWrites.ts`
   dynamically when it needs to write. The seed canvas at first boot
   stays a direct `store` write.
   The workspace library goes through it too: `import-component` (from a workspace library,
   linked, or a copy from any canvas the caller checked it may read), `sync-component` and
   `sync-library-updates` (one, or every waiting pull all or none; the caller's read check rides
   along as `readable`, `readableSources`), `pull-library` (one per canvas from
-  `updateLibraryConsumers`, now in `server/libraryUpdates.ts`, which commits each with
-  `checkpoint()` before the next, as before the entry; once a pull was committed, a refusal or a
-  spent budget anywhere in a canvas's step (its load, its pull, the wait for its frames) stops the
+  `updateLibraryConsumers` in `server/canvas/components/libraryUpdates.ts`, each an operation of its own, stored
+  before the next; once a pull was committed, a refusal, a spent budget or a pull that was not stored
+  anywhere in a canvas's step (its load, its pull, the wait for its frames) stops the
   walk and is reported in `skipped`, the canvases not reached that still use the library as
   `not_reached`; anything else is logged and fails the call) and `carry-library-tokens` (the
   tokens of components a frame write took up, sent once that write lands through
@@ -135,19 +195,19 @@ page: [INDEX.md](INDEX.md).
   (`checkpoint()`). Publishing writes the library's publication, not
   a canvas, and is not routed.
   The background queue's frames go through it too (`propagate-frame`, `detach-frame`):
-  `server/propagation.ts` sends each frame's turn through the routes `canvasWrites.ts` sets
+  `server/canvas/frames/propagation.ts` sends each frame's turn through the routes `canvasWrites.ts` sets
   as it loads (`routeFrameTask`; unrouted, as in a test of the actions alone, the task's own
   handler does it). Each turn is its own operation, and each canvas has at most one turn in
   flight while the others take theirs. For a locally stored canvas, a frame or changed template
-  of at least 32,768 UTF-16 code units goes to one reusable worker (`server/propagationThread.ts`).
-  Whole documents and find-and-replace edits go through `server/frameEdit.ts` (`saveWithWorker`,
+  of at least 32,768 UTF-16 code units goes to one reusable worker (`server/canvas/frames/propagationThread.ts`).
+  Whole documents and find-and-replace edits go through `server/canvas/frames/frameEdit.ts` (`saveWithWorker`,
   `createWithWorker`, `editWithWorker`), whoever sends them: a person's editor, an agent, the API, an import or
   the design sync. A small one is prepared on the request thread. A large one (the frame, the document or the edit
   at least 32,768 UTF-16 code units, counting what the document's component references stand for) is prepared
   there only from what it changes, where the frame has a map (Frame maps, [frame-storage.md](frame-storage.md))
-  and both texts the map compares are in memory (`mapAtHand`, `server/frameMaps.ts`). Anything else goes to a
-  worker through `changeFrames` (`server/frameChange/change.ts`), the one way a change that takes heavy work on
-  frame HTML is made: read what it depends on, work it out in a job (`server/frameChange/jobs.ts`), check that the
+  and both texts the map compares are in memory (`mapAtHand`, `server/canvas/frames/frameMaps.ts`). Anything else goes to a
+  worker through `changeFrames` (`server/canvas/frames/frameChange/change.ts`), the one way a change that takes heavy work on
+  frame HTML is made: read what it depends on, work it out in a job (`server/canvas/frames/frameChange/jobs.ts`), check that the
   frame, definitions and supplies still stand, commit. If they changed, it works the change out again, three times
   at most, and never on the request thread; then it throws `CanvasBusyError` with nothing written. Every
   `RetryLaterError` is a 503 with `Retry-After` over HTTP (code `busy` on the agent API) and an error message to
@@ -157,35 +217,54 @@ page: [INDEX.md](INDEX.md).
   of overwriting them. Tests in `busySaves.test.ts`.
   The job matches, checks inline data, refuses an open `<doop-use>` from an agent and prepares the write. What
   it lacks it asks for (`needs`) and is run again with: components from the workspace library, and whether a main
-  still stands in another frame, read from that frame's own text (`holdsMain`, `server/storedText.ts`).
-  A stream into a large frame takes the same way (`server/frameStream.ts`, job `server/frameChange/streamFrame.ts`):
+  still stands in another frame, read from that frame's own text (`holdsMain`, `server/canvas/frames/storedText.ts`).
+  A stream into a large frame takes the same way (`server/canvas/frames/frameStream.ts`, job `server/canvas/frames/frameChange/streamFrame.ts`):
   each chunk, the last one and the settling of an idle stream are worked out in the job by the rules of
   `shared/streamCommands.ts`, and filed by `actions.commitStreamStep`; the small ones are worked out on the request
   thread. A chunk that is refused, or answered busy, leaves the stream open for the same chunk to come again
   (`chunkComesAgain`). A chunk that arrives while its idle stream settles waits for that.
   Restoring a version of a large frame, or a large version, and showing one before it is restored are jobs too
-  (`server/frameRestore.ts`, `server/frameChange/restoreFrame.ts`; tests in `restoreVersions.test.ts`).
-  An element's id is stamped into a large frame, or looked for in one, by a job too (`server/actions/annotations.ts`,
-  `server/frameElement.ts`, `server/frameChange/stampElement.ts`): for a comment, a link to an element, a layer export
+  (`server/canvas/frames/frameRestore.ts`, `server/canvas/frames/frameChange/restoreFrame.ts`; tests in `restoreVersions.test.ts`).
+  Instances placed in a large frame, changed there, or cut loose from their component are jobs too
+  (`server/canvas/frames/frameInstances.ts`, `server/canvas/frames/frameChange/changeInstances.ts`): they run the command of
+  `shared/componentCommands.ts` on the job's copy of the canvas. A frame whose turn in the detach queue was overtaken
+  by another write has its turn again later. Tests in `frameInstances.test.ts`.
+  A guarded property edit of a large frame (a property, a part, a detach or a slot reset in the editor) has its own
+  transaction (`commitServerPropertyEdit`). Two jobs run before that takes its locks (`server/canvas/frames/frameChange/editProperty.ts`):
+  one works out the change to the source, and one the frame's new HTML where the frame's map cannot place the change.
+  A component made of large markup or of an element of a large frame, and one changed, put back to a revision or
+  brought back while its main is in a large frame, are jobs too (`server/canvas/frames/frameComponents.ts`,
+  `server/canvas/frames/frameChange/changeComponent.ts`). The command runs on the job's copy of the canvas over a host that notes
+  down what it does, in order (`Effect`); the commit does the same on the live store. `create-components` still runs
+  on the main thread. Tests in `frameComponents.test.ts`.
+  A command that names an element by its place in the document (`body > p:nth-of-type(2)`) is refused once the frame's
+  document has changed since it was submitted, in the queue or on the worker (`onlyInPlace`,
+  `server/canvas/frames/frameChange/place.ts`). The editor first waits for its own saves of the frame (`whenFrameSaved`).
+  An element's id is stamped into a large frame, or looked for in one, by a job too (`server/canvas/actions/annotations.ts`,
+  `server/canvas/frames/frameElement.ts`, `server/canvas/frames/frameChange/stampElement.ts`): for a comment, a link to an element, a layer export
   and the boot backfill, which sends a large frame's comments a few at a time. A job that had to write the frame out
   answers its HTML as `prior`, and `changeFrames` keeps it for whoever reads the frame next.
-  Jobs that prepare a document share one private copy of the canvas (`server/frameChange/canvasCopy.ts`) and one
-  way to answer what it lacks (`answers.ts`); `size.ts` says which frames are large.
+  A job that reads the frame alone is not worked out again when the rest of the canvas changes (`frameAlone`), and a
+  frame that lets go of its HTML for its source keeps its version (`setRenderedHtml`, `server/canvas/frames/frameHtml.ts`).
+  Jobs that prepare a document share one private copy of the canvas (`server/canvas/frames/frameChange/canvasCopy.ts`) and one
+  way to answer what it lacks (`answers.ts`); `size.ts` says which frames are large. A refusal made in a job
+  (`ComponentError`, `WriteRefusedError`) reaches the caller as the same error (`REFUSALS`,
+  `server/canvas/frames/workerOperation.ts`).
   Local browser saves (frame PATCH with HTML, marked `browser` on `write-frame`) have a separate worker, so a
   burst of agent saves cannot delay typing. The writes of a frame's HTML land in the order they came
-  (`server/frameChange/order.ts`): a small edit, a stream's chunk or an inserted instance waits for the whole save
+  (`server/canvas/frames/frameChange/order.ts`): a small edit, a stream's chunk or an inserted instance waits for the whole save
   before it, and starts a turn of the event loop later, so a save is answered with its own version. A versioned
   save checks its version again after waiting. A browser save overtaken by another writer gets a conflict, even
   without a requested version; an agent's or an import's without one overwrites what is there. The server checks
   the destination page and commits the HTML and metadata together.
-  Agents' whole documents are saved by `saveDocument` and `createDocument` (`server/agentDocuments.ts`) for the
-  agent API, MCP and the Doop Agent. They answer the frame and a promise of its review (`server/frameReview.ts`):
+  Agents' whole documents are saved by `saveDocument` and `createDocument` (`server/agents/agentDocuments.ts`) for the
+  agent API, MCP and the Doop Agent. They answer the frame and a promise of its review (`server/agents/frameReview.ts`):
   what it should have reused, and whether it reads back as it was sent. A large frame is reviewed on the worker
   too, after the save, which a failed review leaves standing.
   The workers report parse costs to the same operation. Only the server saves revisions, records issues,
   updates history and tells the room. Tests include `canvasWrites.test.ts`, `largeFrameSaves.server.test.ts` and
   `frameMutations.server.test.ts`.
-  Local propagation, browser saves, all other saves and actor rendering each have a separate Piscina pool (`server/frameThread.ts`)
+  Local propagation, browser saves, all other saves and actor rendering each have a separate Piscina pool (`server/canvas/frames/frameThread.ts`)
   with at most one thread. Each queue submits one job at a time so the deadline starts at dispatch.
   The propagation worker prepares the frame and compares the stored forms on a private copy. A library
   lookup or a read of another main's frame sends its preparation back to the live store. Only
@@ -204,7 +283,7 @@ page: [INDEX.md](INDEX.md).
   dry run (`shared/frameCommands.ts`: what the canvas supplies, `withCanvasSupplies`, which
   `withCanvasFaces` calls; the forms an edit matches, `editInForms`; `heldText`; and
   `prepareFrameDocument` in `shared/framePipeline.ts`, which `actions.prepareWrite` calls), as are the
-  inline-data detection (`shared/inlineData.ts`; the wording per surface stays in `server/inlineData.ts`,
+  inline-data detection (`shared/inlineData.ts`; the wording per surface stays in `server/canvas/frames/inlineData.ts`,
   `describeInlineData`) and escaped-markup repair (`shared/escapedHtml.ts`). The local host keeps its own
   sequencing of the commands (its actions write everything else a write does in the same step); the
   actor's is `runFrameCommand`, held to it by `tests/actorCommands.test.ts`. Both stores apply the same
@@ -218,8 +297,8 @@ page: [INDEX.md](INDEX.md).
   `setTokensIn` / `setTokenThemesIn` (`shared/tokenCommands.ts`: every check, renames, `restyledHtml` for a
   frame, the same composition every write uses: `composeWithSupplies`, `storedForm`, `sameSource`) over the
   server store, and add the room, activity and touch; only the store's token mutations
-  (`server/store.ts` and `ActorTokenStore`) are two copies, held together by `tests/actorTokenCommands.test.ts`.
-  For a large local restyle, `server/tokenRestyle.ts` runs the command against private token data first.
+  (`server/canvas/store.ts` and `ActorTokenStore`) are two copies, held together by `tests/actorTokenCommands.test.ts`.
+  For a large local restyle, `server/canvas/components/tokenRestyle.ts` runs the command against private token data first.
   A Piscina worker computes the frame changes in batches. The server checks definitions and supplies again
   and applies the command synchronously. It uses each result only for the exact input HTML, defers open
   streams as usual and charges worker time to the same restyle budget. Ordinary lean value changes that

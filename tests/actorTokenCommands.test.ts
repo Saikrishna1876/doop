@@ -2,7 +2,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { ComponentDef } from '../shared/components.ts'
 import type { CustomFont } from '../shared/fonts.ts'
 import type { TokenCommand, TokenCommandOutcome, TokenRename } from '../shared/tokenCommands.ts'
-import type { ActivityItem, Actor, Frame } from '../shared/types.ts'
+import type { Actor, Frame } from '../shared/types.ts'
 import { frameRowOf, insertFrameRow, type SqlDatabase } from '../actors/actor-db/rows.ts'
 import { ActorDefinitions } from '../actors/actorDefinitions.ts'
 import { ActorTokenStore } from '../actors/actorTokenStore.ts'
@@ -12,22 +12,11 @@ import { DOOP_ATTR } from '../shared/doopAttrs.ts'
 
 /* the activity lines the server writes: how many frames a token write restyled is in them */
 const activity = vi.hoisted(() => [] as string[])
-vi.mock('../server/db/persist.ts', () => ({
-  saveTask: () => {},
-  saveActivity: (_canvasId: string, item: ActivityItem) => void activity.push(item.message),
-  saveCanvas: () => {},
-  refreshAssetRefs: () => {},
-  saveFrame: () => {},
-  saveFrameNow: async () => {},
-  saveFrameVersion: () => {},
-  deleteFrame: () => {},
-  frameWritePending: () => false,
-  componentWritePending: () => false,
-  saveToken: () => {},
-  deleteToken: () => {},
-  saveComponent: () => {},
-  deleteComponent: () => {},
-}))
+vi.mock('../server/db/persist.ts', async () =>
+  (await import('./support/persistStandIn.ts')).persistStandIn({
+    saveActivity: (_rows, _canvasId, item) => void activity.push(item.message),
+  }),
+)
 /* a library font named only through a font token: a frame gets its face once the token is there */
 const FONTS = vi.hoisted((): CustomFont[] => [
   {
@@ -42,21 +31,21 @@ const FONTS = vi.hoisted((): CustomFont[] => [
     createdAt: 1,
   },
 ])
-vi.mock('../server/fonts.ts', () => ({ fontsForCanvas: () => FONTS }))
+vi.mock('../server/assets/fonts.ts', () => ({ fontsForCanvas: () => FONTS }))
 
-const actions = await import('../server/actions.ts')
-const { store } = await import('../server/store.ts')
-const propagation = await import('../server/propagation.ts')
-const { runCanvasWrite } = await import('../server/canvasWrites.ts')
-const { createComponentFromHtml } = await import('../server/componentActions.ts')
-const { restingHtml } = await import('../server/frameRest.ts')
-const { dryRunSettingsFor } = await import('../server/actorDryRun.ts')
+const actions = await import('../server/canvas/actions.ts')
+const { store } = await import('../server/canvas/store.ts')
+const propagation = await import('../server/canvas/frames/propagation.ts')
+const { runCanvasWrite } = await import('../server/canvas/canvasWrites.ts')
+const { createComponentFromHtml } = await import('../server/canvas/components/componentActions.ts')
+const { restingHtml } = await import('../server/canvas/frames/frameRest.ts')
+const { dryRunSettingsFor } = await import('../server/canvas/actor/actorDryRun.ts')
 const { normalizeFrameFields } = await import('../shared/frameFields.ts')
 const { checkTokenCommand, mayRestyle, restyledHtml, restylesNoFrame, runTokenCommand } =
   await import('../shared/tokenCommands.ts')
 const { InvalidCommandError, checkCommandObject } = await import('../shared/frameCommands.ts')
 const { checkDryRun } = await import('../actors/actorCommandStore.ts')
-const { canvasSupplies } = await import('../server/canvasFaces.ts')
+const { canvasSupplies } = await import('../server/canvas/frames/canvasFaces.ts')
 const { lostUsePlaceholder } = await import('../shared/componentEngine.ts')
 
 /* The design token commands of the canvas write entry, run twice from the same state: by the

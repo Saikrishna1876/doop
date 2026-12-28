@@ -9,9 +9,8 @@ export const frameViewLimit = 32
 export const maxFrameViewBytes = 8 * 1024 * 1024
 export const maxWorkerSourceChars = 256 * 1024
 
-export function viewMode(request: ViewRequest, compact: boolean): ViewMode {
-  if (request.version !== 1) return 'fallback'
-  return request.mode === 'source' && !compact ? 'fallback' : request.mode
+export function viewMode(request: ViewRequest): ViewMode {
+  return request.version === 1 ? request.mode : 'fallback'
 }
 
 type Stamp = { frameId: string; updatedAt: number; rendered: number }

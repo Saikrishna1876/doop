@@ -49,7 +49,15 @@ export type Entry =
       before: string | null
       after: string | null
     }
-  | { type: 'create'; frameId: string; snapshot: Snapshot; version?: number; cameBack?: Recreation[] }
+  /* `unread`: the snapshot has no HTML yet, which undo reads before it deletes the frame */
+  | {
+      type: 'create'
+      frameId: string
+      snapshot: Snapshot
+      version?: number
+      cameBack?: Recreation[]
+      unread?: boolean
+    }
   /* frames restacked together (the Layers panel renumbering a page): saved
      as one request, so undo and redo change the order whole or not at all */
   | { type: 'stack'; canvasId: string; before: StackWrite[]; after: StackWrite[] }

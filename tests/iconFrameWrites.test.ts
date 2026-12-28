@@ -5,36 +5,20 @@ import { DOOP_ATTR } from '../shared/doopAttrs'
 /* Frame writes mirror into Postgres and broadcast; only the saved and sent
    HTML matter here. The stream idle sweep is a module-level interval, so the
    clock is faked before actions.ts loads. */
-vi.mock('../server/db/persist.ts', () => ({
-  saveToken: () => {},
-  deleteToken: () => {},
-  saveTask: () => {},
-  saveFeedback: () => {},
-  saveComment: () => {},
-  readComments: async () => [],
-  hasOpenAgentComments: async () => false,
-  saveActivity: () => {},
-  saveDecision: () => {},
-  saveProposal: () => {},
-  saveCanvas: () => {},
-  saveFrame: () => {},
-  saveFrameVersion: () => {},
-  saveComponent: () => {},
-  deleteComponent: () => {},
-}))
-vi.mock('../server/fonts.ts', () => ({ fontsForCanvas: () => [] }))
+vi.mock('../server/db/persist.ts', async () => (await import('./support/persistStandIn.ts')).persistStandIn())
+vi.mock('../server/assets/fonts.ts', () => ({ fontsForCanvas: () => [] }))
 /* the bucket, in memory: nothing is ever stored, so every warm reaches Iconify */
-vi.mock('../server/storage.ts', () => ({
+vi.mock('../server/assets/storage.ts', () => ({
   getObject: async () => null,
   putObject: async () => {},
 }))
 
 vi.useFakeTimers({ now: 1_000_000 })
 const { env } = await import('../server/env.ts')
-const actions = await import('../server/actions.ts')
-const { store } = await import('../server/store.ts')
-const propagation = await import('../server/propagation.ts')
-const { blankComponent } = await import('../server/components.ts')
+const actions = await import('../server/canvas/actions.ts')
+const { store } = await import('../server/canvas/store.ts')
+const propagation = await import('../server/canvas/frames/propagation.ts')
+const { blankComponent } = await import('../server/canvas/components/components.ts')
 
 /**
  * Frame HTML that hotlinks Iconify is saved, and streamed to viewers, pointed

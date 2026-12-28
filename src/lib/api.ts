@@ -625,7 +625,7 @@ async function sendAgain<T>(
  *  meanwhile is answered as committed, never written twice, so a caller hears no failure for an edit that landed. */
 const sendUnderRequestId = <T>(send: () => Promise<T>) => sendAgain(send, RETRY.underRequestId, () => true)
 
-/** A write the server had no time for (`RetryLaterError`, server/retryLater.ts). The `Retry-After` is what says that
+/** A write the server had no time for (`RetryLaterError`, server/lib/retryLater.ts). The `Retry-After` is what says that
  *  nothing was written: a 503 without one may come from a proxy, after the write landed. */
 const sendWhileBusy = <T>(send: () => Promise<T>, stands?: () => boolean) =>
   sendAgain(send, RETRY.whileBusy, ({ retryAfterS }) => retryAfterS !== undefined, stands)
@@ -750,7 +750,8 @@ export const api = {
   /* file a workspace canvas in one of its folders, or on its top level (null) */
   moveCanvasToFolder: (id: string, folderId: string | null) =>
     req(`/api/canvases/${id}/folder`, { method: 'PUT', body: JSON.stringify({ folderId }) }),
-  duplicateCanvas: (id: string) => req<ClientCanvas>(`/api/canvases/${id}/duplicate`, { method: 'POST' }),
+  duplicateCanvas: (id: string) =>
+    req<Pick<ClientCanvas, 'id' | 'name'>>(`/api/canvases/${id}/duplicate`, { method: 'POST' }),
   claimCanvas: (id: string) => req(`/api/canvases/${id}/claim`, { method: 'POST' }),
   /* "Set as thumbnail": the frame dashboards preview the canvas by; null resets it */
   setCanvasThumbnail: (id: string, frameId: string | null) =>
@@ -782,7 +783,8 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ selected, version }),
     }),
-  copyCommunityCanvas: (id: string) => req<ClientCanvas>(`/api/community/${id}/copy`, { method: 'POST' }),
+  copyCommunityCanvas: (id: string) =>
+    req<Pick<ClientCanvas, 'id' | 'name'>>(`/api/community/${id}/copy`, { method: 'POST' }),
   /* collaborators: the owner plus invited members */
   listMembers: (canvasId: string) => req<CanvasMember[]>(`/api/canvases/${canvasId}/members`),
   inviteMember: (canvasId: string, email: string, role: CanvasRole = 'edit') =>
@@ -931,12 +933,16 @@ export const api = {
   printProfiles: () => req<{ profiles: { id: string; name: string; condition: string }[] }>('/api/print/profiles'),
   deleteGuide: (canvasId: string, guideId: string) =>
     req<{ ok: true }>(`/api/canvases/${canvasId}/guides/${guideId}`, { method: 'DELETE' }),
+  /** The frames of a large page come without their HTML: it is read when the page is shown. */
   duplicatePage: (canvasId: string, pageId: string) =>
     req<{
       page: import('../../shared/types').CanvasPageInfo
       pages: import('../../shared/types').CanvasPageInfo[]
-      frames: Frame[]
-    }>(`/api/canvases/${canvasId}/pages/${pageId}/duplicate`, { method: 'POST' }),
+      frames: import('../../shared/types').WireFrame[]
+    }>(`/api/canvases/${canvasId}/pages/${pageId}/duplicate`, {
+      method: 'POST',
+      body: JSON.stringify({ pagesOnDemand: true }),
+    }),
   createFrame: (canvasId: string, input: Partial<Frame> & { name: string }) => {
     const body = JSON.stringify({
       pageId: useStore.getState().canvas?.id === canvasId ? (useStore.getState().activePageId ?? undefined) : undefined,
@@ -1042,11 +1048,20 @@ export const api = {
     req<{ id: string; name: string; components: number; publishedAt: number; usedBy: number; behind?: number }[]>(
       `/api/workspaces/${workspaceId}/libraries`,
     ),
-  createComponent: (canvasId: string, body: { name: string; frameId: string; element: string; description?: string }) =>
-    req<{ component: WireComponentDef; frames: Frame[] }>(`/api/canvases/${canvasId}/components`, {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
+  /** `stands`: is the element still where `element` says? */
+  createComponent: (
+    canvasId: string,
+    body: { name: string; frameId: string; element: string; description?: string },
+    stands: () => boolean,
+  ) =>
+    sendWhileBusy(
+      () =>
+        req<{ component: WireComponentDef; frames: Frame[] }>(`/api/canvases/${canvasId}/components`, {
+          method: 'POST',
+          body: JSON.stringify(body),
+        }),
+      stands,
+    ),
   updateComponent: (
     canvasId: string,
     componentId: string,
@@ -1069,9 +1084,11 @@ export const api = {
     ),
   /** bring a deleted component back (`restoreComponent` below puts one back to an earlier revision) */
   undeleteComponent: (canvasId: string, componentId: string) =>
-    req<{ component: WireComponentDef; main: 'kept' | 'written' | 'none' }>(
-      `/api/canvases/${canvasId}/components/${componentId}/undelete`,
-      { method: 'POST' },
+    sendWhileBusy(() =>
+      req<{ component: WireComponentDef; main: 'kept' | 'written' | 'none' }>(
+        `/api/canvases/${canvasId}/components/${componentId}/undelete`,
+        { method: 'POST' },
+      ),
     ),
   restoreComponent: (canvasId: string, componentId: string, rev: number) =>
     req<ComponentImpact>(`/api/canvases/${canvasId}/components/${componentId}/restore`, {
@@ -1095,11 +1112,17 @@ export const api = {
   insertInstance: (
     frameId: string,
     body: { component: string; props?: Record<string, string>; target?: string; position?: string },
+    /** is the target still where `target` says? */
+    stands?: () => boolean,
   ) =>
-    req<{ frame: Frame; instanceId: string }>(`/api/frames/${frameId}/instances`, {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
+    sendWhileBusy(
+      () =>
+        req<{ frame: Frame; instanceId: string }>(`/api/frames/${frameId}/instances`, {
+          method: 'POST',
+          body: JSON.stringify(body),
+        }),
+      stands,
+    ),
   editProperty: (command: PropertyCommand, fullFrame = false) =>
     req<{
       kind: 'committed' | 'repeated'
@@ -1116,11 +1139,16 @@ export const api = {
         actor: { clientId: editorSession().instanceEditClientId },
       }),
     }),
-  changeInstances: (frameId: string, changes: InstanceChangeInput[]) =>
-    req<{ frame: Frame; missing: string[] }>(`/api/frames/${frameId}/instances`, {
-      method: 'PATCH',
-      body: JSON.stringify({ changes, actor: { clientId: editorSession().instanceEditClientId } }),
-    }),
+  /* the edits of a visit wait for each other (src/lib/instanceEdits.ts), and one sent again after it could undo an edit
+     of the next */
+  changeInstances: (frameId: string, changes: InstanceChangeInput[]) => {
+    const visit = editorSession()
+    const body = JSON.stringify({ changes, actor: { clientId: visit.instanceEditClientId } })
+    return sendWhileBusy(
+      () => req<{ frame: Frame; missing: string[] }>(`/api/frames/${frameId}/instances`, { method: 'PATCH', body }),
+      () => !visit.disposed,
+    )
+  },
   /* several frames' stacking order at once, all or nothing */
   restackFrames: (canvasId: string, frames: StackWrite[]) =>
     req<Frame[]>(`/api/canvases/${canvasId}/stack`, { method: 'PUT', body: JSON.stringify({ frames }) }),

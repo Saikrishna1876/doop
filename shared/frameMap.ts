@@ -190,12 +190,14 @@ export interface FrameForm {
  * their references: written out again, it is `next` to the character. `next` may be a view, or a
  * document with some of its instances as references already, as a browser or an agent may send:
  * it is read as whichever form of the frame it keeps most references of, `forms` among them.
- * Undefined when what changed decides how the text after it is read.
+ * Undefined when what changed decides how the text after it is read, or is more than `maxParse`
+ * characters, before and after, to tell that from.
  */
 export function mixedDocument(
   map: MappedText,
   next: string,
   forms: () => readonly FrameForm[] = () => [],
+  maxParse = Infinity,
 ): MixedDocument | undefined {
   const { source, view, spans } = map
   const asView = { html: view, places: spans.map((span) => [span.viewStart, span.viewEnd] as const) }
@@ -217,11 +219,15 @@ export function mixedDocument(
   let length = 0
   let cursor = 0
   let beforeCursor = 0
+  let parsed = 0
   for (const { at, start, touched } of standing) {
     const span = spans[at]!
     const place = before.places[at]!
     const gap = next.slice(cursor, start)
-    if (touched && !readsOnAs(before.html.slice(beforeCursor, place[0]), gap)) return undefined
+    if (touched) {
+      parsed += place[0] - beforeCursor + gap.length
+      if (parsed > maxParse || !readsOnAs(before.html.slice(beforeCursor, place[0]), gap)) return undefined
+    }
     parts.push(gap, source.slice(span.start, span.end))
     kept.push({ span, start: length + gap.length })
     length += gap.length + span.end - span.start

@@ -13,27 +13,9 @@ import { ActorDefinitions } from '../actors/actorDefinitions.ts'
 import { ActorStreamStore } from '../actors/actorStreamStore.ts'
 import { ActorTokenStore } from '../actors/actorTokenStore.ts'
 import { actorDatabase, sqliteUnavailable } from './actorSqlite.ts'
+import { filedVersions } from './support/persistStandIn.ts'
 
-/* the recorded versions design history would read (persist.getFrameVersion), by id */
-const VERSIONS = vi.hoisted(() => new Map<string, { html: string; width: number; height: number; savedBy: string }>())
-
-vi.mock('../server/db/persist.ts', () => ({
-  getFrameVersion: async (_frameId: string, versionId: string) => VERSIONS.get(versionId),
-  saveTask: () => {},
-  saveActivity: () => {},
-  saveCanvas: () => {},
-  refreshAssetRefs: () => {},
-  saveFrame: () => {},
-  saveFrameNow: async () => {},
-  saveFrameVersion: () => {},
-  deleteFrame: () => {},
-  frameWritePending: () => false,
-  componentWritePending: () => false,
-  saveToken: () => {},
-  deleteToken: () => {},
-  saveComponent: () => {},
-  deleteComponent: () => {},
-}))
+vi.mock('../server/db/persist.ts', async () => (await import('./support/persistStandIn.ts')).persistStandIn())
 /* the canvas's font library: one family of its own */
 const FONTS = vi.hoisted((): CustomFont[] => [
   {
@@ -48,16 +30,16 @@ const FONTS = vi.hoisted((): CustomFont[] => [
     createdAt: 1,
   },
 ])
-vi.mock('../server/fonts.ts', () => ({ fontsForCanvas: () => FONTS }))
+vi.mock('../server/assets/fonts.ts', () => ({ fontsForCanvas: () => FONTS }))
 
-const actions = await import('../server/actions.ts')
-const { store } = await import('../server/store.ts')
-const propagation = await import('../server/propagation.ts')
-const { runCanvasWrite } = await import('../server/canvasWrites.ts')
-const { createComponentFromHtml } = await import('../server/componentActions.ts')
-const { describeInlineData } = await import('../server/inlineData.ts')
-const { restingHtml } = await import('../server/frameRest.ts')
-const { dryRunSettingsFor } = await import('../server/actorDryRun.ts')
+const actions = await import('../server/canvas/actions.ts')
+const { store } = await import('../server/canvas/store.ts')
+const propagation = await import('../server/canvas/frames/propagation.ts')
+const { runCanvasWrite } = await import('../server/canvas/canvasWrites.ts')
+const { createComponentFromHtml } = await import('../server/canvas/components/componentActions.ts')
+const { describeInlineData } = await import('../server/canvas/frames/inlineData.ts')
+const { restingHtml } = await import('../server/canvas/frames/frameRest.ts')
+const { dryRunSettingsFor } = await import('../server/canvas/actor/actorDryRun.ts')
 const { checkStreamCommand, runStreamCommand } = await import('../shared/streamCommands.ts')
 const { InvalidCommandError } = await import('../shared/frameCommands.ts')
 const { runTokenCommand } = await import('../shared/tokenCommands.ts')
@@ -635,7 +617,15 @@ describe.skipIf(!!sqliteUnavailable)('a stream command run by the server and as 
         width: 800,
         height: 600,
       }
-      VERSIONS.set('stream-v1', { ...version, savedBy: 'Ada' })
+      filedVersions.push({
+        ...version,
+        id: 'stream-v1',
+        frameId: id,
+        canvasId: canvas.id,
+        savedBy: 'Ada',
+        savedAt: 1,
+        htmlBytes: version.html.length,
+      })
       const actor = await atOneMoment(async () => {
         const outcome = inActor(
           (actorStore) =>

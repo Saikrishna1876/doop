@@ -3,15 +3,17 @@ import type { Frame } from '../shared/types'
 
 /* canvas-actors: an actor canvas's frame filed while its HTML was out of memory gets its
    `asset_refs` worked out from its HTML read back, or from its HTML when its page is next read
-   (server/actorRefs.ts). Asset cleanup reads them, so they are never left stale quietly. */
+   (server/canvas/actor/actorRefs.ts). Asset cleanup reads them, so they are never left stale quietly. */
 
 const written = vi.hoisted(() => [] as { frameId: string; html: string }[])
-vi.mock('../server/db/persist.ts', () => ({
-  writeAssetRefs: async (frame: { id: string }, html: string) => void written.push({ frameId: frame.id, html }),
-}))
+vi.mock('../server/db/persist.ts', async () =>
+  (await import('./support/persistStandIn.ts')).persistStandIn({
+    writeAssetRefs: async (frame, html) => void written.push({ frameId: frame.id, html }),
+  }),
+)
 
-const refs = await import('../server/actorRefs.ts')
-const { unloadHtml, setHtml } = await import('../server/frameHtml.ts')
+const refs = await import('../server/canvas/actor/actorRefs.ts')
+const { unloadHtml, setHtml } = await import('../server/canvas/frames/frameHtml.ts')
 
 const unloaded = (id: string): Frame => {
   const frame = { id, canvasId: 'c1', name: id, x: 0, y: 0, width: 1, height: 1, createdAt: 1, updatedAt: 1 } as Frame

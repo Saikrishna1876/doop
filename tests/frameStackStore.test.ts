@@ -1,15 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 /* persistence is not under test: the in-memory order is */
-vi.mock('../server/db/persist.ts', () => ({
-  saveCanvas: () => {},
-  refreshAssetRefs: () => {},
-  saveFrame: () => {},
-  savePageCopy: () => Promise.resolve(),
-  saveCanvasCopy: () => Promise.resolve(),
-}))
+vi.mock('../server/db/persist.ts', async () => (await import('./support/persistStandIn.ts')).persistStandIn())
 
-const { store } = await import('../server/store.ts')
+const { store } = await import('../server/canvas/store.ts')
 const { canvasPages, pageFrames } = await import('../shared/pages.ts')
 
 let canvasId: string

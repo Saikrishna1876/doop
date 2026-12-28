@@ -1,7 +1,7 @@
-import { activityOf, saveActivity } from './support/activityLog.ts'
+import { activityOf } from './support/persistStandIn.ts'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Canvas, Frame, ServerMessage } from '../shared/types.ts'
-import type { CanvasEvent } from '../server/events.ts'
+import type { CanvasEvent } from '../server/canvas/events.ts'
 import { isCanvasComment } from '../shared/comments.ts'
 
 /**
@@ -11,28 +11,15 @@ import { isCanvasComment } from '../shared/comments.ts'
  * resident agent's kickoff text) runs for real.
  */
 
-vi.mock('../server/db/persist.ts', () => ({
-  readTasks: async () => ({ tasks: [], feedback: [] }),
-  refreshAssetRefs: () => {},
-  saveFrame: () => {},
-  saveFrameNow: async () => {},
-  saveCanvas: () => {},
-  saveTask: () => {},
-  saveFeedback: () => {},
-  saveComment: () => {},
-  readComments: async () => [],
-  hasOpenAgentComments: async () => false,
-  saveActivity: (...args: Parameters<typeof saveActivity>) => saveActivity(...args),
-  saveDecision: () => {},
-  saveProposal: () => {},
-}))
-vi.mock('../server/distill.ts', () => ({ onDecision: () => {} }))
+vi.mock('../server/db/persist.ts', async () => (await import('./support/persistStandIn.ts')).persistStandIn())
+vi.mock('../server/canvas/distill.ts', () => ({ onDecision: () => {} }))
 
-const actions = await import('../server/actions.ts')
-const events = await import('../server/events.ts')
-const { commentLink } = await import('../server/links.ts')
-const { createFrameInput, describeCommentAnchor, placeBeside, placementFor } = await import('../server/resident.ts')
-const { store } = await import('../server/store.ts')
+const actions = await import('../server/canvas/actions.ts')
+const events = await import('../server/canvas/events.ts')
+const { commentLink } = await import('../server/lib/links.ts')
+const { createFrameInput, describeCommentAnchor, placeBeside, placementFor } =
+  await import('../server/agents/resident.ts')
+const { store } = await import('../server/canvas/store.ts')
 const { DEFAULT_ROLE_ID, roleName } = await import('../shared/agents.ts')
 
 const AGENT = roleName(DEFAULT_ROLE_ID)
@@ -132,7 +119,7 @@ describe('addCanvasComment', () => {
     expect(c.forAgent).toBe(true)
     expect(c.targetAgent).toBe(AGENT)
     expect(await actions.pendingWorkAgents(CANVAS.id)).toEqual([AGENT])
-    expect(actions.takeAgentCommentsFor(CANVAS.id, AGENT, 'alice').map((x) => x.id)).toEqual([c.id])
+    expect((await actions.takeAgentCommentsFor(CANVAS.id, AGENT, 'alice')).map((x) => x.id)).toEqual([c.id])
   })
 })
 

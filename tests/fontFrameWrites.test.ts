@@ -4,21 +4,7 @@ import type { CustomFont } from '../shared/fonts'
 
 /* Frame writes mirror into Postgres and broadcast; only the saved HTML
    matters here. The idle sweep runs on the test clock. */
-vi.mock('../server/db/persist.ts', () => ({
-  saveToken: () => {},
-  deleteToken: () => {},
-  saveTask: () => {},
-  saveFeedback: () => {},
-  saveComment: () => {},
-  readComments: async () => [],
-  hasOpenAgentComments: async () => false,
-  saveActivity: () => {},
-  saveDecision: () => {},
-  saveProposal: () => {},
-  saveCanvas: () => {},
-  refreshAssetRefs: () => {},
-  saveFrame: () => {},
-}))
+vi.mock('../server/db/persist.ts', async () => (await import('./support/persistStandIn.ts')).persistStandIn())
 
 const BRAND: CustomFont = {
   id: 'f1',
@@ -31,13 +17,13 @@ const BRAND: CustomFont = {
   size: 1,
   createdAt: 1,
 }
-vi.mock('../server/fonts.ts', () => ({ fontsForCanvas: () => [BRAND] }))
+vi.mock('../server/assets/fonts.ts', () => ({ fontsForCanvas: () => [BRAND] }))
 
 vi.useFakeTimers({ now: 1_000_000 })
-const actions = await import('../server/actions.ts')
-const { store } = await import('../server/store.ts')
+const actions = await import('../server/canvas/actions.ts')
+const { store } = await import('../server/canvas/store.ts')
 /* idle streams settle through the canvas write entry, as the server wires it at boot */
-;(await import('../server/canvasWrites.ts')).wireCanvasWrites()
+;(await import('../server/canvas/canvasWrites.ts')).wireCanvasWrites()
 actions.startFramePlayback()
 
 /**

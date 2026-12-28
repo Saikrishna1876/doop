@@ -5,9 +5,8 @@ import type { SqlDatabase } from '../actors/actor-db/rows.ts'
 /* A SQLite with a canvas actor's tables, for tests that run the actor's stores in this
    process. It is Node's own (`node:sqlite`, Node 22.13 and later without a flag), behind the
    `exec` an actor's database has. A Node without it gives no database: such a test skips
-   itself with `sqliteUnavailable` as its reason rather than fail on the runner's image, and
-   CI's actor job, whose Node is pinned to one that has it, runs these files too
-   (.github/workflows/ci.yml), so they cannot quietly stop running. */
+   itself with `sqliteUnavailable` as its reason rather than fail on that machine. On CI it fails
+   instead, so these files cannot quietly stop running there. */
 
 type Sqlite = new (file: string) => {
   close(): void
@@ -19,7 +18,10 @@ type Sqlite = new (file: string) => {
 const sqliteModule = 'node:sqlite'
 const DatabaseSync = await import(/* @vite-ignore */ sqliteModule).then(
   (module: { DatabaseSync: Sqlite }) => module.DatabaseSync,
-  () => undefined,
+  (error: unknown) => {
+    if (process.env.CI) throw error
+    return undefined
+  },
 )
 
 /** Why there is no database here, or undefined when there is one. */

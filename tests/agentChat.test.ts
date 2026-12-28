@@ -4,23 +4,15 @@ import { chatTurns } from '../src/lib/agentChat'
 
 /* Tasks mirror into Postgres and broadcast; these tests read what is written. */
 const saved = vi.hoisted(() => ({ tasks: [] as AgentTask[], feedback: [] as TaskFeedback[] }))
-vi.mock('../server/db/persist.ts', () => ({
-  readTasks: async () => ({ tasks: [], feedback: [] }),
-  saveTask: (_canvasId: string, task: AgentTask) => saved.tasks.push({ ...task }),
-  saveFeedback: (fb: TaskFeedback) => saved.feedback.push({ ...fb }),
-  saveComment: () => {},
-  readComments: async () => [],
-  hasOpenAgentComments: async () => false,
-  saveActivity: () => {},
-  saveDecision: () => {},
-  saveProposal: () => {},
-  saveCanvas: () => {},
-  refreshAssetRefs: () => {},
-  saveFrame: () => {},
-}))
+vi.mock('../server/db/persist.ts', async () =>
+  (await import('./support/persistStandIn.ts')).persistStandIn({
+    saveTask: (_rows, _canvasId, task) => void saved.tasks.push({ ...task }),
+    saveFeedback: (_rows, fb) => void saved.feedback.push({ ...fb }),
+  }),
+)
 
-const actions = await import('../server/actions.ts')
-const { store } = await import('../server/store.ts')
+const actions = await import('../server/canvas/actions.ts')
+const { store } = await import('../server/canvas/store.ts')
 
 /**
  * The Agents tab shows a chat: each prompt from the composer and the agent's

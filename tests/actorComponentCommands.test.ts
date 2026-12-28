@@ -14,32 +14,17 @@ import { ActorDefinitions } from '../actors/actorDefinitions.ts'
 import { actorDatabase, sqliteUnavailable } from './actorSqlite.ts'
 import { stubEnv, unstubAllEnvs } from './envStub.ts'
 
-vi.mock('../server/db/persist.ts', () => ({
-  saveTask: () => {},
-  saveActivity: () => {},
-  saveCanvas: () => {},
-  refreshAssetRefs: () => {},
-  saveFrame: () => {},
-  saveFrameNow: async () => {},
-  saveFrameVersion: () => {},
-  deleteFrame: () => {},
-  frameWritePending: () => false,
-  componentWritePending: () => false,
-  saveToken: () => {},
-  deleteToken: () => {},
-  saveComponent: () => {},
-  deleteComponent: () => {},
-}))
+vi.mock('../server/db/persist.ts', async () => (await import('./support/persistStandIn.ts')).persistStandIn())
 const FONTS = vi.hoisted((): CustomFont[] => [])
-vi.mock('../server/fonts.ts', () => ({ fontsForCanvas: () => FONTS }))
+vi.mock('../server/assets/fonts.ts', () => ({ fontsForCanvas: () => FONTS }))
 
-const actions = await import('../server/actions.ts')
-const { store } = await import('../server/store.ts')
-const propagation = await import('../server/propagation.ts')
-const { runCanvasWrite } = await import('../server/canvasWrites.ts')
-const { createComponentFromHtml, instancesIn } = await import('../server/componentActions.ts')
-const { restingHtml } = await import('../server/frameRest.ts')
-const { dryRunSettingsFor } = await import('../server/actorDryRun.ts')
+const actions = await import('../server/canvas/actions.ts')
+const { store } = await import('../server/canvas/store.ts')
+const propagation = await import('../server/canvas/frames/propagation.ts')
+const { runCanvasWrite } = await import('../server/canvas/canvasWrites.ts')
+const { createComponentFromHtml, instancesIn } = await import('../server/canvas/components/componentActions.ts')
+const { restingHtml } = await import('../server/canvas/frames/frameRest.ts')
+const { dryRunSettingsFor } = await import('../server/canvas/actor/actorDryRun.ts')
 const { normalizeFrameFields } = await import('../shared/frameFields.ts')
 const { canvasPages } = await import('../shared/pages.ts')
 const { ComponentError, checkComponentCommand, runComponentCommand } = await import('../shared/componentCommands.ts')
@@ -535,48 +520,6 @@ describe.skipIf(!!sqliteUnavailable)('a component command run by the server and 
     })
   })
 
-  it('keeps the legacy nested override checks in sync for expanded storage', async ({ onTestFinished }) => {
-    stubEnv('DOOP_COMPACT_FRAME_STORAGE', 'false')
-    onTestFinished(unstubAllEnvs)
-    const nesting = store.createCanvas('nested part override', 'ada')
-    createComponentFromHtml(nesting.id, { name: 'Button', html: '<button class="btn">Go</button>' }, human)
-    const card = createComponentFromHtml(
-      nesting.id,
-      { name: 'Card', html: '<article class="card"><h3>Plans</h3><doop-use component="Button"></doop-use></article>' },
-      human,
-    ).component
-    const frameId = actions.createFrame(
-      nesting.id,
-      { name: 'Screen', html: page('<main><doop-use component="Card" id="card01"></doop-use></main>') },
-      human,
-    )!.id
-    await propagation.whenIdle()
-    const buttonKey = /<doop-use[^>]*data-doop-part="([a-z]+)"/.exec(card.template)![1]!
-    const changes = [
-      {
-        instanceId: 'card01',
-        overrides: { [buttonKey]: { attrs: { 'data-doop-on': 'click', 'data-doop-action': 'back' } } },
-      },
-    ]
-    const run = await bothHosts(
-      { type: 'change-instances', frameId, changes, by: human.name, libraryChecked: true },
-      { type: 'change-instances', frameId, changes, actor: human },
-      nesting.id,
-    )
-    expectSameWrites(run, nesting.id)
-    expect(frameOf(frameId).html).toMatch(/<button class="btn"[^>]*data-doop-action="back"/)
-    expect(run.rows.get(frameId)!.html).toContain('data-doop-action')
-
-    const text = [{ instanceId: 'card01', overrides: { [buttonKey]: { text: 'Hi' } } }]
-    const refused = await bothHosts(
-      { type: 'change-instances', frameId, changes: text, by: human.name, libraryChecked: true },
-      { type: 'change-instances', frameId, changes: text, actor: human },
-      nesting.id,
-    )
-    expect(refused.server).toBeInstanceOf(ComponentError)
-    expect((refused.actor as Error).message).toBe((refused.server as Error).message)
-  })
-
   it('makes several components, each its own unit: one nesting nothing is refused and leaves nothing', async () => {
     const entries = [
       { name: 'Pill', html: '<span class="pill">On</span>' },
@@ -861,8 +804,7 @@ describe.skipIf(!!sqliteUnavailable)('a component command run by the server and 
     expect(defs().find((def) => def.id === 'cpill00001')!.mainFrameId).toBe('pillagain1')
   })
 
-  it('writes the same where frames are stored written out and with their blocks', async () => {
-    stubEnv('DOOP_COMPACT_FRAME_STORAGE', 'false')
+  it('writes the same where frames are stored with their blocks', async () => {
     stubEnv('DOOP_LEAN_FRAME_STORAGE', 'false')
     try {
       const ids = { components: ['cflag00001'], frames: ['flagmain01'] }
@@ -883,7 +825,7 @@ describe.skipIf(!!sqliteUnavailable)('a component command run by the server and 
         { type: 'insert-instance', input, actor: human },
       )
       expectSameWrites(placed)
-      expect(placed.rows.get(screen)!.html).toContain('data-doop-instance="cflag00001"')
+      expect(placed.rows.get(screen)!.html).toContain('<doop-use component="cflag00001"')
     } finally {
       unstubAllEnvs()
     }

@@ -1,16 +1,23 @@
 import { WebSocket } from 'ws'
-import { env } from '../env.ts'
 import { withWireComponents } from '../../shared/components.ts'
 import { canvasPages, framePageId } from '../../shared/pages.ts'
 import { setImmediate as nextTurn } from 'node:timers/promises'
-import { store } from '../store.ts'
-import * as actions from '../actions.ts'
-import { roomSendsHtml } from '../roomFrames.ts'
-import type { Canvas, Frame, Presence, ServerMessage, WireCanvas, WireFrame } from '../../shared/types.ts'
-import { carriesHtml, frameMeta, htmlKey, loadedHtmlLength, rendersOnRead, withHtml } from '../frameHtml.ts'
-import { MAX_PARSE_HERE } from '../frameMaps.ts'
-import { legacyFrame, legacyRestyles, type LegacyFrame } from '../legacyFrames.ts'
-import { writtenFrames, type WrittenFrames } from '../writeOut.ts'
+import { store } from '../canvas/store.ts'
+import * as actions from '../canvas/actions.ts'
+import { roomSendsHtml } from '../canvas/frames/roomFrames.ts'
+import type { Actor, Canvas, Frame, Presence, ServerMessage, WireCanvas, WireFrame } from '../../shared/types.ts'
+import {
+  carriesHtml,
+  frameMeta,
+  htmlKey,
+  htmlLoaded,
+  loadedHtmlLength,
+  rendersOnRead,
+  withHtml,
+} from '../canvas/frames/frameHtml.ts'
+import { MAX_PARSE_HERE } from '../canvas/frames/frameMaps.ts'
+import { legacyFrame, legacyRestyles, type LegacyFrame } from '../canvas/frames/legacyFrames.ts'
+import { writtenFrames, type WrittenFrames } from '../canvas/frames/writeOut.ts'
 import { type Conn, room } from './rooms.ts'
 import { send } from './delivery.ts'
 
@@ -56,6 +63,7 @@ export function broadcast(canvasId: string, msg: ServerMessage, excludeClientId?
     sharedChanges.set(canvasId, (sharedChanges.get(canvasId) ?? 0) + 1)
   if (msg.type === 'tokens') void restyleForLegacy(canvasId, { tokens: true }, msg.actor)
   if (msg.type === 'component') void restyleForLegacy(canvasId, { componentId: msg.id }, msg.actor)
+  if (msg.type === 'frame:created' && !carriesHtml(msg.frame)) followWithHtml(canvasId, msg.frame.id, msg.actor)
   if (msg.type === 'frame:deleted') for (const c of room(canvasId)) c.sent.delete(msg.frameId)
 }
 
@@ -98,6 +106,43 @@ const restyleForLegacy = legacyRestyles<Conn>({
   },
 })
 
+/** Connections from before page loading: they never ask for a page, so every frame is sent to them whole. */
+const sentWhole = (id: string) => [...room(id)].filter((c) => !c.onDemand && c.ws.readyState === WebSocket.OPEN)
+
+/* by canvas, the last of the frames on their way to those connections */
+const following = new Map<string, Promise<void>>()
+
+/** A frame was announced by its fields alone, its HTML not being in memory (one of a large page just copied).
+ *  Connections that never ask for its page are sent it whole after that, one frame after another. */
+function followWithHtml(canvasId: string, frameId: string, actor: Actor) {
+  if (!sentWhole(canvasId).length) return
+  const sending = (following.get(canvasId) ?? Promise.resolve()).then(() => sendWithHtml(canvasId, frameId, actor))
+  following.set(canvasId, sending)
+  void sending.then(() => {
+    if (following.get(canvasId) === sending) following.delete(canvasId)
+  })
+}
+
+async function sendWithHtml(canvasId: string, frameId: string, actor: Actor): Promise<void> {
+  if (!sentWhole(canvasId).length) return
+  try {
+    await store.loadPages(canvasId, [], [frameId])
+    const loaded = () =>
+      (store.canvasIfLoaded(canvasId)?.frames ?? []).filter((frame) => frame.id === frameId && htmlLoaded(frame))
+    const written = await writtenFrames(canvasId, loaded)
+    const [frame] = loaded()
+    if (!frame) return
+    let legacy: LegacyFrame<Frame> | undefined
+    const composed = () => (legacy ??= legacyFrameOf(canvasId, written.whole(frame)))
+    for (const c of sentWhole(canvasId))
+      send(c.ws, { type: 'frame:updated', frame: frameFor(c, frame, composed, written), actor })
+  } catch (error) {
+    console.error('[room] could not send a copied frame', canvasId, frameId, error)
+    /* joining again sends the canvas whole */
+    for (const c of sentWhole(canvasId)) c.ws.close(1011, 'could not send a copied frame')
+  }
+}
+
 /** A frame on a page this browser has not loaded goes to it without its HTML
  *  (and so does one whose HTML the server does not hold): the browser reads
  *  that page whole when it opens it. */
@@ -137,13 +182,12 @@ export function canvasForInit(
   const loaded = pagesWithHtml(canvas, pageId)
   const send = framesFor(conn, ready)
   const frames = canvas.frames.map((frame) => (loaded.has(framePageId(canvas, frame)) ? send(frame) : frameMeta(frame)))
-  const propertyWriter = env.DOOP_COMPACT_FRAME_STORAGE ? (canvas.frameStore ?? 'server') : undefined
   if (conn.frameViews && conn.frameViews !== 'source') {
     const { components: _defs, tokens: _tokens, tokenThemes: _themes, ...metadata } = canvas
     return { canvas: { ...metadata, frames }, loadedPageIds: [] }
   }
   return {
-    canvas: { ...withWireComponents(canvas), frames, ...(propertyWriter ? { propertyWriter } : {}) },
+    canvas: { ...withWireComponents(canvas), frames, propertyWriter: canvas.frameStore ?? 'server' },
     loadedPageIds: [...loaded],
   }
 }
@@ -167,7 +211,7 @@ const COMPOSE_AHEAD_MS = 30_000
  *  `pageId`, as `pagesWithHtml` has it, whose pages stay in memory meanwhile. Gathering and
  *  serializing them then does no work per frame. A page or canvas of large frames otherwise holds
  *  the event loop while each is written out and, for a connection that cannot compose, composed. They
- *  are written out on a worker (server/writeOut.ts) and composed one per turn of the event loop. Waiting
+ *  are written out on a worker (server/canvas/frames/writeOut.ts) and composed one per turn of the event loop. Waiting
  *  for the next turn (a resolved promise would not do: Node runs every queued microtask before it
  *  reads any I/O) lets the requests and socket messages that queued meanwhile run between frames.
  *

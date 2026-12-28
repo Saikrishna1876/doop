@@ -1,6 +1,7 @@
-import * as actions from '../actions.ts'
+import * as actions from '../canvas/actions.ts'
 import { colorFor, type Actor, type Presence } from '../../shared/types.ts'
 import { agentKeyOf } from '../../shared/agentIdentity.ts'
+import { swallow } from '../db/writes/lifecycle.ts'
 import { connections } from './rooms.ts'
 import { broadcast } from './broadcast.ts'
 
@@ -85,18 +86,20 @@ export function hasAgentPresence(canvasId: string): boolean {
 }
 
 export function startPresenceExpiry(): void {
-  setInterval(() => {
-    const now = Date.now()
-    for (const [canvasId, byKey] of agentPresences) {
-      for (const [key, p] of byKey) {
-        /* an agent with a posted status is likely thinking between tool calls —
-           keep it (and its status) on screen longer before expiring */
-        if (now - p.lastSeen > (p.status ? 60_000 : 20_000)) {
-          byKey.delete(key)
-          broadcast(canvasId, { type: 'presence:leave', clientId: p.clientId })
-          void actions.endAgentTasks(canvasId, p, p.lastSeen)
-        }
+  setInterval(() => expireAgentPresence(Date.now()), 5000)
+}
+
+/** Ends the presence of every agent that has not been heard from for long enough at `now`. */
+export function expireAgentPresence(now: number): void {
+  for (const [canvasId, byKey] of agentPresences) {
+    for (const [key, p] of byKey) {
+      /* an agent with a posted status is likely thinking between tool calls —
+         keep it (and its status) on screen longer before expiring */
+      if (now - p.lastSeen > (p.status ? 60_000 : 20_000)) {
+        byKey.delete(key)
+        broadcast(canvasId, { type: 'presence:leave', clientId: p.clientId })
+        swallow(actions.endAgentTasks(canvasId, p, p.lastSeen), 'presence.end')
       }
     }
-  }, 5000)
+  }
 }

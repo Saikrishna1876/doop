@@ -184,8 +184,8 @@ export interface Canvas {
   ownerId?: string
   /** 'actor': its frames, components, their revisions and its tokens live in its canvas
    *  actor and nowhere else (made by an owner with the canvas-actors flag,
-   *  server/actorFrames.ts); the server reads its content from there when the canvas is first
-   *  needed (server/canvasContent.ts). Unset: the database keeps them. */
+   *  server/canvas/actor/actorFrames.ts); the server reads its content from there when the canvas is first
+   *  needed (server/canvas/canvasContent.ts). Unset: the database keeps them. */
   frameStore?: 'actor'
   /** the frame someone picked as the canvas's thumbnail ("Set as thumbnail");
    *  unset = none picked, the default rule applies (shared/canvasPreview.ts) */
@@ -201,7 +201,7 @@ export interface Canvas {
   /** the caller's own role, set on the copy a canvas GET or a room `init`
    *  hands one person; never stored */
   role?: CanvasRole
-  /** may the caller mark this canvas's frames approved (server/access.ts
+  /** may the caller mark this canvas's frames approved (server/workspaces/access.ts
    *  `canApproveCanvas`); set beside `role`, never stored */
   approver?: boolean
   /** on a canvas that publishes a workspace library, the page its component
@@ -520,7 +520,7 @@ export interface AgentTask {
 
 export interface CardTarget {
   frameId: string
-  /** element selector inside the frame (cssPath in src/frame-runtime/geometry.ts); absent = whole frame */
+  /** element selector inside the frame (shared/elementPath.ts); absent = whole frame */
   selector?: string
 }
 
@@ -717,7 +717,8 @@ export type ClientMessage =
       frameViews?: {
         mode: ViewRequest['mode']
         version: number
-        /** Keep the previous room protocol when the server stores expanded frames. */
+        /** For older servers that can store expanded frames: keep the previous room protocol
+         *  on one that does. This server does not read it. */
         ifEnabled?: boolean
       }
       pagesOnDemand?: boolean

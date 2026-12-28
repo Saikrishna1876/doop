@@ -2,9 +2,10 @@ import { blankComponent } from '../shared/framePipeline.ts'
 import { randomUUID } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import WebSocket from 'ws'
-import { actors } from '../server/actorClient.ts'
+import { actors } from '../server/canvas/actor/actorClient.ts'
 import type { ActorFrame, ActorSeed, DryRunSettings, RunResult } from '../actors/actor'
-import { seedActorCanvas } from '../server/actorFrames'
+import { seedActorCanvas } from '../server/canvas/actor/actorFrames'
+import { unloadHtml } from '../server/canvas/frames/frameHtml'
 import type { Canvas } from '../shared/types'
 
 /* How a canvas's actor is filled: seeded once, whole or in parts. And the request ids that make a
@@ -200,9 +201,14 @@ describe.skipIf(!ACTORS)('how a canvas actor is filled', { timeout: 120_000 }, (
       tokenThemes: ['dark'],
     } as unknown as Canvas
     /* a limit one frame fits: each frame, the component, each of its revisions and the token in a part of its own */
-    expect(await seedActorCanvas(canvas, 60)).toEqual({ revision: 1 })
+    /* one is a large frame's copy, which memory does not hold */
+    const [, , large] = frames
+    unloadHtml(large!)
+    const stored = new Map([['c', { html: '<p>As stored</p>', assets: new Set<string>() }]])
+    expect(await seedActorCanvas(canvas, stored, 60)).toEqual({ revision: 1 })
     const actor = actors.CanvasActor.get(canvasId)
     expect((await actor.index()).frames.map((entry) => entry.id).sort()).toEqual(['a', 'b', 'c'])
+    expect((await actor.frame('c'))?.html).toBe('<p>As stored</p>')
     expect(await actor.content()).toMatchObject({
       revision: 1,
       components: [{ id: 'badge', rev: 3 }],

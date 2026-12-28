@@ -34,6 +34,12 @@ in the `local-app` skill.
 
 Always use the `clean-code:typescript` skill when writing or reviewing TypeScript code in this repo.
 
+## Running tests
+
+Run only the tests your change can affect: `bunx vitest run --changed origin/main` for unit tests, plus the server and
+browser files it can't see, found by searching `tests/` for what you changed. Don't run the whole suite, or tests
+without your change as a baseline: CI does both. More in [TESTING.md](.context/TESTING.md#which-tests-to-run).
+
 ## Optional add-ons
 
 Core must work without the separate `addons/` checkout. Run `bun run setup` in new worktrees
@@ -49,7 +55,8 @@ src/pages/         - route-level pages
 src/hooks/         - React hooks
 src/lib/           - client-side utilities
 src/frame-runtime/ - the script every sandboxed frame iframe runs
-server/            - Express backend, WebSocket room, MCP server, better-auth
+server/            - Express backend, WebSocket room, MCP server, better-auth; a folder per area, listed in
+                     docs/architecture/README.md
 server/db/         - drizzle-orm schema (schema.ts, auth-schema.ts) and migrations
 shared/            - types/utilities shared between server and client
 actors/            - optional Durable Actors runtime for canvases (code and SQLite schema)

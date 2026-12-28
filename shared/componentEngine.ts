@@ -40,9 +40,10 @@ import {
 import { isElementId, newElementId, randomId, randomBytes } from './elementId.ts'
 import { DOOP_ATTR } from './doopAttrs.ts'
 import { withoutSlotKeys } from './slotKeys.ts'
+import { pushAll } from './pushAll.ts'
 
 /* Every parse the engine makes goes through these two. The server puts its work budget in
-   front of them (server/componentEngine.ts, server/workBudget.ts) and a canvas actor its own
+   front of them (server/canvas/components/componentEngine.ts, server/canvas/workBudget.ts) and a canvas actor its own
    (actors/actor.ts, shared/parseBudget.ts); with no host they are parse5's own. */
 let parse: typeof parseDocument = parseDocument
 let parseFragment: typeof parseDocumentFragment = parseDocumentFragment
@@ -107,7 +108,7 @@ export interface EngineContext {
   /** a component as it was at a revision, when that revision is still kept */
   atRev(id: string, rev: number): Revision | undefined
   issues: ComponentIssue[]
-  /** Reading stored HTML back (server/frameRest.ts): what stands where a `<doop-use>`
+  /** Reading stored HTML back (server/canvas/frames/frameRest.ts): what stands where a `<doop-use>`
    *  cannot be rendered, in place of leaving it out. With it set, a reference is never
    *  dropped: a deleted component still renders (the frame was stored before the
    *  delete), and one that cannot render at all, or holds a component that cannot,
@@ -249,7 +250,7 @@ function setChildrenFromHtml(el: Element, markup: string) {
    reading one (its part keys, its bindings) looks at it without changing it. A page of
    thousands of instances of a few components then costs a few parses, not thousands,
    which is what makes expanding stored `<doop-use>` references on every page load
-   affordable (server/frameRest.ts). Bounded by count and by the markup held. */
+   affordable (server/canvas/frames/frameRest.ts). Bounded by count and by the markup held. */
 const MAX_KEPT_TEMPLATES = 1000
 const MAX_KEPT_TEMPLATE_CHARS = 16_000_000
 const keptTemplates = new Map<string, { root: Element | undefined; parts?: Map<string, PartInfo> }>()
@@ -899,7 +900,7 @@ function partsBelow(root: Element | undefined): Map<string, PartInfo> {
       }
       parts.set(key, info)
     }
-    stack.push(...elementKids(el))
+    pushAll(stack, elementKids(el))
   }
   return parts
 }
@@ -972,7 +973,7 @@ export function readInstance(el: Element, def: Revision | undefined, ctx: Engine
       readSlot(key, child, info.el)
       continue
     }
-    stack.push(...elementKids(child))
+    pushAll(stack, elementKids(child))
   }
   return { ...state, overrides: clean({ ...state.overrides, parts: merged }) }
 }
@@ -1956,7 +1957,7 @@ export function findAllMarked(html: string, attribute: string): Located[] {
     const location = node.sourceCodeLocation
     if (attrOf(node, attribute) !== undefined && location)
       found.push({ el: node, start: location.startOffset, end: location.endOffset })
-    stack.push(...node.childNodes)
+    pushAll(stack, node.childNodes)
   }
   return found
 }
@@ -1974,7 +1975,10 @@ export function detachedMarkup(el: Element, def: Pick<ComponentDef, 'id' | 'rev'
   const stack: Element[] = [el]
   for (let node = stack.pop(); node; node = stack.pop()) {
     setAttr(node, DOOP_ATTR.part, null)
-    stack.push(...elementKids(node).filter((kid) => !attrOf(kid, DOOP_ATTR.instance)))
+    pushAll(
+      stack,
+      elementKids(node).filter((kid) => !attrOf(kid, DOOP_ATTR.instance)),
+    )
   }
   return serializeOuter(el)
 }
@@ -2131,7 +2135,7 @@ export function holdsHollow(el: Element, ctx: EngineContext): boolean {
   for (let node = stack.pop(); node; node = stack.pop()) {
     const id = attrOf(node, DOOP_ATTR.instance)
     if (id !== undefined && isHollow(ctx.find(id))) return true
-    stack.push(...elementKids(node))
+    pushAll(stack, elementKids(node))
   }
   return false
 }
@@ -2286,7 +2290,7 @@ export function templateElements(root: Element): Element[] {
   const stack: Element[] = [root]
   for (let el = stack.pop(); el; el = stack.pop()) {
     order.push(el)
-    if (!isNestedInstance(el)) stack.push(...elementKids(el).reverse())
+    if (!isNestedInstance(el)) pushAll(stack, elementKids(el).reverse())
   }
   return order
 }
@@ -2359,7 +2363,7 @@ export function derivePropsAndSlots(
   const order: Element[] = []
   for (let el = stack.pop(); el; el = stack.pop()) {
     order.push(el)
-    stack.push(...elementKids(el).reverse())
+    pushAll(stack, elementKids(el).reverse())
   }
   for (const el of order) {
     for (const { target, prop } of parseBindings(attrOf(el, DOOP_ATTR.prop) ?? '', el.tagName)) {
@@ -2466,7 +2470,7 @@ export function inferBindings(root: Element, limit = 12): string[] {
     /* a nested component, written out or still `<doop-use>`: its content is its own */
     if (attrOf(el, DOOP_ATTR.instance) || el.tagName === USE_TAG) continue
     order.push(el)
-    stack.push(...elementKids(el).reverse())
+    pushAll(stack, elementKids(el).reverse())
   }
   for (const el of order) {
     if (count >= limit || attrOf(el, DOOP_ATTR.prop) !== undefined || attrOf(el, DOOP_ATTR.slot) !== undefined) continue
@@ -2510,7 +2514,7 @@ export function measureTree(root: ParentNode): Map<Element, Measured> {
   if (isElement(root as ChildNode)) stack.push(root as Element)
   for (let el = stack.pop(); el; el = stack.pop()) {
     order.push(el)
-    stack.push(...elementKids(el))
+    pushAll(stack, elementKids(el))
   }
   for (let i = order.length - 1; i >= 0; i--) {
     const el = order[i]!
