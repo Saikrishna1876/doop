@@ -11,12 +11,14 @@ import {
 } from '../models/agentModel.ts'
 import { RESIDENT_TASK_LIMIT } from '../workspaces/allowance.ts'
 import * as actions from '../canvas/actions.ts'
+import * as persist from '../db/persist.ts'
 import { AGENT_ROLES, DEFAULT_ROLE_ID, roleById, roleByAgentName, roleName } from '../../shared/agents.ts'
 import { runnerKey } from '../../shared/agentRunner.ts'
 import { referencedUrls } from './website.ts'
 import { isAutomationCard } from '../../shared/automations.ts'
 import { markChecksSeen } from './changeChecks.ts'
-import { detached, unattended } from '../db/writes/journal.ts'
+import { detached } from '../db/writes/journal.ts'
+import { reportError } from '../ops/errorReports.ts'
 import { DECISION_CAPTURE_OFF } from '../../shared/designDecisions.ts'
 import type { Actor, AgentTask } from '../../shared/types.ts'
 import { executeGuardedBatch } from './guardedBatch.ts'
@@ -146,9 +148,8 @@ async function sweep(canvasId: string) {
   try {
     /* only a canvas with work is loaded (wake() asks the table which canvases have work before it
        sweeps them). It is opened first (a timer or a job may name one left idle: store.open); its
-       comments are read when one of them asks an agent for work; its tasks are read by asking */
+       tasks are read by asking */
     await store.open(canvasId)
-    await actions.loadAgentComments(canvasId)
     if (!(await actions.pendingWorkAgents(canvasId)).length) return
     await store.load(canvasId)
     release = store.hold(canvasId)
@@ -177,6 +178,12 @@ async function sweep(canvasId: string) {
 const MAX_CHECK_REMINDERS = 3
 
 type RunOutcome = 'ran' | 'idle' | 'no-model'
+
+const orNone = <T>(claim: Promise<T[]>): Promise<T[]> =>
+  claim.catch((error) => {
+    reportError(error, { where: 'resident claim' })
+    return []
+  })
 
 /**
  * Work one requester's queue for one agent. A run bills exactly one person:
@@ -207,28 +214,23 @@ async function runAgent(canvasId: string, agentName: string, stalled: Set<string
      account was disconnected, or before metering tightened — and it must
      fail visibly with a fix, not crash on a key that was never meant to pay. */
   const actor = actions.resolveActor({ name: role.name, kind: 'agent' })
-  /* in one operation: a part claimed alone would stay picked up with no run on it */
-  const claim = async () => ({
-    claimed: await actions.takeResidentFeedbackFor(canvasId, role.name, payer, runnerFilter),
-    comments: await actions.takeAgentCommentsFor(canvasId, role.name, payer, runnerFilter),
-    allCards: await actions.takeQueuedCardsFor(canvasId, role.name, payer, runnerFilter),
-  })
+  /* claim this agent's open work — the UI flips to "picked up" instantly.
+     Claiming happens before the try so an agent with nothing to do never
+     shows up in presence. Each claim is stored by itself. One that Postgres does not take is
+     tried again until it does (`unattended`): in an outage the run waits, since it could store
+     nothing either. After any other failure that work waits, and the run goes on with the rest */
+  const claimed = await orNone(actions.takeResidentFeedbackFor(canvasId, role.name, payer, runnerFilter))
+  const allCards = await orNone(actions.takeQueuedCardsFor(canvasId, role.name, payer, runnerFilter))
+  const comments = await orNone(actions.takeAgentCommentsFor(canvasId, role.name, payer, runnerFilter))
   if (!model.userId && RESIDENT_TASK_LIMIT <= 0) {
     const reason =
       'The Doop Agent needs a connected account — connect your ChatGPT subscription or an OpenAI, OpenRouter, Gemini, DeepSeek, Kimi or Claude API key in Settings, then retry.'
-    await unattended(async () => {
-      const work = await claim()
-      for (const f of work.claimed) await actions.failTaskFeedback(canvasId, f.id, reason)
-      for (const c of work.comments) await actions.failComment(c.id, reason)
-      for (const c of work.allCards) await actions.failCard(canvasId, c.id, reason)
-    })
+    for (const f of claimed) await actions.failTaskFeedback(f.id, reason)
+    for (const c of comments) await actions.failComment(c.id, reason)
+    for (const c of allCards) await actions.failCard(canvasId, c.id, reason)
     stalled.add(key)
     return 'no-model'
   }
-  /* claim this agent's open work — the UI flips to "picked up" instantly.
-     Claiming happens before the try so an agent with nothing to do never
-     shows up in presence. */
-  const { claimed, comments, allCards } = await unattended(claim)
   if (claimed.length === 0 && comments.length === 0 && allCards.length === 0) {
     /* nothing actually claimable for this payer — do not re-pick them */
     stalled.add(key)
@@ -273,7 +275,7 @@ async function runAgent(canvasId: string, agentName: string, stalled: Set<string
   /* set once the run has a state: what it tells Glassray on its way out, however it ends */
   let sendSignals = () => {}
   try {
-    const tasks = await actions.tasks(canvasId)
+    const tasks = await persist.readTasks(canvasId)
     const items: FeedbackItem[] = claimed.map((f) => ({
       from: f.from,
       text: f.text,
@@ -347,17 +349,18 @@ async function runAgent(canvasId: string, agentName: string, stalled: Set<string
             .join('\n'),
       )
     }
+    const conversations = await Promise.all(
+      comments.map(async (comment) => ({ comment, earlier: await earlierInThread(comment) })),
+    )
     if (comments.length > 0) {
       sections.push(
         `New comments addressed to you (each is pinned to a specific element inside a frame, or to a point on the canvas):\n` +
-          comments
-            .map((c) => {
+          conversations
+            .map(({ comment: c, earlier }) => {
               /* a reply carries the conversation it answers, so "make it
                  bigger" reads against what was said before */
-              const earlier = earlierInThread(c)
-                .map((x) => `    ${x.from}: "${x.text}"`)
-                .join('\n')
-              const thread = earlier ? `\n  earlier in this thread:\n${earlier}` : ''
+              const said = earlier.map((x) => `    ${x.from}: "${x.text}"`).join('\n')
+              const thread = said ? `\n  earlier in this thread:\n${said}` : ''
               return `- comment ${c.id} from ${c.from}, ${describeCommentAnchor(c, canvas)}${thread}\n  comment: "${c.text}"`
             })
             .join('\n'),
@@ -469,7 +472,8 @@ async function runAgent(canvasId: string, agentName: string, stalled: Set<string
       const postHogConnected =
         !!runState.requesterId && !!(await getPostHogConnection(runState.requesterId).catch(() => undefined))
       const runTools = toolsForRun(postHogConnected, allowNoChange)
-      const skillsPrompt = canvas && requestedSkillsPrompt(canvas, { items, cards, comments }, role)
+      const said = conversations.flatMap(({ comment, earlier }) => [comment, ...earlier])
+      const skillsPrompt = canvas && requestedSkillsPrompt(canvas, { items, cards, comments: said }, role)
       const system = [{ text: systemFor(role, roster), cache: true }]
       if (skillsPrompt) system.push({ text: skillsPrompt, cache: true })
       const noVisionBlock = runState.vision
@@ -783,7 +787,7 @@ async function runAgent(canvasId: string, agentName: string, stalled: Set<string
     }
     if (canceled()) return 'ran'
     if (finished && !blockedWebsiteAccess && !noMutation && !unverifiedMutation) {
-      for (const f of claimed) await actions.completeTaskFeedback(canvasId, f.id)
+      for (const f of claimed) await actions.completeTaskFeedback(f.id)
       await settleComments(canvasId, comments, actor, { ok: true, summary }, runState)
       /* a card moves to the next agent in its pipeline, or finishes here */
       for (const c of cards) await actions.advanceCard(canvasId, c.id, actor)
@@ -812,7 +816,7 @@ async function runAgent(canvasId: string, agentName: string, stalled: Set<string
       } else {
         reason = `${role.name} changed a frame but could not verify it. Retry when you are ready.`
       }
-      for (const f of claimed) await actions.failTaskFeedback(canvasId, f.id, reason)
+      for (const f of claimed) await actions.failTaskFeedback(f.id, reason)
       await settleComments(canvasId, comments, actor, { ok: false, reason }, runState)
       for (const c of cards) {
         await actions.failCard(canvasId, c.id, reason)
@@ -831,5 +835,7 @@ async function runAgent(canvasId: string, agentName: string, stalled: Set<string
 
 /** What the agent's panel entry currently says, or '' when nothing is open. */
 async function currentStatus(canvasId: string, actor: Actor): Promise<string> {
-  return (await actions.tasks(canvasId)).find((t) => isAgentsTask(t, actor) && !t.endedAt && !t.queuedBy)?.status ?? ''
+  return (
+    (await persist.readTasks(canvasId)).find((t) => isAgentsTask(t, actor) && !t.endedAt && !t.queuedBy)?.status ?? ''
+  )
 }

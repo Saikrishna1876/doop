@@ -6,6 +6,7 @@ import type { RepoScreenRef } from '../shared/types.ts'
 vi.mock('../server/db/persist.ts', async () => (await import('./support/persistStandIn.ts')).persistStandIn())
 
 const actions = await import('../server/canvas/actions.ts')
+const persist = await import('../server/db/persist.ts')
 const { store } = await import('../server/canvas/store.ts')
 const { DEFAULT_ROLE_ID, roleName } = await import('../shared/agents.ts')
 
@@ -39,9 +40,6 @@ let canvasId: string
 beforeEach(() => {
   actions.hydrateLogs({
     tasks: new Map(),
-    feedback: new Map(),
-    decisions: new Map(),
-    proposals: new Map(),
   })
   canvasId = store.createCanvas('repo cards', 'kevin').id
 })
@@ -83,7 +81,7 @@ describe('addRepoCards', () => {
     )
     expect(again.map((c) => c.status)).toEqual(['Pricing'])
     /* a finished card is history — the same screen can be imported again */
-    for (const c of await actions.tasks(canvasId)) await actions.completeCard(canvasId, c.id)
+    for (const c of await persist.readTasks(canvasId)) await actions.completeCard(canvasId, c.id)
     const fresh = await actions.addRepoCards(
       canvasId,
       { connectionId: 'conn-1', repo: 'acme/app', screens: [button], designSystem: false },
@@ -100,7 +98,7 @@ describe('addRepoCards', () => {
       'kevin',
       'user-1',
     )
-    expect(await actions.nextWorkPayer(canvasId, AGENT)).toBe('user-1')
+    expect((await actions.nextWork(canvasId, AGENT))?.payer).toBe('user-1')
     const claimed = await actions.takeQueuedCardsFor(canvasId, AGENT, 'user-1')
     expect(claimed).toHaveLength(1)
     expect(claimed[0]!.agentName).toBe(AGENT)
@@ -136,9 +134,9 @@ describe('planRepoCards', () => {
   it('reports nothing to queue when every screen is already on the board, without touching it', async () => {
     const input = { connectionId: 'conn-1', repo: 'acme/app', screens: [button], designSystem: true }
     await actions.addRepoCards(canvasId, input, 'kevin', 'user-1')
-    const before = (await actions.tasks(canvasId)).length
+    const before = (await persist.readTasks(canvasId)).length
     expect(await actions.planRepoCards(canvasId, input)).toEqual([])
-    expect(await actions.tasks(canvasId)).toHaveLength(before)
+    expect(await persist.readTasks(canvasId)).toHaveLength(before)
     expect(
       (await actions.planRepoCards(canvasId, { ...input, screens: [button, pricing] })).map((w) => w.title),
     ).toEqual(['Pricing'])
@@ -160,7 +158,7 @@ describe('cards for the requester’s own MCP agent', () => {
     const cards = await queueOutside()
     expect(cards.every((c) => c.payload?.outside === true)).toBe(true)
     expect(await actions.pendingWorkAgents(canvasId)).toEqual([])
-    expect(await actions.nextWorkPayer(canvasId, AGENT)).toBeUndefined()
+    expect((await actions.nextWork(canvasId, AGENT))?.payer).toBeUndefined()
     expect(await actions.takeQueuedCardsFor(canvasId, AGENT, 'user-1')).toEqual([])
     expect(await actions.waitingOutsideCards(canvasId, 'user-1')).toHaveLength(3)
   })

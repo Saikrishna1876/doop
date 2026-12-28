@@ -1,7 +1,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import { sql } from 'drizzle-orm'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { decisionsOf, storedComments } from './support/persistStandIn.ts'
 
 /* Both surfaces write the canvas; these tests only compare what each answers, so
    persistence is stubbed. */
@@ -10,8 +10,7 @@ vi.mock('../server/workspaces/accessReads.ts', () => import('./memoryAccess.ts')
 vi.mock('../server/db/persist.ts', async () => (await import('./support/persistStandIn.ts')).persistStandIn())
 
 const actions = await import('../server/canvas/actions.ts')
-const { RowBatch } = await import('../server/db/writes/rowBatch.ts')
-const { transaction } = await import('../server/db/writes/journal.ts')
+const persist = await import('../server/db/persist.ts')
 const { store } = await import('../server/canvas/store.ts')
 const { buildMcpServer } = await import('../server/agents/mcp.ts')
 const { agentTouch, agentsInRoom, startPresenceExpiry } = await import('../server/realtime/presence.ts')
@@ -65,7 +64,7 @@ beforeEach(async () => {
     () => {},
   )
   canvasId = store.createCanvas('Shared', OWNER).id
-  actions.setComments(canvasId, [])
+  storedComments.length = 0
   frameId = actions.createFrame(canvasId, { name: 'Home', width: 390, height: 844, html, x: 0, y: 0 }, actor())!.id
   const server = buildMcpServer('Test Owner', OWNER)
   client = new Client({ name: 'shared-handlers-test', version: '1.0.0' })
@@ -105,10 +104,10 @@ describe('MCP status across a pause', () => {
 
   it('resumes the same task on a frame write, even if a read reconnected the agent first', async () => {
     expect((await overMcp('set_status', { status })).body).toEqual({ ok: true, status })
-    const original = (await actions.tasks(canvasId))[0]!
+    const original = (await persist.readTasks(canvasId))[0]!
     await vi.advanceTimersByTimeAsync(65_000)
     expect(agentsInRoom(canvasId)).toHaveLength(0)
-    expect(original.endedAt).toBeDefined()
+    expect((await persist.readTasks(canvasId))[0]).toMatchObject({ id: original.id, endedAt: expect.any(Number) })
     expect(await create('Other')).toContain('set_status')
     await overMcp('get_tokens', {})
     expect(agentsInRoom(canvasId).some((p) => p.name === 'Claude')).toBe(true)
@@ -123,7 +122,7 @@ describe('MCP status across a pause', () => {
     ]) {
       expect(await write('edit_frame_html', { frame_id: frameId, old_str, new_str })).not.toContain('set_status')
     }
-    const tasks = (await actions.tasks(canvasId)).filter((task) => task.agentName === 'Claude')
+    const tasks = (await persist.readTasks(canvasId)).filter((task) => task.agentName === 'Claude')
     expect(tasks).toHaveLength(1)
     expect(tasks[0]!.id).toBe(original.id)
     expect(tasks[0]!.endedAt).toBeUndefined()
@@ -366,34 +365,7 @@ describe('an MCP agent and the Doop Agent get the same answer from a shared tool
     const { captureDecision } = await import('../server/canvas/actions/memory.ts')
     for (const source of ['feedback', 'comment'] as const)
       captureDecision(canvasId, { source, from: 'Designer', text: 'Use orange' })
-    expect(actions.getDecisions(canvasId)).toEqual([])
-  })
-
-  it('dismisses pending suggestions and ignores late summaries only after a durable deletion', async () => {
-    actions.recordChatDecision(canvasId, 'Keep corners round', actor())
-    const { id } = actions.getDecisions(canvasId)[0]!
-    const suggestion = actions.addProposal(canvasId, {
-      guideName: 'buttons',
-      rule: '- Use round buttons',
-      rationale: 'Corners',
-      basedOn: [id],
-    })
-    const persist = await import('../server/db/persist.ts')
-    vi.spyOn(persist, 'deleteDecision').mockImplementation((rows) => rows.also('the deletion', sql`select 1`))
-    const storing = vi.spyOn(RowBatch.prototype, 'store').mockRejectedValueOnce(new Error('database unavailable'))
-    const deleteDecision = () => transaction(async () => actions.deleteDecision(canvasId, id, actor()))
-    await expect(deleteDecision()).rejects.toThrow(NotSaved)
-    expect(actions.getDecisions(canvasId)).toHaveLength(1)
-    expect(suggestion.status).toBe('pending')
-    storing.mockResolvedValue()
-    const deleting = deleteDecision()
-    actions.recordChatDecision(canvasId, 'Keep the accents green', actor())
-    expect(await deleting).toBe(true)
-    await actions.setDecisionSummary(canvasId, id, 'Prefer rounded shapes')
-    expect(actions.getDecisions(canvasId).map((d) => d.text)).toEqual(['Keep the accents green'])
-    expect(suggestion.status).toBe('dismissed')
-    actions.resolveProposal(canvasId, suggestion.id, true, actor())
-    expect(store.getGuidelines(canvasId)).toEqual([])
+    expect(decisionsOf(canvasId)).toEqual([])
   })
 
   it('set_canvas_thumbnail', async () => {

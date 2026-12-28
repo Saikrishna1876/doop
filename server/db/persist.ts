@@ -21,7 +21,21 @@ import { parseCardScope } from '../../shared/cardScope.ts'
 import fs from 'node:fs'
 import path from 'node:path'
 import { nanoid } from 'nanoid'
-import { and, desc, eq, getTableColumns, inArray, isNotNull, isNull, ne, notExists, notInArray, sql } from 'drizzle-orm'
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  getTableColumns,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  notExists,
+  notInArray,
+  or,
+  sql,
+} from 'drizzle-orm'
 import { db, type Db } from './index.ts'
 import { pendingActorRevoke } from '../workspaces/accessReads.ts'
 import { fileActorOutline } from '../canvas/actor/actorBackend.ts'
@@ -32,6 +46,7 @@ import * as t from './schema.ts'
 import { AGENT_ROLES, isJobWorker, roleByAgentName } from '../../shared/agents.ts'
 import { isCommunityCategory } from '../../shared/types.ts'
 import { storedLinkAccess, type CanvasRole, type LinkAccess } from '../../shared/canvasRole.ts'
+import type { CommentPlace } from '../../shared/comments.ts'
 import type { ComponentDef, LibraryComponent } from '../../shared/components.ts'
 import type { DesignToken, TokenType } from '../../shared/designTokens.ts'
 import { storable } from '../../shared/storableText.ts'
@@ -249,6 +264,16 @@ const CANVAS_TABLES = [
   t.canvasMembers,
 ]
 
+/** Is the canvas still there? Locked, so that its deletion waits, and takes what is stored for it meanwhile too. */
+async function holdCanvas(tx: Pick<Db, 'select'>, canvasId: string): Promise<boolean> {
+  const rows = await tx
+    .select({ id: t.canvases.id })
+    .from(t.canvases)
+    .where(eq(t.canvases.id, canvasId))
+    .for('key share')
+  return rows.length > 0
+}
+
 /* in the order other transactions take these rows (the canvas's own first, a frame's before its
    refs, a component's before its revisions), so that none waits on this one while it waits on them */
 async function deleteRowsOf(writer: Pick<Db, 'delete'>, canvasId: string): Promise<void> {
@@ -456,47 +481,77 @@ export async function listGuidelineVersions(canvasId: string, name: string) {
 }
 
 export function saveDecision(rows: RowBatch, canvasId: string, d: DesignDecision) {
-  rows.put(
-    t.decisions,
-    {
-      id: d.id,
-      canvasId,
-      text: d.text,
-      summary: d.summary ?? null,
-      source: d.source,
-      frameId: d.frameId ?? null,
-      fromName: d.from,
-      agentName: d.agentName ?? null,
-      at: d.at,
-      distilledAt: d.distilledAt ?? null,
-    },
-    ['summary', 'distilledAt'],
-  )
+  rows.put(t.decisions, {
+    id: d.id,
+    canvasId,
+    text: d.text,
+    source: d.source,
+    frameId: d.frameId ?? null,
+    fromName: d.from,
+    agentName: d.agentName ?? null,
+    at: d.at,
+  })
 }
 
-export function deleteDecision(rows: RowBatch, id: string) {
-  rows.drop(t.decisions, { id })
+/** The model's short form of a decision. Undefined once the decision is deleted. */
+export async function setDecisionSummary(canvasId: string, id: string, summary: string) {
+  const [row] = await db.update(t.decisions).set(storable({ summary })).where(decisionIs(canvasId, id)).returning()
+  return row && decisionOf(row)
 }
 
-export function saveProposal(rows: RowBatch, canvasId: string, p: MemoryProposal) {
-  rows.put(
-    t.memoryProposals,
-    {
-      id: p.id,
-      canvasId,
-      guideName: p.guideName,
-      guideTitle: p.guideTitle ?? null,
-      rule: p.rule,
-      rationale: p.rationale,
-      basedOn: p.basedOn.join(','),
-      at: p.at,
-      status: p.status,
-      resolvedBy: p.resolvedBy ?? null,
-      resolvedAt: p.resolvedAt ?? null,
-    },
-    ['status', 'resolvedBy', 'resolvedAt'],
-  )
+/** Delete a decision, and dismiss the pending suggestions that quote it: these are answered. Undefined when there is
+ *  no such decision. */
+export function deleteDecision(canvasId: string, id: string, by: string): Promise<MemoryProposal[] | undefined> {
+  return db.transaction(async (tx) => {
+    const deleted = await tx.delete(t.decisions).where(decisionIs(canvasId, id)).returning({ id: t.decisions.id })
+    if (!deleted.length) return undefined
+    const quoting = sql`${id} = any(string_to_array(${t.memoryProposals.basedOn}, ','))`
+    const dismissed = await tx
+      .update(t.memoryProposals)
+      .set({ status: 'dismissed', resolvedBy: by, resolvedAt: Date.now() })
+      .where(and(pendingOn(canvasId), quoting))
+      .returning()
+    return dismissed.map(proposalOf)
+  })
 }
+
+const decisionIs = (canvasId: string, id: string) => and(eq(t.decisions.canvasId, canvasId), eq(t.decisions.id, id))
+
+/** Store a rule suggested from decisions, which are used up by it. False, and nothing stored, when one of them was
+ *  deleted meanwhile. */
+export function insertProposal(canvasId: string, proposal: MemoryProposal): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    const evidence = and(eq(t.decisions.canvasId, canvasId), inArray(t.decisions.id, proposal.basedOn))
+    /* locked, so none is deleted until the suggestion is there to be dismissed with it */
+    const found = await tx.select({ id: t.decisions.id }).from(t.decisions).where(evidence).for('update')
+    if (found.length < proposal.basedOn.length) return false
+    await tx.update(t.decisions).set({ distilledAt: proposal.at }).where(evidence)
+    const { basedOn, ...row } = proposal
+    await tx.insert(t.memoryProposals).values(storable({ ...row, canvasId, basedOn: basedOn.join(',') }))
+    return true
+  })
+}
+
+/** Answer a suggested rule that is still pending: undefined when it is not. `then` goes with the answer: when it
+ *  throws, the suggestion stays pending. */
+export function answerProposal(
+  canvasId: string,
+  id: string,
+  answer: Required<Pick<MemoryProposal, 'status' | 'resolvedBy' | 'resolvedAt'>>,
+  then: (proposal: MemoryProposal) => void,
+): Promise<MemoryProposal | undefined> {
+  return db.transaction(async (tx) => {
+    const pending = and(eq(t.memoryProposals.id, id), pendingOn(canvasId))
+    const [row] = await tx.update(t.memoryProposals).set(answer).where(pending).returning()
+    if (!row) return undefined
+    const proposal = proposalOf(row)
+    then(proposal)
+    return proposal
+  })
+}
+
+const pendingOn = (canvasId: string) =>
+  and(eq(t.memoryProposals.canvasId, canvasId), eq(t.memoryProposals.status, 'pending'))
 
 /** Persist a duplicated page as one unit: the canvas's new page list and
  * every copied frame land together or not at all, so a copy is never half
@@ -800,8 +855,11 @@ export function saveTask(rows: RowBatch, canvasId: string, task: AgentTask) {
       color: task.color,
       status: task.status,
       startedAt: task.startedAt,
+      runStartedAt: task.runStartedAt ?? null,
       endedAt: task.endedAt ?? null,
       auto: task.auto ?? false,
+      progressDone: task.progress?.done ?? null,
+      progressTotal: task.progress?.total ?? null,
       queuedBy: task.queuedBy ?? null,
       queuedByUserId: task.queuedByUserId ?? null,
       claimedAt: task.claimedAt ?? null,
@@ -821,6 +879,8 @@ export function saveTask(rows: RowBatch, canvasId: string, task: AgentTask) {
     [
       'endedAt',
       'auto',
+      'progressDone',
+      'progressTotal',
       'status',
       'agentName',
       'agentKey',
@@ -839,34 +899,7 @@ export function saveTask(rows: RowBatch, canvasId: string, task: AgentTask) {
   )
 }
 
-export function saveFeedback(rows: RowBatch, fb: TaskFeedback) {
-  rows.put(
-    t.feedback,
-    {
-      id: fb.id,
-      taskId: fb.taskId,
-      canvasId: fb.canvasId,
-      agentName: fb.agentName,
-      targetAgent: fb.targetAgent ?? null,
-      fromName: fb.from,
-      fromUserId: fb.fromUserId ?? null,
-      text: fb.text,
-      at: fb.at,
-      deliveredAt: fb.deliveredAt ?? null,
-      claimedBy: fb.claimedBy ?? null,
-      claimedByResident: fb.claimedByResident ?? null,
-      completedAt: fb.completedAt ?? null,
-      failedAt: fb.failedAt ?? null,
-      failureReason: fb.failureReason ?? null,
-      runner: fb.runner ? JSON.stringify(fb.runner) : null,
-      reply: fb.reply ?? null,
-      ranOn: fb.ranOn ?? null,
-    },
-    ['deliveredAt', 'claimedBy', 'claimedByResident', 'completedAt', 'failedAt', 'failureReason', 'reply', 'ranOn'],
-  )
-}
-
-/* Agent tasks and their feedback are read per canvas when it opens or is asked about (server/canvas/actions/taskLog.ts), never
+/* Agent tasks are read per canvas when it opens or is asked about (server/canvas/actions/taskLog.ts), never
    at boot. What a restart left half done is settled in the table first (settleInterruptedWork). */
 
 function taskFromRow(row: typeof t.tasks.$inferSelect): AgentTask {
@@ -878,8 +911,12 @@ function taskFromRow(row: typeof t.tasks.$inferSelect): AgentTask {
     color: row.color,
     status: row.status,
     startedAt: row.startedAt,
+    ...(row.runStartedAt != null ? { runStartedAt: row.runStartedAt } : {}),
     ...(row.endedAt != null ? { endedAt: row.endedAt } : {}),
     ...(row.auto ? { auto: true } : {}),
+    ...(row.progressDone != null && row.progressTotal != null
+      ? { progress: { done: row.progressDone, total: row.progressTotal } }
+      : {}),
     ...(row.queuedBy != null ? { queuedBy: row.queuedBy } : {}),
     ...(row.queuedByUserId != null ? { queuedByUserId: row.queuedByUserId } : {}),
     ...(row.claimedAt != null ? { claimedAt: row.claimedAt } : {}),
@@ -921,41 +958,106 @@ function feedbackFromRow(row: typeof t.feedback.$inferSelect): TaskFeedback {
 }
 
 /** A canvas's newest tasks (and every card still on its board, however old: the cap bounds
- *  history, never open work) and newest feedback, newest first. */
-export async function readTasks(canvasId: string): Promise<{ tasks: AgentTask[]; feedback: TaskFeedback[] }> {
-  const [newest, openCards, feedbackRows] = await Promise.all([
+ *  history, never open work), newest first. */
+export async function readTasks(canvasId: string): Promise<AgentTask[]> {
+  const [newest, openCards] = await Promise.all([
     db.select().from(t.tasks).where(eq(t.tasks.canvasId, canvasId)).orderBy(desc(t.tasks.startedAt)).limit(LOG_CAP),
     db
       .select()
       .from(t.tasks)
       .where(and(eq(t.tasks.canvasId, canvasId), isNull(t.tasks.endedAt), isNotNull(t.tasks.queuedBy))),
-    db.select().from(t.feedback).where(eq(t.feedback.canvasId, canvasId)).orderBy(desc(t.feedback.at)).limit(LOG_CAP),
   ])
   const ids = new Set(newest.map((row) => row.id))
   const older = openCards.filter((row) => !ids.has(row.id)).sort((a, b) => b.startedAt - a.startedAt)
-  return { tasks: [...newest, ...older].map(taskFromRow), feedback: feedbackRows.map(feedbackFromRow) }
+  return [...newest, ...older].map(taskFromRow)
 }
 
-/** The canvas a task (or a feedback entry) is on, from its row. */
+export async function readTask(canvasId: string, id: string): Promise<AgentTask | undefined> {
+  const [row] = await db
+    .select()
+    .from(t.tasks)
+    .where(and(eq(t.tasks.id, id), eq(t.tasks.canvasId, canvasId)))
+  return row && taskFromRow(row)
+}
+
+/* Feedback is never in memory: a look at it reads it, and a change is one write that answers what it stored or changed. */
+
+const FEEDBACK_IS = {
+  /* not handed to an agent yet */
+  waiting: and(isNull(t.feedback.deliveredAt), isNull(t.feedback.failedAt)),
+  failed: isNotNull(t.feedback.failedAt),
+  any: undefined,
+}
+
+/** A canvas's newest feedback, newest first. */
+export async function readFeedback(canvasId: string): Promise<TaskFeedback[]> {
+  const rows = await db
+    .select()
+    .from(t.feedback)
+    .where(eq(t.feedback.canvasId, canvasId))
+    .orderBy(desc(t.feedback.at))
+    .limit(LOG_CAP)
+  return rows.map(feedbackFromRow)
+}
+
+/** A canvas's feedback not handed to an agent yet, oldest first, with the identity of the agent whose work it is about,
+ *  from its task. */
+export async function readWaitingFeedback(canvasId: string): Promise<TaskFeedback[]> {
+  const rows = await db
+    .select({ feedback: t.feedback, agentKey: t.tasks.agentKey })
+    .from(t.feedback)
+    .leftJoin(t.tasks, eq(t.tasks.id, t.feedback.taskId))
+    .where(and(eq(t.feedback.canvasId, canvasId), FEEDBACK_IS.waiting))
+    .orderBy(asc(t.feedback.at))
+  return rows.map(({ feedback, agentKey }) => ({ ...feedbackFromRow(feedback), ...(agentKey ? { agentKey } : {}) }))
+}
+
+/** Store new feedback, unless its canvas is deleted. */
+export function insertFeedback(feedback: TaskFeedback): Promise<TaskFeedback[]> {
+  return db.transaction(async (tx) => {
+    if (!(await holdCanvas(tx, feedback.canvasId))) return []
+    const { from, runner, ...row } = feedback
+    const values = storable({ ...row, fromName: from, runner: runner ? JSON.stringify(runner) : null })
+    return (await tx.insert(t.feedback).values(values).returning()).map(feedbackFromRow)
+  })
+}
+
+/** Change these entries, the ones that are still in this state. */
+export async function changeFeedback(
+  ids: string[],
+  state: keyof typeof FEEDBACK_IS,
+  set: Partial<typeof t.feedback.$inferInsert>,
+): Promise<TaskFeedback[]> {
+  const those = and(inArray(t.feedback.id, ids), FEEDBACK_IS[state])
+  return (await db.update(t.feedback).set(storable(set)).where(those).returning()).map(feedbackFromRow)
+}
+
+/** The canvas a task is on, from its row. */
 export async function taskCanvasId(taskId: string): Promise<string | undefined> {
   const [row] = await db.select({ canvasId: t.tasks.canvasId }).from(t.tasks).where(eq(t.tasks.id, taskId))
   return row?.canvasId
 }
 
-export async function feedbackCanvasId(feedbackId: string): Promise<string | undefined> {
-  const [row] = await db.select({ canvasId: t.feedback.canvasId }).from(t.feedback).where(eq(t.feedback.id, feedbackId))
-  return row?.canvasId
+export async function readFeedbackEntry(id: string): Promise<TaskFeedback | undefined> {
+  const [row] = await db.select().from(t.feedback).where(eq(t.feedback.id, id))
+  return row && feedbackFromRow(row)
 }
 
-/** For the home list, of canvases whose tasks are not in memory: the agents that worked on
- *  each among its newest tasks (one entry per name and owner, with when it last started), and
- *  its unfinished tasks. */
-export async function readTaskSummaries(canvasIds: readonly string[]): Promise<{
-  agents: { canvasId: string; name: string; owner: string | undefined; lastAt: number }[]
-  open: Map<string, AgentTask[]>
-}> {
-  const open = new Map<string, AgentTask[]>()
-  if (!canvasIds.length) return { agents: [], open }
+/** An agent that worked on a canvas: the user whose token it connected under, and when it last
+ *  started a task there. */
+export interface CanvasAgent {
+  name: string
+  owner: string | undefined
+  lastAt: number
+}
+
+/** For the home list, per canvas: the agents that worked on it among its newest tasks, most recent first, and its
+ *  unfinished tasks. */
+export async function readAgentWork(
+  canvasIds: readonly string[],
+): Promise<Map<string, { agents: CanvasAgent[]; active: AgentTask[] }>> {
+  const work = new Map(canvasIds.map((id) => [id, { agents: [] as CanvasAgent[], active: [] as AgentTask[] }]))
+  if (!canvasIds.length) return work
   const ids = sql.join(
     canvasIds.map((id) => sql`${id}`),
     sql`, `,
@@ -970,7 +1072,8 @@ export async function readTaskSummaries(canvasIds: readonly string[]): Promise<{
         where tasks.canvas_id = c.id order by tasks.started_at desc limit ${LOG_CAP}
       ) n
       where c.id in (${ids}) and n.agent_name <> ''
-      group by n.canvas_id, n.agent_name, n.owner`),
+      group by n.canvas_id, n.agent_name, n.owner
+      order by last_at desc`),
     /* through tasks_open_idx: unfinished tasks are a handful */
     db
       .select()
@@ -978,15 +1081,15 @@ export async function readTaskSummaries(canvasIds: readonly string[]): Promise<{
       .where(and(inArray(t.tasks.canvasId, [...canvasIds]), isNull(t.tasks.endedAt), isNull(t.tasks.failedAt)))
       .orderBy(desc(t.tasks.startedAt)),
   ])
-  for (const row of openRows) open.set(row.canvasId, [...(open.get(row.canvasId) ?? []), taskFromRow(row)])
-  const rows = (agentRows as unknown as { rows: Record<string, unknown>[] }).rows
-  const agents = rows.map((row) => ({
-    canvasId: String(row.canvas_id),
-    name: String(row.agent_name),
-    owner: row.owner == null ? undefined : String(row.owner),
-    lastAt: Number(row.last_at),
-  }))
-  return { agents, open }
+  for (const row of openRows) work.get(row.canvasId)?.active.push(taskFromRow(row))
+  for (const row of (agentRows as unknown as { rows: Record<string, unknown>[] }).rows) {
+    const agents = work.get(String(row.canvas_id))?.agents
+    const name = String(row.agent_name)
+    /* one entry per name, under the owner it last worked for */
+    if (!agents || agents.some((seen) => seen.name === name)) continue
+    agents.push({ name, owner: row.owner == null ? undefined : String(row.owner), lastAt: Number(row.last_at) })
+  }
+  return work
 }
 
 /** Canvases with an unfinished task: the ones a Live Activity can follow. */
@@ -1026,15 +1129,7 @@ export async function canvasesWithWaitingComments(canvasIds: readonly string[]):
   const rows = await db
     .selectDistinct({ canvasId: t.comments.canvasId })
     .from(t.comments)
-    .where(
-      and(
-        eq(t.comments.forAgent, true),
-        isNull(t.comments.claimedBy),
-        isNull(t.comments.failedAt),
-        isNull(t.comments.resolvedAt),
-        inArray(t.comments.canvasId, [...canvasIds]),
-      ),
-    )
+    .where(and(COMMENT_IS.waiting, inArray(t.comments.canvasId, [...canvasIds])))
   return new Set(rows.map((row) => row.canvasId))
 }
 
@@ -1044,9 +1139,7 @@ export async function canvasesWithWaitingFeedback(canvasIds: readonly string[]):
   const rows = await db
     .selectDistinct({ canvasId: t.feedback.canvasId })
     .from(t.feedback)
-    .where(
-      and(isNull(t.feedback.deliveredAt), isNull(t.feedback.failedAt), inArray(t.feedback.canvasId, [...canvasIds])),
-    )
+    .where(and(FEEDBACK_IS.waiting, inArray(t.feedback.canvasId, [...canvasIds])))
   return new Set(rows.map((row) => row.canvasId))
 }
 
@@ -1112,66 +1205,31 @@ export async function settleInterruptedWork(now = Date.now()): Promise<void> {
   await Promise.all(writes)
 }
 
-export function saveComment(rows: RowBatch, c: ElementComment) {
-  rows.put(
-    t.comments,
-    {
-      id: c.id,
-      canvasId: c.canvasId,
-      frameId: c.frameId ?? null,
-      elementId: c.elementId ?? null,
-      elementOrigin: c.elementOrigin ?? null,
-      /* the pre-element-id anchor is spent once the comment is saved again */
-      selector: null,
-      snippet: c.snippet,
-      pageId: c.pageId ?? null,
-      x: c.x ?? null,
-      y: c.y ?? null,
-      fromName: c.from,
-      fromUserId: c.fromUserId ?? null,
-      authorKind: c.authorKind ?? null,
-      editedAt: c.editedAt ?? null,
-      text: c.text,
-      at: c.at,
-      forAgent: c.forAgent ?? false,
-      targetAgent: c.targetAgent ?? null,
-      claimedBy: c.claimedBy ?? null,
-      claimedAt: c.claimedAt ?? null,
-      failedAt: c.failedAt ?? null,
-      failureReason: c.failureReason ?? null,
-      resolvedBy: c.resolvedBy ?? null,
-      resolvedAt: c.resolvedAt ?? null,
-      parentId: c.parentId ?? null,
-    },
-    [
-      'text',
-      'editedAt',
-      /* a moved thread keeps its id and takes a new anchor */
-      'frameId',
-      'elementId',
-      'elementOrigin',
-      'selector',
-      'snippet',
-      'pageId',
-      'x',
-      'y',
-      /* a request handed back to the person is no longer the agent's */
-      'forAgent',
-      'claimedBy',
-      'claimedAt',
-      'failedAt',
-      'failureReason',
-      'resolvedBy',
-      'resolvedAt',
-    ],
-  )
+/* Comments are never in memory: a look at them reads them, and a change is one write that takes a comment only while it
+   is as the change expects. */
+
+/** How many comments of a canvas are shown, newest first. */
+const COMMENTS_SHOWN = 100
+
+const COMMENT_IS = {
+  open: isNull(t.comments.resolvedAt),
+  /* asks an agent for work that no agent took yet */
+  waiting: and(
+    eq(t.comments.forAgent, true),
+    isNull(t.comments.claimedBy),
+    isNull(t.comments.failedAt),
+    isNull(t.comments.resolvedAt),
+  ),
+  failed: and(isNotNull(t.comments.failedAt), isNull(t.comments.resolvedAt)),
+  /* still anchored by a positional CSS path from before element ids */
+  unstamped: isNotNull(t.comments.selector),
 }
 
-/* A canvas's comments are read into memory when the canvas is in use (actions.comments) and
-   dropped when it is left; boot reads none. What spans canvases asks the table. */
-
-/** How many comments of a canvas memory keeps, newest first. */
-const COMMENTS_KEPT = 100
+/** The conversation a comment belongs to: its root and the replies. */
+function threadOf({ canvasId, id, parentId }: Pick<ElementComment, 'canvasId' | 'id' | 'parentId'>) {
+  const rootId = parentId ?? id
+  return and(eq(t.comments.canvasId, canvasId), or(eq(t.comments.id, rootId), eq(t.comments.parentId, rootId)))
+}
 
 function commentOf(row: typeof t.comments.$inferSelect): ElementComment {
   return {
@@ -1202,56 +1260,154 @@ function commentOf(row: typeof t.comments.$inferSelect): ElementComment {
   }
 }
 
-/** A canvas's newest `COMMENTS_KEPT` comments, newest first. */
+/** A canvas's newest `COMMENTS_SHOWN` comments, newest first. */
 export async function readComments(canvasId: string): Promise<ElementComment[]> {
   const rows = await db
     .select()
     .from(t.comments)
     .where(eq(t.comments.canvasId, canvasId))
     .orderBy(desc(t.comments.at))
-    .limit(COMMENTS_KEPT)
+    .limit(COMMENTS_SHOWN)
   return rows.map(commentOf)
 }
 
-/** The canvas a comment is on, by its id alone (a link, a route), or undefined for none. */
-export async function readCommentCanvas(commentId: string): Promise<string | undefined> {
-  const [row] = await db.select({ canvasId: t.comments.canvasId }).from(t.comments).where(eq(t.comments.id, commentId))
-  return row?.canvasId
+export async function readComment(id: string): Promise<ElementComment | undefined> {
+  const [row] = await db.select().from(t.comments).where(eq(t.comments.id, id))
+  return row && commentOf(row)
 }
 
-/** Does a comment on this canvas ask an agent for work nobody has taken yet? */
-export async function hasOpenAgentComments(canvasId: string): Promise<boolean> {
-  const [row] = await db
-    .select({ id: t.comments.id })
-    .from(t.comments)
-    .where(
-      and(
-        eq(t.comments.canvasId, canvasId),
-        eq(t.comments.forAgent, true),
-        isNull(t.comments.claimedBy),
-        isNull(t.comments.failedAt),
-        isNull(t.comments.resolvedAt),
-      ),
-    )
-    .limit(1)
-  return !!row
+/** The whole conversation a comment belongs to, oldest first. */
+export async function readThread(comment: ElementComment): Promise<ElementComment[]> {
+  const rows = await db.select().from(t.comments).where(threadOf(comment)).orderBy(asc(t.comments.at))
+  return rows.map(commentOf)
+}
+
+/** A canvas's comments that ask an agent for work no agent took yet, oldest first. */
+export async function readWaitingComments(canvasId: string): Promise<ElementComment[]> {
+  const waiting = and(eq(t.comments.canvasId, canvasId), COMMENT_IS.waiting)
+  const rows = await db.select().from(t.comments).where(waiting).orderBy(asc(t.comments.at))
+  return rows.map(commentOf)
+}
+
+/* Each write answers the comments it stored or changed, as they are now. */
+
+/** The columns of a comment's `CommentPlace`. */
+const COMMENT_PLACE = {
+  frameId: t.comments.frameId,
+  elementId: t.comments.elementId,
+  elementOrigin: t.comments.elementOrigin,
+  snippet: t.comments.snippet,
+  pageId: t.comments.pageId,
+  x: t.comments.x,
+  y: t.comments.y,
+}
+
+/** Store a new comment, unless its canvas is deleted. A reply goes where its thread is by now, later than all of it
+ *  (`at` puts a thread in order), and there is none once the thread is resolved. */
+export function insertComment(comment: ElementComment): Promise<ElementComment[]> {
+  return db.transaction(async (tx) => {
+    if (!(await holdCanvas(tx, comment.canvasId))) return []
+    const { from, ...row } = comment
+    let place: Partial<typeof t.comments.$inferInsert> = {}
+    if (comment.parentId) {
+      const root = and(eq(t.comments.id, comment.parentId), COMMENT_IS.open)
+      /* locked, so the thread is neither resolved nor moved until the reply is in it */
+      const [thread] = await tx.select(COMMENT_PLACE).from(t.comments).where(root).for('update')
+      if (!thread) return []
+      place = thread
+    }
+    const next = tx
+      .select({ at: sql`max(${t.comments.at}) + 1` })
+      .from(t.comments)
+      .where(threadOf(comment))
+    const rows = await tx
+      .insert(t.comments)
+      .values({
+        ...storable({ ...row, fromName: from }),
+        ...place,
+        at: sql`greatest(${comment.at}::bigint, (${next}))`,
+      })
+      .returning()
+    return rows.map(commentOf)
+  })
+}
+
+/** Change these comments, the ones that are still in this state. */
+export async function changeComments(
+  ids: string[],
+  state: keyof typeof COMMENT_IS,
+  set: Partial<typeof t.comments.$inferInsert>,
+): Promise<ElementComment[]> {
+  const those = and(inArray(t.comments.id, ids), COMMENT_IS[state])
+  const rows = await db.update(t.comments).set(storable(set)).where(those).returning()
+  return rows.map(commentOf)
+}
+
+/** Reword a comment, unless it was resolved or edited since it was read. */
+export async function rewordComment({ id, at, editedAt }: ElementComment, text: string): Promise<ElementComment[]> {
+  const asRead = editedAt === undefined ? isNull(t.comments.editedAt) : eq(t.comments.editedAt, editedAt)
+  const rows = await db
+    .update(t.comments)
+    .set(storable({ text, editedAt: Math.max(Date.now(), (editedAt ?? at) + 1) }))
+    .where(and(eq(t.comments.id, id), COMMENT_IS.open, asRead))
+    .returning()
+  return rows.map(commentOf)
+}
+
+/** Wait for a reply on its way to this comment's thread, which holds the same lock: the next statement sees it. */
+const lockComment = (tx: Pick<Db, 'select'>, id: string) =>
+  tx.select({ id: t.comments.id }).from(t.comments).where(eq(t.comments.id, id)).for('update')
+
+/** Take a whole thread to another place. */
+export function moveThread(root: ElementComment, anchor: CommentPlace): Promise<ElementComment[]> {
+  const nowhere = {
+    frameId: null,
+    elementId: null,
+    elementOrigin: null,
+    selector: null,
+    pageId: null,
+    x: null,
+    y: null,
+  }
+  return db.transaction(async (tx) => {
+    await lockComment(tx, root.id)
+    const place = storable({ ...nowhere, ...anchor })
+    const rows = await tx.update(t.comments).set(place).where(threadOf(root)).returning()
+    return rows.map(commentOf)
+  })
+}
+
+/** Resolve a comment, and with a root the open replies under it. */
+export function resolveComments(comment: ElementComment, by: string): Promise<ElementComment[]> {
+  const closing = and(comment.parentId ? eq(t.comments.id, comment.id) : threadOf(comment), COMMENT_IS.open)
+  return db.transaction(async (tx) => {
+    await lockComment(tx, comment.id)
+    const rows = await tx.update(t.comments).set({ resolvedBy: by, resolvedAt: Date.now() }).where(closing).returning()
+    return rows.map(commentOf)
+  })
+}
+
+/** A comment still anchored by a positional CSS path, from before element ids. */
+export interface LegacyComment {
+  id: string
+  frameId: string
+  selector: string
 }
 
 /** At boot: a request an agent had claimed but not finished when the process stopped will not
- *  be finished, so it is failed, for the person to retry. Then the comments still anchored by a
- *  positional CSS path from before element ids: comment id -> that path. */
-async function bootComments(): Promise<Map<string, string>> {
+ *  be finished, so it is failed, for the person to retry. Then the comments still anchored the old way. */
+async function bootComments(): Promise<LegacyComment[]> {
   await db
     .update(t.comments)
     .set({ failedAt: Date.now(), failureReason: 'The agent stopped before finishing. Retry when you are ready.' })
     .where(and(isNotNull(t.comments.claimedBy), isNull(t.comments.resolvedAt), isNull(t.comments.failedAt)))
   const legacy = await db
-    .select({ id: t.comments.id, selector: t.comments.selector })
+    .select({ id: t.comments.id, frameId: t.comments.frameId, selector: t.comments.selector })
     .from(t.comments)
     .where(
       and(isNull(t.comments.elementId), isNotNull(t.comments.frameId), notInArray(t.comments.selector, ['', 'body'])),
     )
-  return new Map(legacy.flatMap(({ id, selector }) => (selector ? [[id, selector] as const] : [])))
+  return legacy.flatMap(({ id, frameId, selector }) => (frameId && selector ? [{ id, frameId, selector }] : []))
 }
 
 /* Activity lines are never held in memory: each is written here and sent to the canvas's room
@@ -1385,9 +1541,8 @@ export async function settleWrites(getFrame: (id: string) => Frame | undefined):
 /* ------------------------------------------------------------------ */
 
 export interface Hydrated {
-  /** comment id -> the positional CSS path an element comment was anchored
-   *  by before element ids; `backfillElementIds` turns each into a stamp */
-  legacyCommentSelectors: Map<string, string>
+  /** `backfillElementIds` turns the path of each into a stamp */
+  legacyComments: LegacyComment[]
 }
 
 const LOG_CAP = 100
@@ -1398,10 +1553,10 @@ const { legacyHistory: _legacyHistory, ...componentColumns } = getTableColumns(t
 /** What boot reads: no canvas (each is read when something opens it, `store.open`), only the
  *  comments still anchored the old way. */
 export async function hydrate(): Promise<Hydrated> {
-  const legacyCommentSelectors = await bootComments()
+  const legacyComments = await bootComments()
   /* earlier revisions are read per canvas when something needs them (store.loadRevisions) */
   forgetRevisionsFiled()
-  return { legacyCommentSelectors }
+  return { legacyComments }
 }
 
 /** Has the database any canvas at all? What boot asks before it seeds or imports, since it reads
@@ -1527,51 +1682,58 @@ export function canvasWritesPending(canvas: Canvas): boolean {
   return componentWritePending(canvas.id) || canvas.frames.some((frame) => frameWritePending(frame.id))
 }
 
-/** A canvas's newest `LOG_CAP` decisions and proposals, newest first: read when the canvas opens
- *  (server/canvas/actions/memory.ts `memoryLogsGate`). */
-export async function readMemoryLogs(
-  canvasId: string,
-): Promise<{ decisions: DesignDecision[]; proposals: MemoryProposal[] }> {
-  const [decisionRows, proposalRows] = await Promise.all([
-    db
-      .select()
-      .from(t.decisions)
-      .where(eq(t.decisions.canvasId, canvasId))
-      .orderBy(desc(t.decisions.at))
-      .limit(LOG_CAP),
-    db
-      .select()
-      .from(t.memoryProposals)
-      .where(eq(t.memoryProposals.canvasId, canvasId))
-      .orderBy(desc(t.memoryProposals.at))
-      .limit(LOG_CAP),
-  ])
-  return {
-    decisions: decisionRows.map((row) => ({
-      id: row.id,
-      text: row.text,
-      ...(row.summary != null ? { summary: row.summary } : {}),
-      source: row.source as DesignDecision['source'],
-      ...(row.frameId != null ? { frameId: row.frameId } : {}),
-      from: row.fromName,
-      ...(row.agentName != null ? { agentName: row.agentName } : {}),
-      at: row.at,
-      ...(row.distilledAt != null ? { distilledAt: row.distilledAt } : {}),
-    })),
-    proposals: proposalRows.map((row) => ({
-      id: row.id,
-      guideName: row.guideName,
-      ...(row.guideTitle != null ? { guideTitle: row.guideTitle } : {}),
-      rule: row.rule,
-      rationale: row.rationale,
-      basedOn: row.basedOn.split(',').filter(Boolean),
-      at: row.at,
-      status: row.status as MemoryProposal['status'],
-      ...(row.resolvedBy != null ? { resolvedBy: row.resolvedBy } : {}),
-      ...(row.resolvedAt != null ? { resolvedAt: row.resolvedAt } : {}),
-    })),
-  }
+/** A canvas's newest `LOG_CAP` decisions, newest first. */
+export async function readDecisions(canvasId: string): Promise<DesignDecision[]> {
+  const rows = await db
+    .select()
+    .from(t.decisions)
+    .where(eq(t.decisions.canvasId, canvasId))
+    .orderBy(desc(t.decisions.at))
+    .limit(LOG_CAP)
+  return rows.map(decisionOf)
 }
+
+/** Does the canvas have a decision in exactly these words? */
+export async function hasDecision(canvasId: string, text: string): Promise<boolean> {
+  const same = and(eq(t.decisions.canvasId, canvasId), eq(t.decisions.text, text))
+  return (await db.select({ id: t.decisions.id }).from(t.decisions).where(same).limit(1)).length > 0
+}
+
+const decisionOf = (row: typeof t.decisions.$inferSelect): DesignDecision => ({
+  id: row.id,
+  text: row.text,
+  ...(row.summary != null ? { summary: row.summary } : {}),
+  source: row.source as DesignDecision['source'],
+  ...(row.frameId != null ? { frameId: row.frameId } : {}),
+  from: row.fromName,
+  ...(row.agentName != null ? { agentName: row.agentName } : {}),
+  at: row.at,
+  ...(row.distilledAt != null ? { distilledAt: row.distilledAt } : {}),
+})
+
+/** A canvas's newest `LOG_CAP` suggested rules, newest first. */
+export async function readProposals(canvasId: string): Promise<MemoryProposal[]> {
+  const rows = await db
+    .select()
+    .from(t.memoryProposals)
+    .where(eq(t.memoryProposals.canvasId, canvasId))
+    .orderBy(desc(t.memoryProposals.at))
+    .limit(LOG_CAP)
+  return rows.map(proposalOf)
+}
+
+const proposalOf = (row: typeof t.memoryProposals.$inferSelect): MemoryProposal => ({
+  id: row.id,
+  guideName: row.guideName,
+  ...(row.guideTitle != null ? { guideTitle: row.guideTitle } : {}),
+  rule: row.rule,
+  rationale: row.rationale,
+  basedOn: row.basedOn.split(',').filter(Boolean),
+  at: row.at,
+  status: row.status as MemoryProposal['status'],
+  ...(row.resolvedBy != null ? { resolvedBy: row.resolvedBy } : {}),
+  ...(row.resolvedAt != null ? { resolvedAt: row.resolvedAt } : {}),
+})
 
 /** How many style guides each of these canvases has, from the table: for a list whose canvases
  *  are not all in memory (a canvas leaves memory only once its writes have landed). */

@@ -275,7 +275,7 @@ const HANDLERS: { [Name in SharedToolName]?: SharedToolHandler<Name> } = {
     access: 'comment',
     async run({ comment_id }, { canvas, actor }) {
       const missing = { ok: false, error: `no comment with id ${comment_id} on this canvas` } as const
-      const found = await actions.comment(comment_id)
+      const found = await persist.readComment(comment_id)
       if (!found || found.canvasId !== canvas.id) return missing
       const alreadyResolved = found.resolvedAt !== undefined
       const resolved = await actions.resolveComment(comment_id, actor.name)
@@ -294,9 +294,9 @@ const HANDLERS: { [Name in SharedToolName]?: SharedToolHandler<Name> } = {
   },
   save_decision: {
     access: 'edit',
-    run({ decision }, { canvas, actor }) {
+    async run({ decision }, { canvas, actor }) {
       try {
-        const saved = actions.recordChatDecision(canvas.id, decision, actor)
+        const saved = await actions.recordChatDecision(canvas.id, decision, actor)
         if (saved === 'disabled') return { ok: true, data: { ok: true, saved: false, note: DECISION_CAPTURE_OFF } }
         if (saved === undefined) return { ok: false, error: `no canvas with id ${canvas.id}` }
         return {

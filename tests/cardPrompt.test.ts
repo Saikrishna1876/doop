@@ -14,6 +14,7 @@ vi.mock('../server/http/middleware/canvasAccess.ts', () => ({
 vi.mock('../server/db/persist.ts', async () => (await import('./support/persistStandIn.ts')).persistStandIn())
 
 const actions = await import('../server/canvas/actions.ts')
+const persist = await import('../server/db/persist.ts')
 const { store } = await import('../server/canvas/store.ts')
 const { mountCardRoutes } = await import('../server/canvas/routes/cards.ts')
 
@@ -36,9 +37,6 @@ beforeEach(() => {
   )
   actions.hydrateLogs({
     tasks: new Map(),
-    feedback: new Map(),
-    decisions: new Map(),
-    proposals: new Map(),
   })
   canvasId = store.createCanvas('card prompt', 'kevin').id
 })
@@ -80,7 +78,7 @@ describe('overlapping prompt requests', () => {
     release()
     expect((await replay).id).toBe(id)
     expect(spend).toHaveBeenCalledTimes(1)
-    expect(await actions.tasks(canvasId)).toHaveLength(1)
+    expect(await persist.readTasks(canvasId)).toHaveLength(1)
   })
 
   it('releases the request id when the shared allowance check throws', async () => {
@@ -99,7 +97,7 @@ describe('addQueuedCard', () => {
     expect(longPrompt.length).toBeGreaterThan(200)
     const card = await actions.addQueuedCard(canvasId, longPrompt, 'kevin')
     expect(card?.status).toBe(longPrompt)
-    expect((await actions.tasks(canvasId))[0]?.status).toBe(longPrompt)
+    expect((await persist.readTasks(canvasId))[0]?.status).toBe(longPrompt)
   })
 
   it('caps a pasted document at MAX_CARD_CHARS', async () => {
@@ -111,7 +109,7 @@ describe('addQueuedCard', () => {
     const first = await actions.addQueuedCard(canvasId, longPrompt, 'kevin')
     const again = await actions.addQueuedCard(canvasId, ` ${longPrompt} `, 'kevin')
     expect(again?.id).toBe(first?.id)
-    expect(await actions.tasks(canvasId)).toHaveLength(1)
+    expect(await persist.readTasks(canvasId)).toHaveLength(1)
   })
 
   it('lets the same sender restart a failed prompt once, then start fresh after completion', async () => {
@@ -160,7 +158,7 @@ describe('addQueuedCard', () => {
     const a = await actions.addQueuedCard(canvasId, `${filler.repeat(3)}make it red`, 'kevin')
     const b = await actions.addQueuedCard(canvasId, `${filler.repeat(3)}make it blue`, 'kevin')
     expect(b?.id).not.toBe(a?.id)
-    expect(await actions.tasks(canvasId)).toHaveLength(2)
+    expect(await persist.readTasks(canvasId)).toHaveLength(2)
   })
 
   it('carries the selected frame and element as the card scope', async () => {
@@ -189,7 +187,7 @@ describe('addQueuedCard', () => {
       })
     expect((await queue(others))?.scope?.additionalTargets).toEqual(others)
     expect(await queue([...others, { frameId, selector: '#extra' }])).toBeUndefined()
-    expect(await actions.tasks(canvasId)).toHaveLength(1)
+    expect(await persist.readTasks(canvasId)).toHaveLength(1)
   })
 
   it('drops a scope whose frame is not on this canvas', async () => {

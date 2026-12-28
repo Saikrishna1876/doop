@@ -2,14 +2,28 @@ import { store } from '../store.ts'
 import * as persist from '../../db/persist.ts'
 import { DEFAULT_ROLE_NAME } from '../../../shared/agents.ts'
 import { runnerKey, type RunnerPick } from '../../../shared/agentRunner.ts'
-import { tasksNow, feedbackNow, fromTasks } from './taskLog.ts'
+import type { ElementComment, TaskFeedback } from '../../../shared/types.ts'
+import { tasksNow, fromTasks } from './taskLog.ts'
 import { canvasRoster, addressee, stageAgent } from './routing.ts'
-import { feedbackRunner, feedbackFor, awaitingOwner } from './feedback.ts'
+import { feedbackFor, awaitingOwner } from './feedback.ts'
 import { isOutsideCard } from './cards.ts'
-import { loadedComments } from './commentLog.ts'
+
+/** What waits for an agent beside the cards, which are in memory. */
+interface Waiting {
+  comments: ElementComment[]
+  feedback: TaskFeedback[]
+}
+
+async function readWaiting(canvasId: string): Promise<Waiting> {
+  const [comments, feedback] = await Promise.all([
+    persist.readWaitingComments(canvasId),
+    persist.readWaitingFeedback(canvasId),
+  ])
+  return { comments, feedback }
+}
 
 /** Distinct resident agents with work waiting, in the order work arrived. */
-function pendingWorkAgentsNow(canvasId: string): string[] {
+function pendingWorkAgentsNow(canvasId: string, { comments, feedback }: Waiting): string[] {
   const names: string[] = []
   const add = (name: string) => {
     if (!names.includes(name)) names.push(name)
@@ -21,21 +35,23 @@ function pendingWorkAgentsNow(canvasId: string): string[] {
       add(stageAgent(card, roster))
   }
   const now = Date.now()
-  for (const f of [...feedbackNow(canvasId)].reverse()) {
+  for (const f of feedback) {
     /* feedback still waiting for the outside agent whose work it is about is
        no resident's yet: addTaskFeedback wakes them when the wait is over */
-    if (!f.deliveredAt && !f.failedAt && !awaitingOwner(f, now))
-      add(addressee(f.targetAgent, roster) ?? DEFAULT_ROLE_NAME)
+    if (!awaitingOwner(f, now)) add(addressee(f.targetAgent, roster) ?? DEFAULT_ROLE_NAME)
   }
-  for (const c of [...loadedComments(canvasId)].reverse()) {
-    if (c.forAgent && !c.claimedBy && !c.failedAt && !c.resolvedAt)
-      add(addressee(c.targetAgent, roster) ?? DEFAULT_ROLE_NAME)
-  }
+  for (const c of comments) add(addressee(c.targetAgent, roster) ?? DEFAULT_ROLE_NAME)
   return names
 }
 
+const agentsWithWork = fromTasks(pendingWorkAgentsNow)
+
+export async function pendingWorkAgents(canvasId: string): Promise<string[]> {
+  return agentsWithWork(canvasId, await readWaiting(canvasId))
+}
+
 /** Of these canvases, the ones where a resident agent may find work: a card, feedback or an agent
- *  comment waiting in the table, or work in memory. Asked without opening them. */
+ *  comment waiting in the table, or a card in memory. Asked without opening them. */
 export async function canvasesWithWaitingWork(canvasIds: readonly string[]): Promise<string[]> {
   const waiting = await Promise.all([
     persist.canvasesWithWaitingCards(canvasIds),
@@ -44,7 +60,9 @@ export async function canvasesWithWaitingWork(canvasIds: readonly string[]): Pro
   ])
   /* a canvas not in memory has nothing waiting there: it leaves memory only once its writes landed */
   return canvasIds.filter(
-    (id) => waiting.some((set) => set.has(id)) || (!!store.canvasIfLoaded(id) && pendingWorkAgentsNow(id).length > 0),
+    (id) =>
+      waiting.some((set) => set.has(id)) ||
+      (!!store.canvasIfLoaded(id) && pendingWorkAgentsNow(id, { comments: [], feedback: [] }).length > 0),
   )
 }
 
@@ -76,17 +94,21 @@ export function workKey(payer: string, runner: RunnerPick | undefined): string {
  * usable model this sweep, so one stalled requester never blocks everyone
  * behind them.
  */
-function nextWorkNow(canvasId: string, agentName: string, skip?: ReadonlySet<string>): NextWork | undefined {
-  return oldestWork(canvasId, agentName, (work) => !!skip?.has(work.key))
+export async function nextWork(canvasId: string, agentName: string, skip?: ReadonlySet<string>) {
+  return oldestWork(canvasId, await readWaiting(canvasId), agentName, skip)
 }
 
-/** The oldest claimable work the predicate does not pass over. */
-function oldestWork(canvasId: string, agentName: string, passOver: (work: NextWork) => boolean): NextWork | undefined {
+const oldestWork = fromTasks(function oldestWork(
+  canvasId: string,
+  { comments, feedback }: Waiting,
+  agentName: string,
+  skip?: ReadonlySet<string>,
+): NextWork | undefined {
   let oldest: { at: number; work: NextWork } | undefined
   const consider = (at: number, userId: string | undefined, runner: RunnerPick | undefined) => {
     const payer = userId ?? ''
     const key = workKey(payer, runner)
-    if (passOver({ payer, key })) return
+    if (skip?.has(key)) return
     if (!oldest || at < oldest.at) oldest = { at, work: { payer, ...(runner ? { runner } : {}), key } }
   }
   const roster = canvasRoster(canvasId)
@@ -102,32 +124,12 @@ function oldestWork(canvasId: string, agentName: string, passOver: (work: NextWo
       consider(card.startedAt, card.queuedByUserId, card.runner)
     }
   }
-  for (const c of loadedComments(canvasId)) {
-    if (
-      c.forAgent &&
-      !c.claimedBy &&
-      !c.failedAt &&
-      !c.resolvedAt &&
-      (addressee(c.targetAgent, roster) ?? DEFAULT_ROLE_NAME) === agentName
-    ) {
-      consider(c.at, c.fromUserId, undefined)
-    }
+  for (const c of comments) {
+    if ((addressee(c.targetAgent, roster) ?? DEFAULT_ROLE_NAME) === agentName) consider(c.at, c.fromUserId, undefined)
   }
   const now = Date.now()
-  for (const f of feedbackNow(canvasId)) {
-    if (!f.deliveredAt && !f.failedAt && feedbackFor(f, { name: agentName }, roster, now)) {
-      consider(f.at, f.fromUserId, feedbackRunner(f))
-    }
+  for (const f of feedback) {
+    if (feedbackFor(f, { name: agentName }, roster, now)) consider(f.at, f.fromUserId, f.runner)
   }
   return oldest?.work
-}
-
-/** The requester behind the oldest work, for callers that bill but do not
- *  run; `skip` holds requesters (not work keys) who cannot pay. */
-function nextWorkPayerNow(canvasId: string, agentName: string, skip?: ReadonlySet<string>): string | undefined {
-  return oldestWork(canvasId, agentName, (work) => !!skip?.has(work.payer))?.payer
-}
-
-export const pendingWorkAgents = fromTasks(pendingWorkAgentsNow)
-export const nextWork = fromTasks(nextWorkNow)
-export const nextWorkPayer = fromTasks(nextWorkPayerNow)
+})

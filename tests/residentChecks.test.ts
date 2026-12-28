@@ -19,6 +19,7 @@ vi.mock('../server/models/agentModel.ts', async (importOriginal) => ({
 }))
 
 const actions = await import('../server/canvas/actions.ts')
+const persist = await import('../server/db/persist.ts')
 const { store } = await import('../server/canvas/store.ts')
 const resident = await import('../server/agents/resident.ts')
 const screenshot = await import('../server/render/screenshot.ts')
@@ -340,13 +341,10 @@ async function runCard(model: unknown, given: Partial<AgentTask> = {}, another =
   }
   actions.hydrateLogs({
     tasks: new Map([[canvasId, another ? [card, { ...card, id: 'also', status: 'Edit the notes' }] : [card]]]),
-    feedback: new Map(),
-    decisions: new Map(),
-    proposals: new Map(),
   })
   mocks.pickModel.mockResolvedValue(model)
   resident.onFeedback(canvasId)
-  const settled = async () => (await actions.tasks(canvasId)).find((t) => t.id === id)
+  const settled = async () => (await persist.readTasks(canvasId)).find((t) => t.id === id)
   await vi.waitFor(
     async () => {
       const card = await settled()

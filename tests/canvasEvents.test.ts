@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { storedComments } from './support/persistStandIn.ts'
 import type { AgentTask, Frame } from '../shared/types.ts'
 
 /* The event bus is what email and webhooks hang off; these tests pin down
@@ -47,11 +48,8 @@ beforeEach(async () => {
   )
   actions.hydrateLogs({
     tasks: new Map([[CANVAS, [card()]]]),
-    feedback: new Map(),
-    decisions: new Map(),
-    proposals: new Map(),
   })
-  actions.setComments(CANVAS, [])
+  storedComments.length = 0
   /* the canvas in memory, as the entry point that reached it opened it */
   store.init([{ id: CANVAS, name: 'Canvas', createdAt: 0, updatedAt: 0, frames: [] }])
   vi.spyOn(store, 'getFrame').mockImplementation((id) => (id === FRAME.id ? FRAME : undefined))
@@ -99,9 +97,6 @@ describe('what is an event', () => {
     expect(seen.map((s) => s.event.type)).toEqual(['task.completed'])
     actions.hydrateLogs({
       tasks: new Map([[CANVAS, [card()]]]),
-      feedback: new Map(),
-      decisions: new Map(),
-      proposals: new Map(),
     })
     /* a card hydrated mid-flight is failed as interrupted at boot; a human retry reopens it */
     await actions.retryCard(CANVAS, 't1', 'alice')

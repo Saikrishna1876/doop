@@ -1,5 +1,15 @@
 import { nanoid } from 'nanoid'
-import { afterCommit, atCommitOn, atomic, detached, recordUndo, storeRow, unattended } from '../../db/writes/journal.ts'
+import {
+  afterCommit,
+  atCommitOn,
+  atomic,
+  detached,
+  recordUndo,
+  stand,
+  storeRow,
+  unattended,
+} from '../../db/writes/journal.ts'
+import { mustSave } from '../../db/writes/notSaved.ts'
 import * as persist from '../../db/persist.ts'
 import {
   colorFor,
@@ -7,11 +17,8 @@ import {
   type ActivityItem,
   type AgentTask,
   type DesignDecision,
-  type ElementComment,
   type Frame,
-  type MemoryProposal,
   type ServerMessage,
-  type TaskFeedback,
 } from '../../../shared/types.ts'
 import { emitCanvasEvent, type CanvasEvent } from '../events.ts'
 import { frameAsItStands } from '../frames/frameHtml.ts'
@@ -68,19 +75,29 @@ function asItStands<T extends ServerMessage | CanvasEvent>(told: T): T {
  *  commit, and a frame's version, written in the background after it. */
 export const stored = {
   saveTask: (canvasId: string, task: AgentTask) => storeRow(canvasId, (rows) => persist.saveTask(rows, canvasId, task)),
-  saveFeedback: (feedback: TaskFeedback) => storeRow(feedback.canvasId, (rows) => persist.saveFeedback(rows, feedback)),
-  saveComment: (comment: ElementComment) => storeRow(comment.canvasId, (rows) => persist.saveComment(rows, comment)),
   saveActivity: (canvasId: string, item: ActivityItem) =>
     storeRow(canvasId, (rows) => persist.saveActivity(rows, canvasId, item)),
   saveDecision: (canvasId: string, decision: DesignDecision) =>
     storeRow(canvasId, (rows) => persist.saveDecision(rows, canvasId, decision)),
-  deleteDecision: (canvasId: string, id: string) => storeRow(canvasId, (rows) => persist.deleteDecision(rows, id)),
-  saveProposal: (canvasId: string, proposal: MemoryProposal) =>
-    storeRow(canvasId, (rows) => persist.saveProposal(rows, canvasId, proposal)),
   saveGuidelineVersion: (canvasId: string, name: string, markdown: string, by: string, at: number) =>
     storeRow(canvasId, (rows) => persist.saveGuidelineVersion(rows, canvasId, name, markdown, by, at)),
   saveFrameVersion: (...args: Parameters<typeof persist.saveFrameVersion>) =>
     afterCommit(() => persist.saveFrameVersion(...args)),
+}
+
+/** Store a change of records that are not in memory at once, and tell the room. What else the operation stores (its line
+ *  of activity, a decision) goes after it, and no longer undoes it. Answers the records as they are now. */
+export async function storeNow<T extends { canvasId: string }>(
+  where: string,
+  write: () => Promise<T[]>,
+  message: (record: T) => ServerMessage,
+): Promise<T[]> {
+  stand()
+  const changed = await mustSave(where, write())
+  detached(() => {
+    for (const record of changed) broadcast(record.canvasId, message(record))
+  })
+  return changed
 }
 
 export const emitEvent: typeof emitCanvasEvent = (canvasId, event) =>
@@ -104,9 +121,8 @@ export function kickResident(canvasId: string, what: 'onFeedback' | 'onCardStopp
    from outside (server/db/writes/journal.ts) before anything changes. Some of it is of no row (a stream, a
    reveal), and is changed by timers too, with no operation around them. */
 
-/** A record of one of the logs (a task, a comment, feedback) is about to be changed in
- *  place: what is changed goes back if the operation is undone. The object stays the same one,
- *  since runs hold on to the cards they claimed. */
+/** A record in memory (a task) is about to be changed in place: what is changed goes back if the
+ *  operation is undone. The object stays the same one, since runs hold on to the cards they claimed. */
 export function edit<T extends object>(record: T): T {
   recordUndo(rememberFields(record))
   return record

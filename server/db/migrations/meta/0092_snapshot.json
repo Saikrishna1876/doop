@@ -1,5 +1,5 @@
 {
-  "id": "67bdd95a-af81-41c3-84cf-848c2f2c749e",
+  "id": "c462a075-eed9-4efa-a9ff-40f0d19d550f",
   "prevId": "a7253cf9-4f4f-4f86-8fcc-5c6a5f7d3806",
   "version": "7",
   "dialect": "postgresql",
@@ -2717,12 +2717,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "height_mode": {
-          "name": "height_mode",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "z": {
           "name": "z",
           "type": "double precision",
@@ -5215,6 +5209,12 @@
           "primaryKey": false,
           "notNull": true
         },
+        "run_started_at": {
+          "name": "run_started_at",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
         "ended_at": {
           "name": "ended_at",
           "type": "bigint",
@@ -5227,6 +5227,18 @@
           "primaryKey": false,
           "notNull": true,
           "default": false
+        },
+        "progress_done": {
+          "name": "progress_done",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "progress_total": {
+          "name": "progress_total",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
         },
         "queued_by": {
           "name": "queued_by",

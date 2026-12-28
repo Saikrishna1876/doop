@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { storedComments, storedFeedback } from './support/persistStandIn.ts'
 import type { ElementComment, TaskFeedback } from '../shared/types.ts'
 import { optionalJobWorkers } from '../shared/optionalExtensions.ts'
 import type { CustomAgent } from '../shared/customAgents.ts'
@@ -170,11 +171,9 @@ describe('work addressed to an agent the canvas no longer has', () => {
   it('goes to the default agent instead of waiting forever', async () => {
     actions.hydrateLogs({
       tasks: new Map(),
-      feedback: new Map([[CANVAS, [{ ...reply }]]]),
-      decisions: new Map(),
-      proposals: new Map(),
     })
-    actions.setComments(CANVAS, [{ ...comment }])
+    storedFeedback.push({ ...reply })
+    storedComments.push({ ...comment })
     expect(await actions.pendingWorkAgents(CANVAS)).toEqual([DEFAULT_ROLE_NAME])
     expect((await actions.takeAgentCommentsFor(CANVAS, DEFAULT_ROLE_NAME)).map((c) => c.id)).toEqual(['c1'])
     expect((await actions.takeFeedbackFor(CANVAS, { name: DEFAULT_ROLE_NAME })).map((f) => f.id)).toEqual(['f1'])
@@ -182,23 +181,13 @@ describe('work addressed to an agent the canvas no longer has', () => {
 
   it('marks which claims were a resident run’s, so a restart fails only those', async () => {
     const open = (id: string): TaskFeedback => ({ ...reply, id, targetAgent: undefined, agentName: 'Claude' })
-    actions.hydrateLogs({
-      tasks: new Map(),
-      feedback: new Map([[CANVAS, [open('outside')]]]),
-      decisions: new Map(),
-      proposals: new Map(),
-    })
+    storedFeedback.splice(0, Infinity, open('outside'))
     /* an outside MCP agent named like a custom agent: not the resident */
     expect((await actions.takeFeedbackFor(CANVAS, { name: 'Claude' }))[0]).toMatchObject({
       claimedBy: 'Claude',
       claimedByResident: false,
     })
-    actions.hydrateLogs({
-      tasks: new Map(),
-      feedback: new Map([[CANVAS, [open('resident')]]]),
-      decisions: new Map(),
-      proposals: new Map(),
-    })
+    storedFeedback.push(open('resident'))
     expect((await actions.takeResidentFeedbackFor(CANVAS, 'Claude'))[0]).toMatchObject({ claimedByResident: true })
   })
 })

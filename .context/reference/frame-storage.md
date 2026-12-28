@@ -15,7 +15,7 @@ page: [INDEX.md](INDEX.md).
   before the rule may hold `false` or a turn of 0; the reads (`persist.hydrate`, the actor's `toFrame`) pass every
   row through `normalizeFrameFields`, which reads both as unset. A new frame column goes into `frameRowFields`,
   `normalizeFrameFields` and both schemas. Tests: `frameRows.test.ts`.
-- Compact frame storage (`shared/frameRest.ts` and `shared/frameWake.ts`, the server's entry `server/canvas/frames/frameRest.ts`; spec `.context/specs/components.md`, Model): the compatibility view
+- Compact frame storage (`shared/frameRest.ts` and `shared/frameWake.ts`, the server's entry `server/canvas/frames/frameRest.ts`; [component-model.md](component-model.md#instances-at-rest)): the compatibility view
   holds each component instance written out. At rest
   (`frames.html`, `frame_versions.html`) an instance is a reference,
   `<doop-use component="<id>" id="…" …>` with its props, overrides and slot content. The content of a slot is a
@@ -392,7 +392,7 @@ page: [INDEX.md](INDEX.md).
   an agent's font upload, and a library's update everywhere for each canvas it reaches. Those that need only a
   canvas's metadata take the copy in memory when there is one, and open only one that is not (an open reads an actor
   canvas's content, which fails while its actor is away). The Live Activities timer opens none: it reads the names of
-  canvases not in memory from their rows (`readCanvasNames`) and their tasks from the table (`tasksOf`), so a canvas
+  canvases not in memory from their rows (`readCanvasNames`) and their tasks from the table (`readTasks`), so a canvas
   with a task left unfinished still leaves memory. Tests: `canvasOnDemand.server.test.ts` (a route opens a dropped
   canvas, by its id and by a frame's; a room joins one; Home lists one with its frames and preview; a canvas opens its
   dropped workspace library, and an import its dropped source; a restart boots with no canvas in memory and opens one), `canvasOnDemandAgents.server.test.ts` (MCP calls on a

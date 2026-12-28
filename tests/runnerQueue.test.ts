@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { storedComments } from './support/persistStandIn.ts'
 
 /* The queue mirrors into Postgres and broadcasts; this test only cares about
    which work a run claims. */
 vi.mock('../server/db/persist.ts', async () => (await import('./support/persistStandIn.ts')).persistStandIn())
 
 const actions = await import('../server/canvas/actions.ts')
+const persist = await import('../server/db/persist.ts')
 const { store } = await import('../server/canvas/store.ts')
 const { roleName, DEFAULT_ROLE_ID } = await import('../shared/agents.ts')
 const { canvasPages } = await import('../shared/pages.ts')
@@ -22,12 +24,9 @@ beforeEach(async () => {
   )
   actions.hydrateLogs({
     tasks: new Map(),
-    feedback: new Map(),
-    decisions: new Map(),
-    proposals: new Map(),
   })
   canvasId = store.createCanvas('runner queue', 'alice').id
-  actions.setComments(canvasId, [])
+  storedComments.length = 0
 })
 
 describe('a card with a runner pick', () => {
@@ -88,8 +87,7 @@ describe('claiming work per connection', () => {
     await actions.addQueuedCard(canvasId, 'one', 'alice', ['doop'], [], 'alice', undefined, plan)
     await actions.addQueuedCard(canvasId, 'two', 'alice', ['doop'], [], 'alice', undefined, chatgpt)
     const skip = new Set([actions.workKey('alice', plan)])
-    expect((await actions.nextWork(canvasId, DOOP, skip))?.runner).toEqual(chatgpt)
-    expect(await actions.nextWorkPayer(canvasId, DOOP, skip)).toBe('alice')
+    expect(await actions.nextWork(canvasId, DOOP, skip)).toMatchObject({ payer: 'alice', runner: chatgpt })
   })
   it('takes every card when no connection filter is given, as callers that bill but do not run do', async () => {
     await actions.addQueuedCard(canvasId, 'one', 'alice', ['doop'], [], 'alice', undefined, plan)
@@ -104,9 +102,9 @@ describe('feedback and comments', () => {
     await actions.takeQueuedCardsFor(canvasId, DOOP, 'alice')
     const fb = (await actions.addTaskFeedback(canvasId, card.id, 'alice', 'more blue', 'alice'))!
     expect(await actions.nextWork(canvasId, DOOP)).toMatchObject({ payer: 'alice', runner: chatgpt })
-    expect((await actions.takeFeedbackFor(canvasId, { name: DOOP }, 'alice', '')).map((f) => f.id)).toEqual([])
+    expect((await actions.takeResidentFeedbackFor(canvasId, DOOP, 'alice', '')).map((f) => f.id)).toEqual([])
     expect(
-      (await actions.takeFeedbackFor(canvasId, { name: DOOP }, 'alice', 'chatgpt|gpt-5.6-sol|high')).map((f) => f.id),
+      (await actions.takeResidentFeedbackFor(canvasId, DOOP, 'alice', 'chatgpt|gpt-5.6-sol|high')).map((f) => f.id),
     ).toEqual([fb.id])
   })
   it('keeps feedback on its connection after the task leaves the history', async () => {
@@ -114,9 +112,11 @@ describe('feedback and comments', () => {
     await actions.takeQueuedCardsFor(canvasId, DOOP, 'alice')
     const fb = (await actions.addTaskFeedback(canvasId, card.id, 'alice', 'more blue', 'alice'))!
     expect(fb.runner).toEqual(chatgpt)
-    /* newer cards push the answered task out of the trimmed history */
-    const tasks = await actions.tasks(canvasId)
-    tasks.splice(tasks.indexOf(card), 1)
+    /* newer tasks push the answered one, once it is done, out of the history */
+    await actions.completeCard(canvasId, card.id)
+    const claude = actions.resolveActor({ name: 'Claude', kind: 'agent' })
+    for (let step = 1; step <= 100; step++) await actions.setAgentStatus(canvasId, claude, `Step ${step}`)
+    expect((await persist.readTasks(canvasId)).map((task) => task.id)).not.toContain(card.id)
     expect(await actions.nextWork(canvasId, DOOP)).toMatchObject({ payer: 'alice', runner: chatgpt })
   })
   it('never hands an agent comment to a run on a picked connection', async () => {

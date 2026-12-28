@@ -486,12 +486,10 @@ export interface AgentTask {
   endedAt?: number
   /** inferred by the server from frame edits (agent never called set_status) */
   auto?: boolean
-  /** a job with countable steps (an import): how far along it is. Live only
-   *  — not persisted; a task whose server died mid-job is closed on expiry */
+  /** a job with countable steps (an import): how far along it is */
   progress?: { done: number; total: number }
   /** when the run this status belongs to began: carried from each status to
-   *  the next, so the Live Activity's start survives the task log's trim.
-   *  Live only — after a restart the start is rebuilt from the retained log */
+   *  the next, so the Live Activity keeps its start however many there are */
   runStartedAt?: number
   /** frames the agent edited while this task was open, most recent last —
    *  lets the Agents panel jump the camera to where the work happened */
@@ -582,8 +580,7 @@ export interface TaskFeedback {
   /** whose work the feedback is about (the task's agent), not who must handle it */
   agentName: string
   /** that agent's identity (shared/agentIdentity.ts), which gets first pick
-   *  for a minute (OWNER_FIRST_MS). Not stored: after a restart nobody is
-   *  still at work to wait for. */
+   *  for a minute (OWNER_FIRST_MS). Known from its task, and only while it waits. */
   agentKey?: string
   /** the resident agent this is routed to; unset = open to any agent */
   targetAgent?: string
@@ -737,7 +734,7 @@ export type ClientMessage =
        *  a component's stylesheet change */
       composesFrames?: boolean
       /** the browser reads frames' HTML from the canvas's actor itself (src/lib/actorReads.ts,
-       *  .context/plans/actor-owns-writes.md step 7a). On a canvas kept in an actor, a
+       *  .context/reference/actor-writes.md). On a canvas kept in an actor, a
        *  signed-in browser that composes and reads pages on demand is then sent frames'
        *  metadata alone (and the HTML of a frame mid-stream on a page it shows); `init` says
        *  whether it was taken (`actorReads`). Anywhere else it changes nothing */

@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { WebSocket } from 'ws'
 import * as actions from '../server/canvas/actions.ts'
 import { store } from '../server/canvas/store.ts'
+import * as persist from '../server/db/persist.ts'
 import { transaction } from '../server/db/writes/journal.ts'
 import { startAccessChecks } from '../server/realtime/access.ts'
 import { broadcast } from '../server/realtime/broadcast.ts'
@@ -42,7 +43,7 @@ function visitor() {
 it('sends init before any room updates when a broadcast lands during the feedback read', async () => {
   const { canvasId, ws, join, messages } = visitor()
   const cursor = { type: 'cursor', clientId: 'b', x: 1, y: 2 } as const
-  vi.spyOn(actions, 'feedback').mockImplementationOnce(async () => {
+  vi.spyOn(persist, 'readFeedback').mockImplementationOnce(async () => {
     await Promise.resolve()
     broadcast(canvasId, cursor)
     return []
@@ -53,10 +54,36 @@ it('sends init before any room updates when a broadcast lands during the feedbac
   ws.close()
 })
 
+it('sends what the room hears of tasks, comments, feedback and decisions while they are read right after init', async () => {
+  const { canvasId, ws, join, messages } = visitor()
+  const pin = { id: 'c1', canvasId, pageId: 'p1', x: 1, y: 2, snippet: '', from: 'Ada', text: 'Bigger', at: 1 }
+  const asked = { id: 'f1', taskId: 't1', canvasId, agentName: 'Doop', from: 'Ada', text: 'Darker', at: 1 }
+  const task = { id: 't1', agentName: 'Doop', color: '#000', status: 'Redo the hero', startedAt: 1 }
+  const told = [
+    { type: 'task', task },
+    { type: 'comment', comment: pin },
+    { type: 'feedback', feedback: asked },
+    { type: 'decision', decision: { id: 'd1', text: 'Round corners', source: 'chat', from: 'Ada', at: 1 } },
+    { type: 'decision:deleted', id: 'd0' },
+  ] as const satisfies ServerMessage[]
+  vi.spyOn(persist, 'readDecisions').mockImplementationOnce(async () => {
+    await Promise.resolve()
+    broadcast('another-canvas', told[0])
+    for (const message of told) broadcast(canvasId, message)
+    return []
+  })
+  await join()
+  expect(messages.map((message) => message.type)).toEqual(['init', ...told.map(({ type }) => type)])
+  expect(messages.slice(1)).toEqual(told)
+  broadcast(canvasId, told[0])
+  expect(messages).toHaveLength(7)
+  ws.close()
+})
+
 it('never registers a socket that closes while its tasks are loading', async () => {
   const { ws, join, messages } = visitor()
   let registered = false
-  vi.spyOn(actions, 'tasks').mockImplementationOnce(async () => {
+  vi.spyOn(persist, 'readTasks').mockImplementationOnce(async () => {
     registered = !!connectionFor(ws)
     ws.close()
     return []

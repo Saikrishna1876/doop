@@ -50,9 +50,6 @@ function card(userId: string): AgentTask {
 async function toolsOffered(canvasId: string, userId: string): Promise<string[]> {
   actions.hydrateLogs({
     tasks: new Map([[canvasId, [card(userId)]]]),
-    feedback: new Map(),
-    decisions: new Map(),
-    proposals: new Map(),
   })
   let offered: string[] | undefined
   const run = vi.fn(async (req: AgentTurnRequest) => {
