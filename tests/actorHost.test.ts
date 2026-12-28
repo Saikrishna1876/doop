@@ -45,6 +45,7 @@ const { createComponentFromHtml, publishToLibrary, updateComponent } = await imp
 const { seedFromMemory } = await import('./support/actorSeed.ts')
 const { ActorCacheWriteError } = await import('../server/actorWriters.ts')
 const { isActorCanvas } = await import('../server/actorFrames.ts')
+const { renderStamp } = await import('../server/styleVersion.ts')
 const { runOperation } = await import('../server/workBudget.ts')
 const { canvasPages } = await import('../shared/pages.ts')
 const { execTool, newRunState } = await import('../server/resident.ts')
@@ -338,6 +339,16 @@ describe.skipIf(!ACTORS)('the actor host of an actor canvas', { timeout: 120_000
     )
     expect(result).toMatchObject({ ok: true, value: { height: 235 } })
     expect(store.getFrame(frameId)?.heightMode).toBeUndefined()
+
+    const refit = await both((side, ids) => ({
+      type: 'apply-hug-height',
+      frameId: ids.Screen!,
+      height: 300,
+      stamp: renderStamp(frameOf(side, 'Screen')!),
+    }))
+    expect(refit.local.result).toBe('skipped')
+    expect(refit.actor).toEqual(refit.local)
+    expect(store.getFrame(frameId)?.height).toBe(235)
   })
 
   it('lets nothing but the feeder write the cache', async () => {
