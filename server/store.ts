@@ -5,6 +5,7 @@ import type { PrintColor } from '../shared/printColors.ts'
 import { nanoid } from 'nanoid'
 import { canvasPages, copyPageName, framePageId, pageFrames } from '../shared/pages.ts'
 import * as persist from './db/persist.ts'
+import type { RowBatch } from './db/writes/rowBatch.ts'
 import { revokeActorAccess } from './actorFrames.ts'
 import { backendNamed, placeCanvas, type CanvasBackend, type CanvasMemory } from './canvasBackend.ts'
 import { contentLoaded, setContent, setContentMissHandler, type LoadedContent } from './canvasContent.ts'
@@ -46,7 +47,19 @@ import {
   unloadHtml,
   withHtml,
 } from './frameHtml.ts'
-import { afterCommit, inTransaction, recordUndo, requireBoundary } from './journal.ts'
+import {
+  afterCommit,
+  atCommit,
+  detached,
+  keep,
+  recordUndo,
+  requireBoundary,
+  stand,
+  storeRow,
+  transaction,
+} from './journal.ts'
+import { rememberFields } from './ownChange.ts'
+import { broadcast, resolveActor } from './actions/effects.ts'
 import { accessWrite } from './accessReads.ts'
 import { appliedRevision, requireFeeder } from './actorWriters.ts'
 import { retainCompactRead, type ResidentRefresh } from './compactResident.ts'
@@ -146,23 +159,6 @@ export function requestHeightFit(frame: Frame) {
  *  (`backendOf`): a new one is loaded and open there before the operation that makes it commits. */
 const backendFor = (canvas: Canvas): CanvasBackend => backendNamed(canvas.frameStore)
 
-/** A frame as it stands, to put back if the write about to change it is undone. Its html
- *  is read only when loaded: an unloaded frame goes back to unloaded. */
-function frameState(frame: Frame) {
-  const fields: Record<string, unknown> = {}
-  for (const key of Object.keys(frame)) if (key !== 'html') fields[key] = (frame as never)[key]
-  const loaded = htmlLoaded(frame)
-  return { fields, loaded, html: Object.getOwnPropertyDescriptor(frame, 'html') }
-}
-
-function restoreFrame(frame: Frame, state: ReturnType<typeof frameState>) {
-  for (const key of Object.keys(frame)) if (key !== 'html' && !(key in state.fields)) delete (frame as never)[key]
-  Object.assign(frame, state.fields)
-  forgetView(frame)
-  if (state.html) Object.defineProperty(frame, 'html', state.html)
-  else unloadHtml(frame)
-}
-
 /** A definition's history with the revisions read for it: the newest `MAX_COMPONENT_HISTORY`,
  *  oldest first. A row at or after the definition's own revision is from one made earlier
  *  under its id, never a past of this one. */
@@ -183,15 +179,15 @@ interface KeptPerCanvas {
 
 /**
  * In-memory canvas/frame state — the hot path for reads, reveals and
- * broadcasts. Every committed mutation is mirrored to the database via
- * the write-through helpers in db/persist.ts; boot hydrates from there.
+ * broadcasts. Every committed mutation is stored through db/persist.ts:
+ * rows with the commit, frames and components shortly after it.
  *
  * Every write here is journaled (server/journal.ts): memory changes at once,
  * with a way back recorded, and the database write waits for the commit of
  * the operation it is part of. An operation that is refused part of the way
  * leaves memory as it was and the database untouched. An undo puts back only
- * what is still its own: a frame or component someone else has written since
- * is theirs. The copies (duplicateCanvas, duplicatePage) are the exception:
+ * what is still its own (server/ownChange.ts): what someone else has written
+ * since is theirs. The copies (duplicateCanvas, duplicatePage) are the exception:
  * they are durable before memory changes, and are not undone.
  *
  * A canvas in memory holds its frames but not their HTML, which is most of
@@ -267,35 +263,52 @@ class Store {
       return canvas ? backendFor(canvas).readHtml(id, frames, this.memory) : DONE
     },
     loaded: (canvas, read) => {
-      if ((read || this.previewWanted.has(canvas.id)) && this.refreshPreview(canvas)) persist.saveCanvas(canvas)
+      if (read || this.previewWanted.has(canvas.id)) this.savePreview(canvas)
     },
     lastPageDropped: (canvas) => backendFor(canvas).close(canvas.id),
   })
 
-  /** Put these fields of the canvas back if the transaction is undone. `deep` for the ones
-   *  whose items are changed in place (tokens, guideline docs). */
-  private remember(c: Canvas, keys: readonly (keyof Canvas)[], deep = false) {
-    if (!inTransaction()) return
-    const fields = c as unknown as Record<string, unknown>
-    const before = keys.map((key) => {
-      const value = fields[key]
-      return { key, had: key in c, value: deep ? structuredClone(value) : Array.isArray(value) ? [...value] : value }
-    })
-    recordUndo(() => {
-      for (const { key, had, value } of before) {
-        if (had) fields[key] = value
-        else delete fields[key]
-      }
+  /** Take back what is about to be changed of these fields of the canvas if the transaction is
+   *  undone. */
+  private remember(c: Canvas, keys: readonly (keyof Canvas)[]) {
+    recordUndo(rememberFields(c, keys))
+  }
+
+  /** The canvas's row is stored once per operation, with what the canvas holds at its commit. */
+  private saveCanvasLater(c: Canvas) {
+    this.remember(c, ['previewFrameId'])
+    const key = `canvas:${c.id}`
+    const store = (rows: RowBatch) => {
+      if (this.canvases.get(c.id) !== c) return
+      this.refreshPreview(c)
+      persist.saveCanvas(rows, c)
+    }
+    storeRow(c.id, store, key)
+    afterCommit(() => this.canvases.get(c.id) === c && persist.noteActorSettings(c), key + ' settings')
+  }
+
+  /** A token's row, and a guide's, follow what the canvas has under that name at the commit: an undo
+   *  back to a savepoint puts copies in the place of the ones a write held. */
+  private storeToken(c: Canvas, name: string) {
+    storeRow(c.id, (rows) => {
+      const token = c.tokens?.find((held) => held.name === name)
+      if (token) persist.saveToken(rows, c.id, token)
+      else persist.deleteToken(rows, c.id, name)
     })
   }
 
-  /** The canvas row is written once per transaction, with what the canvas holds by then. */
-  private saveCanvasLater(c: Canvas) {
-    afterCommit(() => {
-      if (this.canvases.get(c.id) !== c) return
-      this.refreshPreview(c)
-      persist.saveCanvas(c)
-    }, `canvas:${c.id}`)
+  private storeGuideline(c: Canvas, name: string) {
+    storeRow(c.id, (rows) => {
+      const doc = c.guidelines?.find((held) => held.name === name)
+      if (doc) persist.saveGuideline(rows, c.id, doc)
+      else persist.deleteGuideline(rows, c.id, name)
+    })
+  }
+
+  /** The preview worked out again when frames were read is stored on its own, not with the
+   *  request that read them. */
+  private savePreview(c: Canvas) {
+    if (this.refreshPreview(c)) detached(() => transaction(() => this.saveCanvasLater(c)))
   }
 
   /** Store a change of who may open the canvas before memory changes (`accessWrite`: it throws
@@ -332,18 +345,16 @@ class Store {
 
   /** A design edit landed: the canvas is as recent as it. */
   private touchCanvas(c: Canvas, at: number) {
-    const before = c.updatedAt
+    this.remember(c, ['updatedAt'])
     c.updatedAt = at
-    recordUndo(() => {
-      if (c.updatedAt === at) c.updatedAt = before
-    })
   }
 
-  /** The frame row is written at the commit, as the frame stands then; `now` skips the debounce. */
+  /** The frame row is written after the commit that keeps the frame; `now` skips the debounce. */
   private saveFrameLater(frame: Frame, now = false) {
-    afterCommit(() => {
-      if (this.getFrame(frame.id) === frame) persist.saveFrame(frame, now)
-    }, `frame:${frame.id}`)
+    atCommit(
+      () => (this.getFrame(frame.id) === frame ? () => persist.saveFrame(frame, now) : undefined),
+      `frame:${frame.id}`,
+    )
   }
 
   constructor() {
@@ -1076,7 +1087,7 @@ class Store {
             [],
             pick.unknown.map((f) => f.id),
           )
-        else if (this.refreshPreview(c)) persist.saveCanvas(c)
+        else this.savePreview(c)
       } catch (err) {
         console.error('[store] could not review legacy preview', id, err)
       } finally {
@@ -1274,6 +1285,7 @@ class Store {
     if (options.community && canvas.components) canvas.components = await componentsWithoutImports(canvas.components)
     /* by the copier's flags, whatever the source is kept in */
     const backend = placeCanvas(canvas)
+    keep()
     const copied = await persist.saveCanvasCopy(canvas, stored)
     this.canvases.set(canvas.id, canvas)
     backend.begin(canvas.id, copied)
@@ -1369,6 +1381,7 @@ class Store {
     const next = [...canvasPages(canvas)]
     const at = next.findIndex((candidate) => candidate.id === source.id)
     next.splice(at === -1 ? next.length : at + 1, 0, page)
+    stand()
     await persist.savePageCopy(
       {
         ...canvas,
@@ -1380,15 +1393,16 @@ class Store {
       stored,
     )
     if (this.canvases.get(canvasId) !== canvas) return undefined
+    rememberFields(canvas, ['pages', 'guides', 'updatedAt'])
     /* a page save may have landed during the write */
     const live = this.slotCopiedPage(canvas, source, page, guides)
     canvas.frames.push(...frames)
     canvas.frames.sort(byStack)
     for (const frame of frames) this.frameIndex.set(frame.id, canvasId)
     canvas.updatedAt = Math.max(canvas.updatedAt, now)
-    /* always: a canvas save made during the copy was queued with the page list before it, and
-       lands after the copy's own write (persist's row order) */
-    persist.saveCanvas(canvas)
+    /* always: a commit made during the copy stores the page list before it, after the copy's own
+       write (server/commitQueue.ts) */
+    this.saveCanvasLater(canvas)
     return { source, page, pages: live, frames, guides }
   }
 
@@ -1578,17 +1592,16 @@ class Store {
   deleteCanvas(id: string): Canvas | undefined {
     const c = this.canvases.get(id)
     if (!c) {
-      this.lifecycle.noteAbsent(id)
+      this.lifecycle.noteDeleted(id)
       return undefined
     }
     requireBoundary('store.deleteCanvas')
     checkPropertyCommit(id)
-    forgetStyleVersions(id)
     const restorePages = this.lifecycle.detachPages(id)
     for (const f of c.frames) this.frameIndex.delete(f.id)
     this.canvases.delete(id)
     /* a lookup of it from now on answers "none" */
-    this.lifecycle.noteAbsent(id)
+    this.lifecycle.noteDeleted(id)
     recordUndo(() => {
       if (this.canvases.has(id)) return
       this.canvases.set(id, c)
@@ -1598,6 +1611,7 @@ class Store {
     })
     afterCommit(() => {
       if (this.canvases.has(id)) return
+      forgetStyleVersions(id)
       this.contentAsleep.delete(id)
       this.reachLoaded.delete(id)
       this.revisionsUsed.delete(id)
@@ -1895,9 +1909,10 @@ class Store {
       else c.components!.splice(now, 1)
     })
     /* a definition replaced again before the commit was never the stored one */
-    afterCommit(() => {
-      if (this.canvases.get(canvasId) !== c || !c.components?.includes(def)) return
-      persist.saveComponent(canvasId, def, this.revisionsUsed.has(canvasId))
+    atCommit(() => {
+      if (this.canvases.get(canvasId) !== c || !c.components?.includes(def)) return undefined
+      const historyWhole = this.revisionsUsed.has(canvasId)
+      return () => persist.saveComponent(canvasId, def, historyWhole)
     })
   }
 
@@ -1914,9 +1929,9 @@ class Store {
       const list = (c.components ??= [])
       if (removed && !list.some((def) => def.id === id)) list.splice(Math.min(at, list.length), 0, removed)
     })
-    afterCommit(() => {
-      if (!c.components?.some((def) => def.id === id)) persist.deleteComponent(canvasId, id)
-    })
+    atCommit(() =>
+      c.components?.some((def) => def.id === id) ? undefined : () => persist.deleteComponent(canvasId, id),
+    )
     return true
   }
 
@@ -1937,7 +1952,7 @@ class Store {
     const c = this.getCanvas(canvasId)
     if (!c) return undefined
     requireBoundary('store.setGuideline')
-    this.remember(c, ['guidelines', 'updatedAt'], true)
+    this.remember(c, ['guidelines', 'updatedAt'])
     const docs = (c.guidelines ??= [])
     const now = Date.now()
     let doc = docs.find((d) => d.name === name)
@@ -1954,8 +1969,7 @@ class Store {
       docs.sort((a, b) => a.name.localeCompare(b.name))
     }
     c.updatedAt = now
-    const saved = doc
-    afterCommit(() => persist.saveGuideline(canvasId, saved))
+    this.storeGuideline(c, name)
     this.saveCanvasLater(c)
     return doc
   }
@@ -1978,12 +1992,11 @@ class Store {
     const doc = c?.guidelines?.find((d) => d.name === name)
     if (!c || !doc) return undefined
     requireBoundary('store.patchGuideline')
-    const before = { x: doc.x, y: doc.y, title: doc.title }
-    recordUndo(() => Object.assign(doc, before))
+    this.remember(c, ['guidelines'])
     if (patch.x !== undefined) doc.x = patch.x
     if (patch.y !== undefined) doc.y = patch.y
     if (patch.title !== undefined) doc.title = patch.title || undefined
-    afterCommit(() => persist.saveGuideline(canvasId, doc))
+    this.storeGuideline(c, name)
     return doc
   }
 
@@ -1995,7 +2008,7 @@ class Store {
     this.remember(c, ['guidelines', 'updatedAt'])
     c.guidelines!.splice(idx, 1)
     c.updatedAt = Date.now()
-    afterCommit(() => persist.deleteGuideline(canvasId, name))
+    this.storeGuideline(c, name)
     this.saveCanvasLater(c)
     return true
   }
@@ -2023,11 +2036,11 @@ class Store {
       c,
       inputs.map((input) => tokenDependency(input.name)),
     )
-    this.remember(c, ['tokens', 'updatedAt'], true)
+    this.remember(c, ['tokens', 'updatedAt'])
     const tokens = (c.tokens ??= [])
     const now = Date.now()
     const written = upsertTokens(tokens, inputs, by, now)
-    for (const token of written) afterCommit(() => persist.saveToken(canvasId, token))
+    for (const token of written) this.storeToken(c, token.name)
     c.updatedAt = now
     this.saveCanvasLater(c)
     return written
@@ -2043,12 +2056,12 @@ class Store {
     this.bumpSharedStyles(c, [tokenDependency(name), tokenDependency(newName)])
     /* the whole list, as setTokens keeps it: an undo of a later setTokens in the same
        transaction puts back a copy of the list, which an undo of this token alone would miss */
-    this.remember(c, ['tokens', 'updatedAt'], true)
-    afterCommit(() => persist.deleteToken(canvasId, name))
+    this.remember(c, ['tokens', 'updatedAt'])
     token.name = newName
     token.updatedAt = Date.now()
     token.updatedBy = by
-    afterCommit(() => persist.saveToken(canvasId, token))
+    this.storeToken(c, name)
+    this.storeToken(c, newName)
     c.updatedAt = token.updatedAt
     this.saveCanvasLater(c)
     return token
@@ -2065,11 +2078,10 @@ class Store {
     requireBoundary('store.setTokenThemes')
     requireFeeder(canvasId, 'store.setTokenThemes')
     this.bumpSharedStyles(c, [THEMES_DEPENDENCY])
-    this.remember(c, ['tokens', 'tokenThemes', 'updatedAt'], true)
+    this.remember(c, ['tokens', 'tokenThemes', 'updatedAt'])
     c.tokenThemes = themes.length ? [...themes] : undefined
     const now = Date.now()
-    for (const token of keepThemes(c.tokens ?? [], themes, by, now))
-      afterCommit(() => persist.saveToken(canvasId, token))
+    for (const token of keepThemes(c.tokens ?? [], themes, by, now)) this.storeToken(c, token.name)
     c.updatedAt = now
     this.saveCanvasLater(c)
     return themes
@@ -2082,11 +2094,10 @@ class Store {
     requireBoundary('store.renameTokenTheme')
     requireFeeder(canvasId, 'store.renameTokenTheme')
     this.bumpSharedStyles(c, [THEMES_DEPENDENCY])
-    this.remember(c, ['tokens', 'tokenThemes', 'updatedAt'], true)
+    this.remember(c, ['tokens', 'tokenThemes', 'updatedAt'])
     c.tokenThemes = c.tokenThemes.map((theme) => (theme === from ? to : theme))
     const now = Date.now()
-    for (const token of moveTheme(c.tokens ?? [], from, to, by, now))
-      afterCommit(() => persist.saveToken(canvasId, token))
+    for (const token of moveTheme(c.tokens ?? [], from, to, by, now)) this.storeToken(c, token.name)
     c.updatedAt = now
     this.saveCanvasLater(c)
     return true
@@ -2102,7 +2113,7 @@ class Store {
     this.remember(c, ['tokens', 'updatedAt'])
     c.tokens!.splice(idx, 1)
     c.updatedAt = Date.now()
-    afterCommit(() => persist.deleteToken(canvasId, name))
+    this.storeToken(c, name)
     this.saveCanvasLater(c)
     return true
   }
@@ -2124,16 +2135,12 @@ class Store {
     for (const token of changed) bumpStyle(canvasId, tokenDependency(token.name))
     for (const name of removed) bumpStyle(canvasId, tokenDependency(name))
     if (themesChanged) bumpStyle(canvasId, THEMES_DEPENDENCY)
-    this.remember(c, ['tokens', 'tokenThemes', 'updatedAt'], true)
+    this.remember(c, ['tokens', 'tokenThemes', 'updatedAt'])
     c.tokens = [...tokens]
       .map((token) => ({ ...token }))
       .sort((a, b) => a.order - b.order || a.name.localeCompare(b.name))
     c.tokenThemes = themes.length ? [...themes] : undefined
-    for (const name of removed) afterCommit(() => persist.deleteToken(canvasId, name))
-    for (const token of changed) {
-      const saved = c.tokens.find((candidate) => candidate.name === token.name)!
-      afterCommit(() => persist.saveToken(canvasId, saved))
-    }
+    for (const name of [...removed, ...changed.map((token) => token.name)]) this.storeToken(c, name)
     c.updatedAt = Date.now()
     this.saveCanvasLater(c)
     return true
@@ -2263,7 +2270,7 @@ class Store {
       annotation?: boolean
       /** The explicit fitter validated this height at the final width. */
       heightMeasured?: boolean
-      /** Take the committed stamp. A server property edit also stored the complete row. */
+      /** Take the committed stamp. A server property edit also stored the complete row, which no undo takes back. */
       adopted?: { updatedAt: number; stored?: boolean }
     } = {},
   ): Frame | undefined {
@@ -2285,10 +2292,12 @@ class Store {
     requireBoundary('store.updateFrame')
     checkPropertyCommit(frame.canvasId)
     requireFeeder(frame.canvasId, 'store.updateFrame')
-    const before = inTransaction() ? frameState(frame) : undefined
     /* a frame moved to another page lands in front there, as Figma does */
     if (patch.pageId !== undefined && patch.pageId !== frame.pageId && patch.z === undefined)
       patch = { ...patch, z: pageMoveZ(pageFrames(c, patch.pageId), frame.z) }
+    const fields = [...Object.keys(patch), 'approval', 'updatedAt', 'updatedBy']
+    if (patch.heightMode !== undefined) fields.push('heightFitFailed')
+    const takeBack = rememberFields(frame, fields)
     if (patch.html !== undefined) forgetView(frame)
     Object.assign(frame, patch)
     if (patch.heightMode !== undefined) delete frame.heightFitFailed
@@ -2303,21 +2312,27 @@ class Store {
         ? annotationVersion(frame.updatedAt)
         : nextVersion(Date.now(), frame.updatedAt)
     if (!opts.annotation) frame.updatedBy = by
-    const stamp = frame.updatedAt
-    const restacked = patch.z !== undefined
-    if (before)
+    const { updatedAt: stamp, rendered } = frame
+    if (!opts.adopted?.stored)
       recordUndo(({ yielded, repair }) => {
-        /* written again since by someone else (this one awaited meanwhile), or gone: theirs stands */
-        if (this.getFrame(frame.id) !== frame || frame.updatedAt !== stamp) return
-        restoreFrame(frame, before)
-        if (restacked) c.frames.sort(byStack)
+        if (this.getFrame(frame.id) !== frame) return
+        /* by someone else, while this one awaited: the room heard of this change with theirs */
+        const writtenSince = frame.updatedAt !== stamp || frame.rendered !== rendered
+        if (patch.html !== undefined) forgetView(frame)
+        takeBack()
+        if (patch.z !== undefined) c.frames.sort(byStack)
+        if (writtenSince) frame.updatedAt = nextVersion(Date.now(), frame.updatedAt)
         /* a write already on its debounce may have stored this frame while the operation
            awaited: the row goes back to what the frame is again, once every undo has run,
            and only if the frame is still there (one this transaction created is not) */
-        if (yielded && before.loaded)
-          repair(`frame:${frame.id}`, () => {
-            if (this.getFrame(frame.id) === frame) persist.saveFrame(frame)
-          })
+        if (!yielded || !htmlLoaded(frame)) return
+        repair(`frame:${frame.id}`, () => {
+          if (this.getFrame(frame.id) !== frame) return
+          persist.saveFrame(frame)
+          if (!writtenSince) return
+          const actor = resolveActor({ name: frame.updatedBy, kind: 'user' })
+          broadcast(frame.canvasId, { type: 'frame:updated', frame, actor })
+        })
       })
     /* an annotation changed nothing anyone sees: the canvas is no more recent for it */
     if (!opts.annotation) this.touchCanvas(c, stamp)
@@ -2398,9 +2413,7 @@ class Store {
       this.frameIndex.set(frameId, canvasId)
     })
     this.touchCanvas(c, Date.now())
-    afterCommit(() => {
-      if (!this.frameIndex.has(frameId)) persist.deleteFrame(frameId, canvasId)
-    })
+    atCommit(() => (this.frameIndex.has(frameId) ? undefined : () => persist.deleteFrame(frameId, canvasId)))
     this.saveCanvasLater(c)
     return frame
   }

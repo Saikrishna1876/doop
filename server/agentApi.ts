@@ -10,12 +10,12 @@ import { captureThrottled } from './analytics.ts'
 import { getUserName, isBanned } from './auth.ts'
 import { createDocument, saveDocument, type DocumentSaved } from './agentDocuments.ts'
 import { FrameVersionConflict } from './canvasWrites.ts'
-import { compactFrameHtml } from './componentActions.ts'
 import { RetryLaterError } from './retryLater.ts'
-import { composedHtml } from './frameCompose.ts'
+import { readFrame } from './frameRead.ts'
 import { describeFeedback, mcpAgentKey } from './mcp.ts'
 import { store } from './store.ts'
 import { withArgsCanvases } from './toolLoads.ts'
+import { WriteRefusedError } from './writeRefusal.ts'
 
 /**
  * The agent API (`/api/v1`): frames as files over plain HTTP, for a process that holds an agent
@@ -198,7 +198,7 @@ export function mountAgentApi(app: express.Express): void {
       handler: (req: IdRequest, res: express.Response) => unknown,
     ): express.RequestHandler<{ id: string }> =>
     (req, res, next) => {
-      withArgsCanvases(target(req), () => handler(req, res), name)
+      withArgsCanvases(target(req), () => handler(req, res), name, req.method === 'GET')
         .then((reply) => {
           if (typeof reply === 'function') (reply as Reply)()
         })
@@ -218,8 +218,8 @@ export function mountAgentApi(app: express.Express): void {
         if (!frame) return fail(res, 404, 'not_found', 'no frame with that id accessible to this account')
         actions.heartbeatAgent(frame.canvasId, agentOf(res).actor)
         const headers = headersOf(frame)
-        const body = req.query.form === 'rendered' ? composedHtml(frame.canvasId, frame.html) : compactFrameHtml(frame)
-        return (): void => void res.set(headers).type('html').send(body)
+        const read = await readFrame(frame, { rendered: req.query.form === 'rendered' })
+        return (): void => void res.set(headers).type('html').send(read.html)
       },
     ),
   )
@@ -302,6 +302,7 @@ export function mountAgentApi(app: express.Express): void {
       })
     }
     if (error instanceof RetryLaterError) return fail(res.set('Retry-After', '1'), 503, 'busy', error.message)
+    if (error instanceof WriteRefusedError) return fail(res, 422, 'refused', error.message)
     if ((error as { type?: string }).type === 'entity.too.large')
       return fail(res, 413, 'too_large', 'a frame’s HTML is at most 10 MB; images and fonts go up as assets')
     next(error)

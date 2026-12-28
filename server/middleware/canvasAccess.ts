@@ -1,11 +1,12 @@
 import type express from 'express'
 import { NO_PAGES, store } from '../store.ts'
 import * as actions from '../actions.ts'
-import { canEditCanvas, canvasRole, hasDurableCanvasAccess } from '../access.ts'
+import { canEditCanvas, canvasRole, guestCanvasRole, hasDurableCanvasAccess } from '../access.ts'
 import { roleAllows, type CanvasRole } from '../../shared/canvasRole.ts'
 import { mentionedRole } from '../../shared/agents.ts'
 import { rosterFor } from '../customAgents.ts'
 import { FRAME_CHANGED } from '../canvasWrites.ts'
+import { restOn } from '../journal.ts'
 import type { Canvas } from '../../shared/types.ts'
 import { holdForResponse } from './canvasLoading.ts'
 
@@ -44,6 +45,16 @@ export async function requireCanvas(req: express.Request, res: express.Response,
   return current ?? null
 }
 
+/** `requireCanvas` for a read that a signed-out visitor may make too (`optionalSession`): they see what a share
+ *  link shows them, decided before the canvas is opened. A private canvas and a missing one are the same 401. */
+export async function requireReader(req: express.Request, res: express.Response, canvasId: string) {
+  if (req.user) return requireCanvas(req, res, canvasId, 'view')
+  const canvas = (await guestCanvasRole({ id: canvasId })) && (await openForResponse(res, canvasId))
+  if (canvas) return canvas
+  res.status(401).json({ error: 'unauthorized' })
+  return null
+}
+
 /** The canvas opened (store.open) and kept in memory until the response is done. */
 async function openForResponse(res: express.Response, canvasId: string): Promise<Canvas | undefined> {
   const canvas = await store.open(canvasId)
@@ -61,6 +72,8 @@ async function checkRole(req: express.Request, res: express.Response, canvas: Ca
     res.status(403).json({ error: ROLE_DENIED[need], role })
     return false
   }
+  /* a write answers how the canvas is, "already done" and "gone" included: once that is stored */
+  if (need !== 'view') restOn(canvas.id)
   return true
 }
 

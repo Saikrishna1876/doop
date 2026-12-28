@@ -17,9 +17,9 @@ import { versionCanvas } from './db/writes/versionQueue.ts'
 import { editedByMap, editedView } from './frameChange/editProperty.ts'
 import { jobOutput, laneOf, type Lane } from './frameChange/run.ts'
 import { htmlLoaded } from './frameHtml.ts'
-import { currentFrameMap, keepFrameMap } from './frameMaps.ts'
+import { currentFrameMap, keepFrameMap, mapAtHand } from './frameMaps.ts'
 import { WORKER_THRESHOLD } from './frameThread.ts'
-import { detached, transaction } from './journal.ts'
+import { detached, keep, stand, transaction } from './journal.ts'
 import { holdPropertyCommit, pendingPropertyCommit } from './propertyCommit.ts'
 import { store } from './store.ts'
 import { keepOutline, outlineIn } from './storedText.ts'
@@ -54,7 +54,8 @@ export async function writeServerProperty(frame: Frame, input: unknown, actor: A
   if (!htmlLoaded(frame)) return { kind: 'pending' } as const
   const html = frame.html
   const components = [...store.getComponents(canvasId)]
-  const standing = currentFrameMap(frame, components)
+  /* just after a write its map can be of HTML that is no longer in memory: the worker reads the frame then */
+  const standing = mapAtHand(frame) ? currentFrameMap(frame, components) : undefined
   const lane = laneOf(actor)
   const source = (await loadFrameHtml([frameId])).get(frameId) as SourceHtml | undefined
   if (source === undefined) return { kind: 'pending' } as const
@@ -121,6 +122,7 @@ export async function writeServerProperty(frame: Frame, input: unknown, actor: A
         await syncAssetRefs(frame, view, tx)
         reference = referenceChange(patch)
         publish = () => {
+          stand()
           history.publish()
           updateFrame(frameId, { html: view }, actor, { adopted: { updatedAt, stored: true, property: true } })
           keepFrameMap(frame, map)
@@ -133,8 +135,10 @@ export async function writeServerProperty(frame: Frame, input: unknown, actor: A
     // A later HTTP failure cannot roll back a commit the database already owns.
     release?.()
     release = undefined
+    /* the frame has the edit, by now or since an earlier try: so whoever asked is told, whatever others lose */
+    if (result.kind === 'committed') keep()
     if (result.kind === 'committed' && publish) {
-      detached(() => transaction(publish!))
+      await detached(() => transaction(async () => publish!()))
       return { ...result, reference }
     }
     return result

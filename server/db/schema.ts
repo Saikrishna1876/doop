@@ -65,8 +65,8 @@ export const liveActivityStarters = pgTable('live_activity_starters', {
  * One Postgres-dialect schema for every environment: PGlite (embedded, file
  * in ./data) during development, a managed Postgres via DATABASE_URL in
  * production. Timestamps are epoch-ms bigints to match the in-memory types.
- * No FK constraints — memory is the source of truth and writes are async
- * fire-and-forget, so we don't want ordering between them to matter.
+ * No FK constraints — frames and components are written in the background,
+ * so we don't want ordering between them and the other rows to matter.
  */
 
 export const canvases = pgTable(
@@ -208,8 +208,8 @@ export const workspaces = pgTable('workspaces', {
   /** epoch ms the current billing period ends (= the next renewal) */
   currentPeriodEnd: bigint('current_period_end', { mode: 'number' }),
   cancelAtPeriodEnd: boolean('cancel_at_period_end').notNull().default(false),
-  /** Stripe's `created` of the last subscription event applied (epoch s) —
-   *  an older event arriving late must not roll the mirror back */
+  /** when the subscription was last mirrored (epoch s, always growing): a
+   *  server that finds it changed since it asked Stripe must ask again */
   billingEventAt: bigint('billing_event_at', { mode: 'number' }),
   /** who may publish to the workspace's component library: 'admins' (owner and
    *  admins only); null is everyone who can edit the library canvas */

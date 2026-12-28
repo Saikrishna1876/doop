@@ -2,11 +2,11 @@ import { isWidePreview } from '../shared/canvasPreview.ts'
 import type { Canvas, CanvasMeta, ClientMessage } from '../shared/types.ts'
 import { higherRole, roleAllows, type CanvasRole } from '../shared/canvasRole.ts'
 import {
-  MAX_FOLDER_DEPTH,
   accessRole,
   canvasRoleOf,
   folderRoleAllows,
   higherFolderRole,
+  topFolder,
   type FolderRole,
 } from '../shared/folders.ts'
 import {
@@ -95,22 +95,11 @@ function workspaceRoleOn(
   return canvas.folderId ? memberFolderRole(person, canvas.folderId, canvas.workspaceId) : 'edit'
 }
 
-/** The top-level folder a folder sits under (itself when it is one). Undefined
- *  for a folder that is gone or a chain that does not end, so access fails closed. */
-function rootFolder(person: PersonAccess, folderId: string): FolderNode | undefined {
-  let folder = person.folders.get(folderId)
-  for (let depth = 0; folder && depth < MAX_FOLDER_DEPTH; depth++) {
-    if (!folder.parentId) return folder
-    folder = person.folders.get(folder.parentId)
-  }
-  return undefined
-}
-
 /** A plain member's role in a folder: what its top-level folder gives everyone,
  *  or what it gives them and their groups, whichever is more. A folder that is
  *  gone gives nothing, so its canvases fail closed. */
 function memberFolderRole(person: PersonAccess, folderId: string, workspaceId?: string): FolderRole | null {
-  const root = rootFolder(person, folderId)
+  const root = topFolder(person.folders, folderId)
   /* a folder of another workspace than the canvas's gives nothing either */
   if (!root || (workspaceId !== undefined && root.workspaceId !== workspaceId)) return null
   return higherFolderRole(accessRole(root.access), person.grants.get(root.id) ?? null)
@@ -136,7 +125,8 @@ function approverFrom(person: PersonAccess | undefined, canvas: CanvasAccess | u
 /** What a signed-out visitor may do: look, at most, and only at a canvas
  *  the owner shared by link (any level; the link's comment and edit rights
  *  need an account). An ownerless legacy canvas is left out, since anyone
- *  signed in can claim it. Only the room grants this: REST and MCP still
+ *  signed in can claim it. Only the room and the frames it names (`GET
+ *  /api/canvases/:id/frame-views`) grant this: the rest of REST and MCP
  *  need a session. */
 function guestRoleFrom(canvas: CanvasAccess | undefined): 'view' | null {
   if (!canvas?.ownerId) return null
@@ -184,7 +174,7 @@ export async function canvasAccessFor(
 }
 
 /** A signed-out visitor's role on the canvas (guestRoleFrom). */
-export async function guestCanvasRole(canvas: Canvas): Promise<'view' | null> {
+export async function guestCanvasRole(canvas: Pick<Canvas, 'id'>): Promise<'view' | null> {
   return guestRoleFrom(await canvasAccess(canvas))
 }
 
@@ -392,16 +382,18 @@ function folderRoleOn(person: PersonAccess, folderId: string): FolderRole | null
   return memberFolderRole(person, folderId)
 }
 
-/** One person's say in folders, their access read once: what they may do in a folder, whether
- *  they may manage it, and where they may put a canvas. */
+/** One person's say in folders, their access read once: what they may do in a folder, the
+ *  top-level folder that decides it, whether they may manage it, and where they may put a canvas. */
 export async function folderAccess(userId: string | undefined): Promise<{
   role: (folderId: string) => FolderRole | null
+  root: (folderId: string) => FolderNode | undefined
   manages: (folderId: string) => boolean
   mayFileIn: (workspaceId: string, folderId?: string) => boolean
 }> {
   const person = userId ? await personAccess(userId) : undefined
   return {
     role: (folderId) => (person ? folderRoleOn(person, folderId) : null),
+    root: (folderId) => person && topFolder(person.folders, folderId),
     /* a top-level folder, whose sharing decides who sees what, is the workspace owner's and
        admins'; a subfolder is for sorting, and anyone who edits in it may. Its sharing is
        admins' alone */

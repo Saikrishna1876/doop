@@ -14,6 +14,7 @@ import {
   type FolderRole,
 } from '../shared/folders.ts'
 import { isWorkspaceRole, type LinkSharingPolicy, type WorkspaceRole } from '../shared/types.ts'
+import { keep } from './journal.ts'
 import { mustSave, NotSaved } from './notSaved.ts'
 
 /**
@@ -81,6 +82,7 @@ let generation = 0
 /** Store an access change: resolves once Postgres has it, and nobody's cached access outlives it;
  *  rejects with `AccessNotSaved` when it was not stored. The caller changes memory after. */
 export async function accessWrite<T>(write: PromiseLike<T>): Promise<T> {
+  keep()
   try {
     return await mustSave('access.write', write, AccessNotSaved)
   } finally {
@@ -173,16 +175,8 @@ export async function readPeopleAccess(userIds: readonly string[]): Promise<Map<
     .select({ id: t.userGroupMembers.groupId })
     .from(t.userGroupMembers)
     .where(inArray(t.userGroupMembers.userId, ids))
-  const [folderRows, groupRows, grantRows] = await Promise.all([
-    db
-      .select({
-        id: t.folders.id,
-        workspaceId: t.folders.workspaceId,
-        parentId: t.folders.parentId,
-        access: t.folders.access,
-      })
-      .from(t.folders)
-      .where(inArray(t.folders.workspaceId, workspaceIds)),
+  const [folders, groupRows, grantRows] = await Promise.all([
+    readFolderNodes(workspaceIds),
     db
       .select({ groupId: t.userGroupMembers.groupId, userId: t.userGroupMembers.userId })
       .from(t.userGroupMembers)
@@ -207,17 +201,6 @@ export async function readPeopleAccess(userIds: readonly string[]): Promise<Map<
         ),
       ),
   ])
-  const folders = new Map(
-    folderRows.map((f) => [
-      f.id,
-      {
-        id: f.id,
-        workspaceId: f.workspaceId,
-        parentId: f.parentId,
-        access: isFolderAccess(f.access) ? f.access : 'edit',
-      },
-    ]),
-  )
   /* group id -> its members among these people */
   const groupMembers = new Map<string, string[]>()
   for (const g of groupRows) groupMembers.set(g.groupId, [...(groupMembers.get(g.groupId) ?? []), g.userId])
@@ -238,6 +221,35 @@ export async function readPeopleAccess(userIds: readonly string[]): Promise<Map<
     }
   }
   return found
+}
+
+/** Every folder of these workspaces, by its id. */
+async function readFolderNodes(workspaceIds: readonly string[]): Promise<Map<string, FolderNode>> {
+  const rows = await db
+    .select({
+      id: t.folders.id,
+      workspaceId: t.folders.workspaceId,
+      parentId: t.folders.parentId,
+      access: t.folders.access,
+    })
+    .from(t.folders)
+    .where(inArray(t.folders.workspaceId, [...workspaceIds]))
+  return new Map(rows.map((row) => [row.id, { ...row, access: isFolderAccess(row.access) ? row.access : 'edit' }]))
+}
+
+/** A workspace's folders as they were read, and whether that read may still be used. */
+export interface WorkspaceFolders {
+  folders: ReadonlyMap<string, FolderNode>
+  current: () => boolean
+}
+
+/** A workspace's folders, read now, for a reader that keeps them (server/componentLibrary.ts):
+ *  `current` for as long as a person's cached access is, 10 s and never past an access write. */
+export async function readWorkspaceFolders(workspaceId: string): Promise<WorkspaceFolders> {
+  const began = generation
+  const at = Date.now()
+  const folders = await readFolderNodes([workspaceId])
+  return { folders, current: () => began === generation && fresh(at) }
 }
 
 /* ---- the canvas's side ---- */

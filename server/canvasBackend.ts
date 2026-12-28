@@ -8,6 +8,7 @@ import { placeCanvas as placeOnActor } from './actorFrames.ts'
 import type { LoadedContent } from './canvasContent.ts'
 import type { Db } from './db/index.ts'
 import type { FrameWriter } from './db/writes/frameQueue.ts'
+import type { RowBatch } from './db/writes/rowBatch.ts'
 import type { StoredCopies } from './frameCopies.ts'
 import { postgresBackend } from './postgresBackend.ts'
 
@@ -20,8 +21,8 @@ import { postgresBackend } from './postgresBackend.ts'
  * same for both stays with the caller: the canvas's row, a frame's other fields, its versions,
  * pages, comments and history are in Postgres for every canvas (server/db/persist.ts).
  *
- * It covers making, loading, saving, copying, closing and deleting a canvas. The write commands still
- * look at the kind of canvas themselves (server/canvasWrites.ts). The store and persist.ts call the
+ * It covers making, loading, saving, copying, closing and deleting a canvas. Who runs a write command
+ * is the write entry's to say (`writerOf`, server/canvasWrites.ts). The store and persist.ts call the
  * backends, so a backend imports neither: it reads a canvas into the memory it is handed
  * (`CanvasMemory`).
  */
@@ -51,6 +52,12 @@ export interface CanvasBackend {
     canvasId: string,
     frameIds: readonly string[],
   ): Promise<{ rows: readonly Frame[]; revision: number }> | undefined
+  /** Which of these frames an agent is still streaming into, as stored, and the revision that was read
+   *  at. Undefined when streams are not stored: the ones this process knows are all there are. */
+  readStreams(
+    canvasId: string,
+    frameIds: readonly string[],
+  ): Promise<{ streaming: readonly string[]; revision: number }> | undefined
 
   /** Do the canvas's frame rows say what this backend holds? What is stored about its frames in
    *  Postgres (the canvas's preview) waits until they do. */
@@ -69,12 +76,13 @@ export interface CanvasBackend {
    *  earlier one. */
   versionAtRest(version: FrameVersion, map?: FrameMap, standing?: boolean): Promise<string>
 
-  /** Memory's change of a component or token is committed: store it, if that did not. `historyWhole`:
-   *  the definition's history holds every revision stored (server/db/writes/componentRows.ts). */
+  /** Memory's change of a component is committed: store it, if that did not. `historyWhole`: the
+   *  definition's history holds every revision stored (server/db/writes/componentRows.ts). */
   saveComponent(canvasId: string, def: ComponentDef, historyWhole: boolean): void
   deleteComponent(canvasId: string, id: string): void
-  saveToken(canvasId: string, token: DesignToken): void
-  deleteToken(canvasId: string, name: string): void
+  /** Add the token's row to what the operation that changed it stores, where it has one. */
+  saveToken(rows: RowBatch, canvasId: string, token: DesignToken): void
+  deleteToken(rows: RowBatch, canvasId: string, name: string): void
 
   /** The canvas's pages, owner or workspace may have changed: whatever works from them is told. */
   noteSettings(canvas: Canvas): void
