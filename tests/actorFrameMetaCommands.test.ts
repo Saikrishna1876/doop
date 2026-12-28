@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { ComponentDef } from '../shared/components.ts'
 import type { FrameFields } from '../shared/frameFields.ts'
-import { dryRunOf } from '../server/actorDryRun.ts'
+import { dryRunOf } from '../server/canvas/actor/actorDryRun.ts'
 import type { FrameMetaCommand, FrameMetaOutcome } from '../shared/frameMetaCommands.ts'
 import type { Actor, Frame } from '../shared/types.ts'
 import { frameRowOf, insertFrameRow, type SqlDatabase } from '../actors/actor-db/rows.ts'
@@ -12,16 +12,16 @@ import { actorDatabase, sqliteUnavailable } from './actorSqlite.ts'
 import { filedVersions } from './support/persistStandIn.ts'
 
 vi.mock('../server/db/persist.ts', async () => (await import('./support/persistStandIn.ts')).persistStandIn())
-vi.mock('../server/fonts.ts', () => ({ fontsForCanvas: () => [] }))
+vi.mock('../server/assets/fonts.ts', () => ({ fontsForCanvas: () => [] }))
 
-const actions = await import('../server/actions.ts')
-const { store } = await import('../server/store.ts')
-const propagation = await import('../server/propagation.ts')
-const { FrameVersionConflict, runCanvasWrite } = await import('../server/canvasWrites.ts')
-const { createComponentFromHtml } = await import('../server/componentActions.ts')
-const { restingHtml } = await import('../server/frameRest.ts')
-const { frameMetaError } = await import('../server/pageTools.ts')
-const { dryRunSettingsFor } = await import('../server/actorDryRun.ts')
+const actions = await import('../server/canvas/actions.ts')
+const { store } = await import('../server/canvas/store.ts')
+const propagation = await import('../server/canvas/frames/propagation.ts')
+const { FrameVersionConflict, runCanvasWrite } = await import('../server/canvas/canvasWrites.ts')
+const { createComponentFromHtml } = await import('../server/canvas/components/componentActions.ts')
+const { restingHtml } = await import('../server/canvas/frames/frameRest.ts')
+const { frameMetaError } = await import('../server/canvas/pageTools.ts')
+const { dryRunSettingsFor } = await import('../server/canvas/actor/actorDryRun.ts')
 const { checkFrameMetaCommand, runFrameMetaCommand } = await import('../shared/frameMetaCommands.ts')
 const { checkCommandObject, InvalidCommandError } = await import('../shared/frameCommands.ts')
 const { normalizeFrameFields } = await import('../shared/frameFields.ts')
