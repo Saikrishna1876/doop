@@ -164,8 +164,8 @@ find-and-replace edits. Agents see a component instance as a short `<doop-use>` 
 | ----------------------- | ---------------------------------------------------------------------- | ---- |
 | `create_frame`          | Makes a frame, usually empty to stream into                            | W    |
 | `append_frame_html`     | Streams a frame a section at a time while viewers watch it build       | W    |
-| `get_frame`             | A frame's summary and HTML                                             | R    |
-| `set_frame_html`        | Replaces the whole document                                            | W    |
+| `get_frame`             | A frame's summary, HTML and version                                    | R    |
+| `set_frame_html`        | Replaces the whole document, at the version the agent has read         | W    |
 | `edit_frame_html`       | Exact find-and-replace that must match once                            | W    |
 | `update_frame`          | Renames, moves, resizes, rotates, locks, or moves it to another page   | W    |
 | `set_frame_approval`    | Marks a frame ready for dev, or back to draft                          | W    |
@@ -290,15 +290,15 @@ to connect.
 
 ## Where to change a tool
 
-[`server/mcp.ts`](../../server/mcp.ts) assembles the MCP server. It installs canvas loading and optional Glassray
-instrumentation before registering tools. Each [tool module](../../server/mcp/tools) keeps its descriptions,
+[`server/agents/mcp.ts`](../../server/agents/mcp.ts) assembles the MCP server. It installs canvas loading and optional Glassray
+instrumentation before registering tools. Each [tool module](../../server/agents/mcp/tools) keeps its descriptions,
 schemas and handlers together. Integrations register their own tools through [extensions](../../server/extensions.ts).
 
-The [HTTP handler](../../server/mcp/http.ts) authenticates each request. Each new server gets its own
-[context](../../server/mcp/context.ts) for the agent's identity, canvas permissions and preview settings.
+The [HTTP handler](../../server/agents/mcp/http.ts) authenticates each request. Each new server gets its own
+[context](../../server/agents/mcp/context.ts) for the agent's identity, canvas permissions and preview settings.
 The account's rate limits persist across requests.
 
-Tools shared with the built-in Doop Agent use a common Zod schema in [agentToolShapes.ts](../../server/agentToolShapes.ts)
-or [componentTools.ts](../../server/componentTools.ts). Some also [share a handler](../../server/sharedToolHandlers.ts).
+Tools shared with the built-in Doop Agent use a common Zod schema in [agentToolShapes.ts](../../server/agents/agentToolShapes.ts)
+or [componentTools.ts](../../server/agents/componentTools.ts). Some also [share a handler](../../server/agents/sharedToolHandlers.ts).
 The [parity tests](../../tests/agentToolParity.test.ts) check the two tool sets and compare parameter types,
 bounds and requiredness.

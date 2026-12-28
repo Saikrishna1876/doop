@@ -6,11 +6,12 @@ import { dropComment } from '../src/lib/commentMove'
 import { promptMakeComponent } from '../src/lib/components'
 import { editorSession, openEditorSession } from '../src/lib/editorSession'
 import { beginFrameSave } from '../src/lib/frameSaves'
+import { resetLocalEdits } from '../src/lib/localEdits'
 import { useStore } from '../src/lib/store'
 import { noteTheirSave } from '../src/lib/theirSaves'
 
 /* What the editor does with a frame save the server had no time for: a 503 with `Retry-After`, and nothing written
-   (server/retryLater.ts). The server is played by the test, and answers each request when it is told to. */
+   (server/lib/retryLater.ts). The server is played by the test, and answers each request when it is told to. */
 
 const frame: Frame = {
   id: 'frame-1',
@@ -49,6 +50,7 @@ const fieldsOf = ({ body: { actor: _actor, ...fields } }: Request) => fields
 beforeEach(() => {
   requests = []
   version = 10
+  resetLocalEdits()
   openEditorSession('canvas-1')
   vi.stubGlobal('fetch', (_url: string, init: RequestInit) => {
     const body = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>
@@ -280,6 +282,20 @@ it('sends it against that version once its canvas is closed', async () => {
   busy(first)
   const again = await request(1)
   expect(fieldsOf(again)).toEqual({ html: '<p>mine</p>', expectedUpdatedAt: 5 })
+  again.take()
+  await saved
+})
+
+it('sends it against the version this page has saved since, once its canvas is closed', async () => {
+  const before = api.updateFrame(frame.id, { name: 'Mine' })
+  const saved = api.updateFrame(frame.id, { html: '<p>mine</p>' })
+  const [first, second] = [await request(0), await request(1)]
+  first.take()
+  const { updatedAt } = await before
+  editorSession().dispose()
+  busy(second)
+  const again = await request(2)
+  expect(fieldsOf(again)).toEqual({ html: '<p>mine</p>', expectedUpdatedAt: updatedAt })
   again.take()
   await saved
 })

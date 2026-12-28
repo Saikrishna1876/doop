@@ -11,16 +11,16 @@ import { actorDatabase, sqliteUnavailable } from './actorSqlite.ts'
 import { filedVersions } from './support/persistStandIn.ts'
 
 vi.mock('../server/db/persist.ts', async () => (await import('./support/persistStandIn.ts')).persistStandIn())
-vi.mock('../server/fonts.ts', () => ({ fontsForCanvas: () => [] }))
+vi.mock('../server/assets/fonts.ts', () => ({ fontsForCanvas: () => [] }))
 
-const actions = await import('../server/actions.ts')
-const { store } = await import('../server/store.ts')
-const propagation = await import('../server/propagation.ts')
-const { FrameVersionConflict, runCanvasWrite } = await import('../server/canvasWrites.ts')
-const { createComponentFromHtml } = await import('../server/componentActions.ts')
-const { restingHtml } = await import('../server/frameRest.ts')
-const { frameMetaError } = await import('../server/pageTools.ts')
-const { dryRunSettingsFor } = await import('../server/actorDryRun.ts')
+const actions = await import('../server/canvas/actions.ts')
+const { store } = await import('../server/canvas/store.ts')
+const propagation = await import('../server/canvas/frames/propagation.ts')
+const { FrameVersionConflict, runCanvasWrite } = await import('../server/canvas/canvasWrites.ts')
+const { createComponentFromHtml } = await import('../server/canvas/components/componentActions.ts')
+const { restingHtml } = await import('../server/canvas/frames/frameRest.ts')
+const { frameMetaError } = await import('../server/canvas/pageTools.ts')
+const { dryRunSettingsFor } = await import('../server/canvas/actor/actorDryRun.ts')
 const { checkFrameMetaCommand, runFrameMetaCommand } = await import('../shared/frameMetaCommands.ts')
 const { checkCommandObject, InvalidCommandError } = await import('../shared/frameCommands.ts')
 const { normalizeFrameFields } = await import('../shared/frameFields.ts')
@@ -402,6 +402,22 @@ describe.skipIf(!!sqliteUnavailable)('a frame command run by the server and as a
       expect(again.server).toMatchObject({ id: server.id })
     })
 
+    it('stamps nothing into a frame that has moved past the version it is asked for', async () => {
+      const { html, updatedAt } = frameOf(screen)
+      const stamp = {
+        type: 'stamp-element-id' as const,
+        frameId: screen,
+        selector: 'body > main',
+        by: 'Ada',
+        elementId: 'opened',
+        ifUpdatedAt: updatedAt - 1,
+      }
+      const run = await bothHosts({ ...stamp, streaming: false }, stamp)
+      expect(run.server).toBeInstanceOf(FrameVersionConflict)
+      expect(run.actor).toMatchObject({ ok: false, conflict: { id: screen, updatedAt } })
+      expect(frameOf(screen).html).toBe(html)
+    })
+
     it('refuses a selector that names nothing, or not the element described', async () => {
       const nowhere = await bothHosts(
         {
@@ -594,7 +610,7 @@ describe.skipIf(!!sqliteUnavailable)('a frame command run by the server and as a
     ],
     [
       'a selector longer than a stamp reads',
-      { type: 'stamp-element-ids', frameId: 'f', selectors: ['b'.repeat(1001)], streaming: false },
+      { type: 'stamp-element-ids', frameId: 'f', selectors: ['b'.repeat(20_001)], streaming: false },
     ],
     [
       'ids that are not one per selector',

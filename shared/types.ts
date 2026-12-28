@@ -184,8 +184,8 @@ export interface Canvas {
   ownerId?: string
   /** 'actor': its frames, components, their revisions and its tokens live in its canvas
    *  actor and nowhere else (made by an owner with the canvas-actors flag,
-   *  server/actorFrames.ts); the server reads its content from there when the canvas is first
-   *  needed (server/canvasContent.ts). Unset: the database keeps them. */
+   *  server/canvas/actor/actorFrames.ts); the server reads its content from there when the canvas is first
+   *  needed (server/canvas/canvasContent.ts). Unset: the database keeps them. */
   frameStore?: 'actor'
   /** the frame someone picked as the canvas's thumbnail ("Set as thumbnail");
    *  unset = none picked, the default rule applies (shared/canvasPreview.ts) */
@@ -201,7 +201,7 @@ export interface Canvas {
   /** the caller's own role, set on the copy a canvas GET or a room `init`
    *  hands one person; never stored */
   role?: CanvasRole
-  /** may the caller mark this canvas's frames approved (server/access.ts
+  /** may the caller mark this canvas's frames approved (server/workspaces/access.ts
    *  `canApproveCanvas`); set beside `role`, never stored */
   approver?: boolean
   /** on a canvas that publishes a workspace library, the page its component
@@ -426,6 +426,8 @@ export interface Actor {
   kind: ActorKind
   color: string
   clientId?: string
+  /** for people: the open page they write from. All pages of a browser share one `clientId`. */
+  tab?: string
   /** for agents: display name of the user whose OAuth token authorized it */
   owner?: string
   /** for agents: the product it reads as (shared/agentBrand.ts) */
@@ -745,6 +747,9 @@ export type ClientMessage =
   | { type: 'cursor'; x: number; y: number }
   | { type: 'viewport'; viewport: PeerViewport }
   | { type: 'editing'; frameId: string | null }
+  /** a text field is open in this frame (null: none any more); sent again as the person types, so
+   *  that no agent replaces the frame under them (server/canvas/frames/frameRewrite.ts) */
+  | { type: 'typing'; frameId: string | null }
   | { type: 'frame:drag'; frameId: string; x: number; y: number; width: number; height: number; rotation?: number }
 
 export type ServerMessage =

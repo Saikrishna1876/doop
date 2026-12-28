@@ -4,13 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CustomFont } from '../shared/fonts'
 
 /* access reads from the server's memory: there is no database here */
-vi.mock('../server/accessReads.ts', () => import('./memoryAccess.ts'))
+vi.mock('../server/workspaces/accessReads.ts', () => import('./memoryAccess.ts'))
 vi.mock('../server/db/persist.ts', async () => (await import('./support/persistStandIn.ts')).persistStandIn())
 
 /* the library itself is tested in fontLibrary.server.test.ts: here, what reaches it */
 const added: { scope: unknown; user: { id: string }; fileName: string; size: number }[] = []
-vi.mock('../server/fonts.ts', async (importOriginal) => {
-  const real = await importOriginal<typeof import('../server/fonts.ts')>()
+vi.mock('../server/assets/fonts.ts', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../server/assets/fonts.ts')>()
   return {
     ...real,
     fontsForCanvas: () => [],
@@ -32,12 +32,12 @@ vi.mock('../server/fonts.ts', async (importOriginal) => {
   }
 })
 
-const { inlineDataRefusal } = await import('../server/inlineData.ts')
+const { inlineDataRefusal } = await import('../server/canvas/frames/inlineData.ts')
 const { newInlineData } = await import('../shared/inlineData.ts')
-const actions = await import('../server/actions.ts')
-const { store } = await import('../server/store.ts')
-const { buildMcpServer } = await import('../server/mcp.ts')
-const { execTool, newRunState } = await import('../server/resident.ts')
+const actions = await import('../server/canvas/actions.ts')
+const { store } = await import('../server/canvas/store.ts')
+const { buildMcpServer } = await import('../server/agents/mcp.ts')
+const { execTool, newRunState } = await import('../server/agents/resident.ts')
 
 /**
  * Agent writes that add a base64 data: URI are refused with what to do
@@ -217,6 +217,9 @@ describe('over MCP', () => {
     await client.close()
   })
 
+  /* what a rewrite of somebody else's frame has to name */
+  const versionOf = (frameId: string) => String(store.getFrame(frameId)!.updatedAt)
+
   const call = async (name: string, args: Record<string, unknown>) => {
     const result = (await client.callTool({ name, arguments: { agent_name: 'Claude', ...args } })) as {
       isError?: boolean
@@ -354,7 +357,7 @@ describe('over MCP', () => {
       expect(last.text).toContain('<doop-use component="Card"> is opened')
       expect(store.getFrame(frameId)!.html).toBe(streamed)
       /* the refusal counts as the agent at work: the idle sweep 15s on leaves the stream open */
-      await (await import('../server/canvasWrites.ts')).settleIdleStreams(Date.now() + 15_000)
+      await (await import('../server/canvas/canvasWrites.ts')).settleIdleStreams(Date.now() + 15_000)
       expect(actions.isFrameMidStream(frameId)).toBe(true)
 
       const again = await call('append_frame_html', {
@@ -515,7 +518,12 @@ describe('over MCP', () => {
       html_chunk: '<html><head></head><body><doop-use component="Card"><p>slot</p>',
       start: true,
     })
-    const set = await call('set_frame_html', { agent_name: 'Codex', frame_id: frameId, html: doc('') })
+    const set = await call('set_frame_html', {
+      agent_name: 'Codex',
+      frame_id: frameId,
+      html: doc(''),
+      version: versionOf(frameId),
+    })
     expect(set.isError).toBe(false)
     expect(actions.isFrameMidStream(frameId)).toBe(false)
   })
@@ -538,7 +546,11 @@ describe('over MCP', () => {
 
   it('lets a rewrite keep data the frame already had', async () => {
     const frame = imported()
-    const result = await call('set_frame_html', { frame_id: frame.id, html: doc(faceCss).replace('Hi', 'Hello') })
+    const result = await call('set_frame_html', {
+      frame_id: frame.id,
+      html: doc(faceCss).replace('Hi', 'Hello'),
+      version: versionOf(frame.id),
+    })
     expect(result.isError).toBe(false)
     expect(store.getFrame(frame.id)!.html).toContain('Hello')
   })
@@ -550,9 +562,13 @@ describe('over MCP', () => {
       actions.resolveActor({ name: 'Kevin', kind: 'user' }),
     )!
     const [head, tail] = [faceCss.slice(0, faceCss.indexOf(';base') + 5), faceCss.slice(faceCss.indexOf(';base') + 5)]
-    expect(
-      (await call('append_frame_html', { frame_id: frame.id, html_chunk: `<html><head>${head}`, start: true })).isError,
-    ).toBe(false)
+    const first = await call('append_frame_html', {
+      frame_id: frame.id,
+      html_chunk: `<html><head>${head}`,
+      start: true,
+      version: versionOf(frame.id),
+    })
+    expect(first.isError).toBe(false)
     const second = await call('append_frame_html', {
       frame_id: frame.id,
       html_chunk: `${tail}</head></html>`,
@@ -569,9 +585,10 @@ describe('over MCP', () => {
       actions.resolveActor({ name: 'Kevin', kind: 'user' }),
     )!
     const piece = 'Ab3+/9zQ'.repeat(250)
-    const send = (html_chunk: string, start = false) =>
-      call('append_frame_html', { frame_id: frame.id, html_chunk, start })
-    expect((await send(`<html><body><script>const packed="${piece}`, true)).isError).toBe(false)
+    const send = (html_chunk: string, start = {}) =>
+      call('append_frame_html', { frame_id: frame.id, html_chunk, ...start })
+    const start = { start: true, version: versionOf(frame.id) }
+    expect((await send(`<html><body><script>const packed="${piece}`, start)).isError).toBe(false)
     expect((await send(piece)).isError).toBe(false)
     /* the third piece makes it 6,000 characters */
     const third = await send(piece)
@@ -596,19 +613,20 @@ describe('over MCP', () => {
       actions.resolveActor({ name: 'Kevin', kind: 'user' }),
     )!
     const full = await call('get_frame', { frame_id: frame.id, expand_components: true })
-    const html = (JSON.parse(full.text) as { html: string }).html
-    expect(
-      (await call('set_frame_html', { frame_id: frame.id, html: html.replace('</body>', '<p>More</p></body>') }))
-        .isError,
-    ).toBe(false)
+    const { html, version } = JSON.parse(full.text) as { html: string; version: string }
+    const more = html.replace('</body>', '<p>More</p></body>')
+    expect((await call('set_frame_html', { frame_id: frame.id, html: more, version })).isError).toBe(false)
   })
 
   it('lets a later chunk of a rework carry over what the frame had before the stream', async () => {
     const frame = imported()
-    expect(
-      (await call('append_frame_html', { frame_id: frame.id, html_chunk: '<!doctype html><html>', start: true }))
-        .isError,
-    ).toBe(false)
+    const first = await call('append_frame_html', {
+      frame_id: frame.id,
+      html_chunk: '<!doctype html><html>',
+      start: true,
+      version: versionOf(frame.id),
+    })
+    expect(first.isError).toBe(false)
     const later = await call('append_frame_html', {
       frame_id: frame.id,
       html_chunk: `<head>${faceCss}</head><body>Again</body></html>`,
@@ -629,7 +647,7 @@ describe('over MCP', () => {
   })
 
   it('streams past a component whose image expands into the frame', async () => {
-    ;(await import('../server/componentActions.ts')).createComponentFromHtml(
+    ;(await import('../server/canvas/components/componentActions.ts')).createComponentFromHtml(
       canvasId,
       { name: 'Badge', html: `<div><img src="${PNG}"></div>` },
       actions.resolveActor({ name: 'Kevin', kind: 'user' }),
@@ -643,6 +661,7 @@ describe('over MCP', () => {
       frame_id: frame.id,
       html_chunk: '<!doctype html><html><body><doop-use component="Badge"></doop-use>',
       start: true,
+      version: versionOf(frame.id),
     })
     expect(first.isError).toBe(false)
     expect(store.getFrame(frame.id)!.html).toContain(';base64,')
@@ -656,7 +675,7 @@ describe('over MCP', () => {
 
   it('lets a component keep a picture its template already has', async () => {
     const badge = `<div><img src="${PNG}"></div>`
-    const def = (await import('../server/componentActions.ts')).createComponentFromHtml(
+    const def = (await import('../server/canvas/components/componentActions.ts')).createComponentFromHtml(
       canvasId,
       { name: 'Badge', html: badge },
       actions.resolveActor({ name: 'Kevin', kind: 'user' }),
@@ -670,7 +689,7 @@ describe('over MCP', () => {
   })
 
   it('checks the edited template once when find and replace both name a legacy image', async () => {
-    const def = (await import('../server/componentActions.ts')).createComponentFromHtml(
+    const def = (await import('../server/canvas/components/componentActions.ts')).createComponentFromHtml(
       canvasId,
       { name: 'Badge', html: `<div><img src="${PNG}"></div>` },
       actions.resolveActor({ name: 'Editor', kind: 'user' }),

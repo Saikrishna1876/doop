@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Canvas } from '../shared/types.ts'
-import type { CanvasAccess, PersonAccess } from '../server/accessReads.ts'
+import type { CanvasAccess, PersonAccess } from '../server/workspaces/accessReads.ts'
 
 /* The access matrix behind every canvas gate (REST, the WS room, MCP): who
  * reads, who comments, who edits and who approves. What the gate reads from
- * the database (server/accessReads.ts) is built from this world instead, so
+ * the database (server/workspaces/accessReads.ts) is built from this world instead, so
  * the matrix needs no database. */
 const world = vi.hoisted(() => ({
   /* who is in each workspace ('admin' is its admin); 'ws-locked' has switched link sharing off */
@@ -19,7 +19,7 @@ const world = vi.hoisted(() => ({
   /* the canvases the tests made, as their rows would hold them */
   canvases: new Map<string, unknown>(),
 }))
-vi.mock('../server/accessReads.ts', () => {
+vi.mock('../server/workspaces/accessReads.ts', () => {
   const person = (userId: string): PersonAccess => {
     const workspaces = new Map<string, 'admin' | 'member'>()
     for (const [id, people] of Object.entries(world.members))
@@ -71,9 +71,9 @@ const {
   guestCanvasRole,
   hasDurableCanvasAccess,
   roomMessageNeeds,
-} = await import('../server/access.ts')
+} = await import('../server/workspaces/access.ts')
 const { roleAllows, storedLinkAccess, toLinkAccess } = await import('../shared/canvasRole.ts')
-const { store } = await import('../server/store.ts')
+const { store } = await import('../server/canvas/store.ts')
 
 let made = 0
 function canvas(overrides: Partial<Canvas> = {}): Canvas {
@@ -247,6 +247,7 @@ describe('room messages', () => {
     expect(roomMessageNeeds({ type: 'cursor', x: 1, y: 2 })).toBe('view')
     expect(roomMessageNeeds({ type: 'viewport', viewport: { x: 0, y: 0, zoom: 1, width: 1, height: 1 } })).toBe('view')
     expect(roomMessageNeeds({ type: 'editing', frameId: 'f1' })).toBe('edit')
+    expect(roomMessageNeeds({ type: 'typing', frameId: 'f1' })).toBe('edit')
     expect(roomMessageNeeds({ type: 'frame:drag', frameId: 'f1', x: 0, y: 0, width: 1, height: 1 })).toBe('edit')
   })
 

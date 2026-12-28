@@ -39,7 +39,7 @@ import { MAX_STACK_WRITES, stackOf, type StackWrite } from './frameStack.ts'
 import { namesFrame, opensFrame, remapFrameTargets } from './prototype.ts'
 
 /**
- * The frame commands of the canvas write entry (server/canvasWrites.ts) beyond writing a
+ * The frame commands of the canvas write entry (server/canvas/canvasWrites.ts) beyond writing a
  * frame's HTML: its metadata (`frame-meta`), places in the stack (`restack-frames`), sign-off
  * (`set-approval`, `agent-approval`), deletion (`delete-frame`), a recorded version put back
  * (`restore-version`), element ids stamped in (`stamp-element-id`, `stamp-element-ids`) and the
@@ -50,7 +50,7 @@ import { namesFrame, opensFrame, remapFrameTargets } from './prototype.ts'
  * and the write every command that writes a frame's fields goes through (`fieldsAfter`,
  * `applyWrite`).
  *
- * The server's local host runs its actions (server/actions.ts), which call the same rules:
+ * The server's local host runs its actions (server/canvas/actions.ts), which call the same rules:
  * the metadata patch checked (`checkFrameMetaPatch`), the sign-off made (`statusRecord`), a main
  * released from a deleted frame (`releasedMain`), element ids stamped (shared/elementIds.ts).
  * What only the server knows travels in the command: whether an agent is streaming into the
@@ -101,6 +101,7 @@ export type FrameMetaCommand =
       like?: string
       streaming: boolean
       elementId?: string
+      ifUpdatedAt?: number
     }
   /** at most `MAX_STAMPS_PER_WRITE` selectors, `ids` one per selector */
   | { type: 'stamp-element-ids'; frameId: string; selectors: string[]; streaming: boolean; ids?: string[] }
@@ -255,7 +256,7 @@ function restack(store: FrameMetaCommandStore, command: Of<'restack-frames'>, no
 }
 
 /** The version check the entry makes before a command with `ifUpdatedAt` runs
- *  (server/canvasWrites.ts `checkCommand`), then the frame. */
+ *  (server/canvas/canvasWrites.ts `checkCommand`), then the frame. */
 function current(
   store: FrameMetaCommandStore,
   frameId: string,
@@ -399,12 +400,12 @@ function stampable(store: FrameMetaCommandStore, frameId: string): string {
 
 /** actions.ensureElementId: the id the element carries, else one stamped in. */
 function stampOne(store: FrameMetaCommandStore, command: Of<'stamp-element-id'>): FrameMetaOutcome {
-  const before = store.frame(command.frameId)
-  if (!before) return { ok: false, missing: true }
+  const before = current(store, command.frameId, command.ifUpdatedAt)
+  if ('ok' in before) return before
   if (command.streaming) return { ok: false, streaming: true }
   const html = stampable(store, before.id)
-  const selector = command.selector.slice(0, MAX_ELEMENT_SELECTOR_CHARS)
-  const stamped = stampElementId(html, selector, { like: command.like, id: command.elementId, parsers: hostParsers })
+  const { selector, like, elementId: id } = command
+  const stamped = stampElementId(html, selector, { like, id, parsers: hostParsers })
   if (!stamped) return { ok: false, unresolved: true }
   if (stamped.html === html) return { ok: true, frames: [before], wrote: false, elementId: stamped.id, ...nothing }
   const written = annotate(store, before, stamped.html)

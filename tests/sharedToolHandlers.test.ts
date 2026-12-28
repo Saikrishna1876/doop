@@ -6,17 +6,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 /* Both surfaces write the canvas; these tests only compare what each answers, so
    persistence is stubbed. */
 /* access reads from the server's memory: there is no database here */
-vi.mock('../server/accessReads.ts', () => import('./memoryAccess.ts'))
+vi.mock('../server/workspaces/accessReads.ts', () => import('./memoryAccess.ts'))
 vi.mock('../server/db/persist.ts', async () => (await import('./support/persistStandIn.ts')).persistStandIn())
 
-const actions = await import('../server/actions.ts')
+const actions = await import('../server/canvas/actions.ts')
 const { RowBatch } = await import('../server/db/writes/rowBatch.ts')
-const { transaction } = await import('../server/journal.ts')
-const { store } = await import('../server/store.ts')
-const { buildMcpServer } = await import('../server/mcp.ts')
+const { transaction } = await import('../server/db/writes/journal.ts')
+const { store } = await import('../server/canvas/store.ts')
+const { buildMcpServer } = await import('../server/agents/mcp.ts')
 const { agentTouch, agentsInRoom, startPresenceExpiry } = await import('../server/realtime/presence.ts')
-const { execTool, newRunState } = await import('../server/resident.ts')
-const { NotSaved } = await import('../server/notSaved.ts')
+const { execTool, newRunState } = await import('../server/agents/resident.ts')
+const { NotSaved } = await import('../server/db/writes/notSaved.ts')
 const { canvasPages } = await import('../shared/pages.ts')
 const { DEFAULT_ROLE_ID, roleName } = await import('../shared/agents.ts')
 
@@ -43,7 +43,7 @@ function body(text: string): unknown {
 async function overMcp(name: string, args: Record<string, unknown>): Promise<Answer> {
   const result = await client.callTool({ name, arguments: { canvas_id: canvasId, agent_name: 'Claude', ...args } })
   const [first] = result.content as { type: string; text: string }[]
-  /* every MCP refusal starts "Error: " (server/mcp/responses.ts `err`), whatever the tool */
+  /* every MCP refusal starts "Error: " (server/agents/mcp/responses.ts `err`), whatever the tool */
   return { error: result.isError === true, body: body(first!.text.replace(/^Error: /, '')) }
 }
 
@@ -132,14 +132,10 @@ describe('MCP status across a pause', () => {
 
   it('keeps the announcement through a pause between streamed edits and the end of the stream', async () => {
     await overMcp('set_status', { status })
-    for (const done of [false, true]) {
+    const version = String(store.getFrame(frameId)!.updatedAt)
+    for (const chunk of [{ start: true, version }, { done: true }]) {
       await vi.advanceTimersByTimeAsync(65_000)
-      const result = await write('append_frame_html', {
-        frame_id: frameId,
-        html_chunk: '<p>Pricing</p>',
-        start: !done,
-        done,
-      })
+      const result = await write('append_frame_html', { frame_id: frameId, html_chunk: '<p>Pricing</p>', ...chunk })
       expect(result).not.toContain('set_status')
       expect(live()).toBe(status)
     }
@@ -361,7 +357,7 @@ describe('an MCP agent and the Doop Agent get the same answer from a shared tool
     const saved = await both('save_decision', { decision: 'Keep corners round' })
     expect(saved.mcp.body).toMatchObject({ saved: false })
     expect(saved.run).toEqual(saved.mcp)
-    const { captureDecision } = await import('../server/actions/memory.ts')
+    const { captureDecision } = await import('../server/canvas/actions/memory.ts')
     for (const source of ['feedback', 'comment'] as const)
       captureDecision(canvasId, { source, from: 'Designer', text: 'Use orange' })
     expect(actions.getDecisions(canvasId)).toEqual([])

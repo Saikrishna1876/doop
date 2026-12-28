@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import type { Actor, Frame } from '../shared/types.ts'
 import { activityOf, filedVersions } from './support/persistStandIn.ts'
-import type { PageCopy } from '../server/store.ts'
+import type { PageCopy } from '../server/canvas/store.ts'
 
 /* the component and token rows the server stores, kept to compare */
 const rows = vi.hoisted(() => [] as { canvasId: string; row: string }[])
@@ -26,30 +26,31 @@ vi.mock('../server/db/writes/actorFrameRows.ts', () => ({
     aligned: true,
   }),
 }))
-vi.mock('../server/fonts.ts', () => ({ fontsForCanvas: () => [] }))
+vi.mock('../server/assets/fonts.ts', () => ({ fontsForCanvas: () => [] }))
 /* a workspace is its id here, on a plan with a library */
-vi.mock('../server/workspaces.ts', async (original) => ({
-  ...(await original<typeof import('../server/workspaces.ts')>()),
+vi.mock('../server/workspaces/workspaces.ts', async (original) => ({
+  ...(await original<typeof import('../server/workspaces/workspaces.ts')>()),
   getWorkspace: (id: string) => ({ id, name: 'Team' }),
   isActive: () => true,
   mayPublishLibrary: () => true,
 }))
 
-const { actors } = await import('../server/actorClient.ts')
-const actions = await import('../server/actions.ts')
-const { store } = await import('../server/store.ts')
+const { actors } = await import('../server/canvas/actor/actorClient.ts')
+const actions = await import('../server/canvas/actions.ts')
+const { store } = await import('../server/canvas/store.ts')
 const { runCanvasWrite, settleIdleStreams, wireCanvasWrites, WRITE_COMMANDS } =
-  await import('../server/canvasWrites.ts')
-const propagation = await import('../server/propagation.ts')
-const { createComponentFromHtml, publishToLibrary, updateComponent } = await import('../server/componentActions.ts')
+  await import('../server/canvas/canvasWrites.ts')
+const propagation = await import('../server/canvas/frames/propagation.ts')
+const { createComponentFromHtml, publishToLibrary, updateComponent } =
+  await import('../server/canvas/components/componentActions.ts')
 const { seedFromMemory } = await import('./support/actorSeed.ts')
-const { ActorCacheWriteError } = await import('../server/actorWriters.ts')
-const { isActorCanvas } = await import('../server/actorFrames.ts')
-const { runOperation } = await import('../server/workBudget.ts')
+const { ActorCacheWriteError } = await import('../server/canvas/actor/actorWriters.ts')
+const { isActorCanvas } = await import('../server/canvas/actor/actorFrames.ts')
+const { runOperation } = await import('../server/canvas/workBudget.ts')
 const { canvasPages } = await import('../shared/pages.ts')
-const { execTool, newRunState } = await import('../server/resident.ts')
+const { execTool, newRunState } = await import('../server/agents/resident.ts')
 
-/* The canvas write entry's actor host (server/actorHost.ts, step 5a-2): the same command on two
+/* The canvas write entry's actor host (server/canvas/actor/actorHost.ts, step 5a-2): the same command on two
    canvases holding the same frames, one written by the server (the local host) and one claimed
    for its actor (run there, committed, and fed back into memory by the one feeder). Both must
    answer the same, hold the same frames, and file the same versions, activity and room
@@ -200,6 +201,47 @@ describe.skipIf(!ACTORS)('the actor host of an actor canvas', { timeout: 120_000
     expect(held!.name).toBe('Home')
   })
 
+  it('changes one element and undoes it as the local host does, unless it has changed since', async () => {
+    const title = (text: string) => `<h1 data-doop-id="title1">${text}</h1>`
+    const made = await both<Frame>(() => ({
+      type: 'create-frame',
+      input: { name: 'Typed', html: `<main>${title('Title')}<p>Copy</p></main>`, x: 4000, y: 0 },
+      actor: ada,
+    }))
+    pair.local.frames.Typed = made.local.result!.id
+    pair.actor.frames.Typed = made.actor.result!.id
+    const change = (element: string, html: string, was?: string) =>
+      both<{ ok: boolean; frame?: Frame }>((_side, ids) => ({
+        type: 'edit-element',
+        frameId: ids.Typed!,
+        element,
+        html,
+        was,
+        actor: ada,
+      }))
+
+    for (const [text, was] of [['Typed'], ['Title', title('Typed')]] as const) {
+      const run = await change('title1', title(text), was)
+      expect(run.actor.result?.frame?.html).toContain(`${title(text)}<p>Copy</p>`)
+      expect(shape(run.actor.result?.frame)).toEqual(shape(run.local.result?.frame))
+      expect(run.actor.versions).toEqual(run.local.versions)
+      expect(run.actor.activity).toEqual(run.local.activity)
+      expect(run.actor.sent).toEqual(run.local.sent)
+    }
+
+    const changed = await change('title1', title('Other'), title('Typed'))
+    const gone = await change('title2', title('Other'))
+    for (const [run, element] of [
+      [changed, 'changed'],
+      [gone, 'gone'],
+    ] as const) {
+      expect(run.actor).toEqual({ result: { ok: false, element }, versions: [], activity: [], sent: [] })
+      expect(run.local).toEqual(run.actor)
+    }
+    const [held] = await actors.CanvasActor.get(claimed.id).frames([pair.actor.frames.Typed!])
+    expect(held!.html).toContain(title('Title'))
+  })
+
   it('signs a frame off, withdraws the sign-off on a design change, and stamps an element id', async () => {
     const reviewed = await both<Frame>((_side, ids) => ({
       type: 'set-approval',
@@ -294,6 +336,7 @@ describe.skipIf(!ACTORS)('the actor host of an actor canvas', { timeout: 120_000
         call('set_frame_html', {
           frame_id: frameId,
           html: '<!doctype html><html><body><section><h2>After</h2><p>the agent’s redesign</p></section></body></html>',
+          version: String(frameOf(side, 'Versioned')!.updatedAt),
         }),
         canvasId,
         doop,
@@ -342,7 +385,7 @@ describe.skipIf(!ACTORS)('the actor host of an actor canvas', { timeout: 120_000
 })
 
 /* Every command family of the entry on two canvases of one workspace, one written by the server
-   and one claimed for its actor (server/actorHostCommands.ts): the same answers (ids made the
+   and one claimed for its actor (server/canvas/actor/actorHostCommands.ts): the same answers (ids made the
    same by the ids the commands carry, frame ids and clocks set aside), frames, definitions,
    tokens and themes, rows, versions, activity and room messages. */
 describe.skipIf(!ACTORS)('every command family on the actor host', { timeout: 240_000 }, () => {

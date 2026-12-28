@@ -22,14 +22,14 @@ import type { Frame } from './types.ts'
 
 /**
  * Streams into a frame (`append_frame_html`): the commands of the canvas write entry that
- * carry one (server/canvasWrites.ts: `append-frame-html`, one chunk; `settle-stream`, an idle
+ * carry one (server/canvas/canvasWrites.ts: `append-frame-html`, one chunk; `settle-stream`, an idle
  * stream's whole-document pass and its close; `close-stream`, a close without it), as one
  * host that keeps a canvas runs them, and the rules both hosts run them by.
  *
  * A stream's state (`StreamRecord`: who streams, whether it arrived escaped, when it last
  * received a chunk, the design it replaced, the end of what it sent, what its chunks had to
  * say about the uses they expanded, the token renames it still has to take) is kept by the
- * host beside the frame, through `StreamStore`: the server in memory (server/actions.ts),
+ * host beside the frame, through `StreamStore`: the server in memory (server/canvas/actions.ts),
  * a canvas actor in a row of its own (`streams`, actors/actor-db/schema.ts), since an actor
  * forgets what is not stored when it sleeps.
  *
@@ -306,6 +306,8 @@ export type StreamCommand =
       actor: StreamWriter
       start?: boolean
       done?: boolean
+      /** written only while the frame is still at this version */
+      ifUpdatedAt?: number
       inline?: Surface
       stream?: CarriedStream | null
     }
@@ -345,10 +347,11 @@ export type StreamCommandOutcome =
       started: boolean
     }
   | { ok: false; missing: true }
+  | { ok: false; conflict: FrameFields }
   | { ok: false; inline: InlineData[]; completes: boolean }
 
 /** Run a stream command over a store, in the order the server's local host runs it
- *  (server/canvasWrites.ts). `now` is when it runs. Checked first (`checkStreamCommand`). */
+ *  (server/canvas/canvasWrites.ts). `now` is when it runs. Checked first (`checkStreamCommand`). */
 export function runStreamCommand(
   store: StreamCommandStore,
   command: StreamCommand,
@@ -371,6 +374,8 @@ function appendChunk(
 ): StreamCommandOutcome {
   const before = store.frame(command.frameId)
   if (!before) return { ok: false, missing: true }
+  if (command.ifUpdatedAt !== undefined && before.updatedAt !== command.ifUpdatedAt)
+    return { ok: false, conflict: before }
   /* what the chunk is joined to is derived from: the frame rendered whole */
   const prior = store.frameHtml(command.frameId) ?? ''
   /* read once: the guard and the chunk both work from it */
@@ -547,6 +552,8 @@ export function checkStreamCommand(command: unknown): asserts command is StreamC
     for (const flag of ['start', 'done'] as const)
       if (command[flag] !== undefined && typeof command[flag] !== 'boolean')
         throw new InvalidCommandError(`${flag} is not a boolean`)
+    if (command.ifUpdatedAt !== undefined && !Number.isFinite(command.ifUpdatedAt))
+      throw new InvalidCommandError('ifUpdatedAt is not a finite number')
     if (command.inline !== undefined && !SURFACES.includes(command.inline))
       throw new InvalidCommandError('unknown surface')
     return

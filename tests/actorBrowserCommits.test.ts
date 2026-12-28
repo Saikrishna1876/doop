@@ -5,24 +5,25 @@ import { filedVersions } from './support/persistStandIn.ts'
 import { changeOnItsWay } from './support/refusedChange.ts'
 
 vi.mock('../server/db/persist.ts', async () => (await import('./support/persistStandIn.ts')).persistStandIn())
-vi.mock('../server/fonts.ts', () => ({ fontsForCanvas: () => [] }))
+vi.mock('../server/assets/fonts.ts', () => ({ fontsForCanvas: () => [] }))
 const current = vi.hoisted(() => ({ actor: undefined as unknown }))
-vi.mock('../server/actorClient.ts', () => ({
+vi.mock('../server/canvas/actor/actorClient.ts', () => ({
   actors: { CanvasActor: { get: () => current.actor, prepareWebsocket: vi.fn() } },
 }))
 
-const actions = await import('../server/actions.ts')
-const { store } = await import('../server/store.ts')
-const host = await import('../server/actorHost.ts')
-import type { HostActor } from '../server/actorHost.ts'
-import type { BrowserEditActor } from '../server/actorBrowserEdits.ts'
-const writers = await import('../server/actorWriters.ts')
-const { setActorCanvas } = await import('../server/actorFrames.ts')
-const browser = await import('../server/actorBrowserEdits.ts')
-const { unloadHtml } = await import('../server/frameHtml.ts')
-const { restOn, transaction } = await import('../server/journal.ts')
+const actions = await import('../server/canvas/actions.ts')
+const { store } = await import('../server/canvas/store.ts')
+const host = await import('../server/canvas/actor/actorHost.ts')
+import type { HostActor } from '../server/canvas/actor/actorHost.ts'
+import type { BrowserEditActor } from '../server/canvas/actor/actorBrowserEdits.ts'
+const writers = await import('../server/canvas/actor/actorWriters.ts')
+const { setActorCanvas } = await import('../server/canvas/actor/actorFrames.ts')
+const browser = await import('../server/canvas/actor/actorBrowserEdits.ts')
+const { unloadHtml } = await import('../server/canvas/frames/frameHtml.ts')
+const { detached, restOn, transaction } = await import('../server/db/writes/journal.ts')
+const { committing } = await import('../server/db/writes/commitQueue.ts')
 
-/* A browser's commit on an actor canvas, on the server's side (server/actorBrowserEdits.ts),
+/* A browser's commit on an actor canvas, on the server's side (server/canvas/actor/actorBrowserEdits.ts),
    against an actor played by the test: delivered to the feeder at once; a document read only
    where the HTML changed; the version of a frame out of memory filed with the edit, in the lane,
    once, or said in one line when what it replaced cannot be had; and the app API's way in for a
@@ -207,11 +208,21 @@ it('files a new edit through the app API with the frame the actor answered, read
   expect(played.renderedFrames).not.toHaveBeenCalled()
 })
 
+it('hands no edit on that was made on top of a change Postgres then refuses, and says so', async () => {
+  const other = changeOnItsWay(canvasId)
+  await vi.waitFor(() => expect(committing(canvasId)).toBe(true))
+  const edited = expect(
+    transaction(async () => browser.editThroughActor(canvasId, frameId, { x: 40 }, 'r11', ada)),
+  ).rejects.toMatchObject({ code: 'not_saved' })
+  await other.refuse()
+  await edited
+  expect(played.browserEdit).not.toHaveBeenCalled()
+})
+
 it('answers an edit the actor took as done, though others lose a change of the canvas meanwhile', async () => {
   const after = fields({ name: 'Through' })
-  const other = changeOnItsWay(canvasId)
   played.browserEdit.mockImplementation(async () => {
-    await other.refuse()
+    await detached(() => changeOnItsWay(canvasId)).refuse()
     const frame = { ...after, html: '<main><h2>Through</h2></main>' }
     return { reply: { type: 'edited', requestId: 'r11', revision: 11, frame }, event: event(11, true, after) }
   })

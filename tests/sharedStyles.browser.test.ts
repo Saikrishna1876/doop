@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { Frame as BrowserFrame, Page } from 'puppeteer-core'
-import { findBrowserPath } from '../server/screenshot'
+import { findBrowserPath } from '../server/render/screenshot'
 import { type WireComponentDef } from '../shared/components'
 import { type DesignToken } from '../shared/designTokens'
 import type { Canvas } from '../shared/types'
@@ -59,7 +59,7 @@ describe.skipIf(!findBrowserPath())('shared styles in a mounted frame', () => {
     page.setDefaultTimeout(10_000)
     await page.setViewport({ width: 1400, height: 900 })
     page.on('request', (request) => {
-      if (request.method() === 'PATCH' && new URL(request.url()).pathname === '/api/frames/card')
+      if (request.method() === 'PATCH' && new URL(request.url()).pathname.startsWith('/api/frames/card'))
         patches.push(JSON.parse(request.postData() ?? '{}') as { html?: string })
     })
     await openCanvasPage(page, [FRAME], '', { tokens: TOKENS, components: [BUTTON] } as Partial<Canvas>)

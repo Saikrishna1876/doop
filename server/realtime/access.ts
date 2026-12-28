@@ -1,12 +1,17 @@
-import { store } from '../store.ts'
-import * as actions from '../actions.ts'
-import { connectionsAccess } from '../access.ts'
-import { forgetPeopleAccess, readActorRevocations } from '../accessReads.ts'
+import { store } from '../canvas/store.ts'
+import * as actions from '../canvas/actions.ts'
+import { connectionsAccess } from '../workspaces/access.ts'
+import { forgetPeopleAccess, readActorRevocations } from '../workspaces/accessReads.ts'
 import { roleAllows } from '../../shared/canvasRole.ts'
-import * as workspaces from '../workspaces.ts'
-import * as folders from '../folders.ts'
-import { actorTicketHolders, resumeActorRevocations, revokeActorAccess, revokeAllActorAccess } from '../actorFrames.ts'
-import * as userEvents from '../userEvents.ts'
+import * as workspaces from '../workspaces/workspaces.ts'
+import * as folders from '../workspaces/folders.ts'
+import {
+  actorTicketHolders,
+  resumeActorRevocations,
+  revokeActorAccess,
+  revokeAllActorAccess,
+} from '../canvas/actor/actorFrames.ts'
+import * as userEvents from '../http/userEvents.ts'
 import { openRooms, connectionFor, connections } from './rooms.ts'
 import { release, holdMessages, messagesHeld, discardMessages, send } from './delivery.ts'
 import { broadcast } from './broadcast.ts'
@@ -107,9 +112,11 @@ async function recheckConnections(canvasIds: readonly string[], seq: number, { q
     release(conn.ws)
     if (quiet && unchanged) return
     send(conn.ws, { type: 'role', role, approver: conn.approver })
-    /* the room now drops this visitor's editing messages, including the one
-       that would clear their badge, so clear it for them */
-    if (!roleAllows(role, 'edit') && conn.presence.activeFrameId) {
+    /* the room now drops this visitor's editing messages, including the ones that would clear
+       their badge and close their text field, so clear both for them */
+    if (roleAllows(role, 'edit')) return
+    conn.typing = undefined
+    if (conn.presence.activeFrameId) {
       conn.presence.activeFrameId = null
       broadcast(
         conn.canvasId,
@@ -130,7 +137,7 @@ export function sharingClosed(canvasId: string): Promise<void> {
 
 export function startAccessChecks(): void {
   resumeActorRevocations()
-  /* a canvas's owner, link, workspace, folder or invites changed (server/store.ts): its room is
+  /* a canvas's owner, link, workspace, folder or invites changed (server/canvas/store.ts): its room is
      decided again, and only then hears its new team, so a connection that lost access never does */
   store.onAccessChanged((canvasId, teamChanged) => {
     void refreshRoomRoles(canvasId).then(() => teamChanged && actions.announceTeam(canvasId))
