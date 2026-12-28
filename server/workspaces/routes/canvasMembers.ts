@@ -1,3 +1,4 @@
+import { blockedRecipients } from '../userBlocks.ts'
 import type express from 'express'
 import { eq, inArray } from 'drizzle-orm'
 import { store } from '../../canvas/store.ts'
@@ -6,7 +7,7 @@ import { avatarUrl } from '../../../shared/avatar.ts'
 import { canManageCanvas } from '../access.ts'
 import { provided, refuse, routesOn } from '../../http/apiRoute.ts'
 import { db } from '../../db/index.ts'
-import * as authSchema from '../../db/auth-schema.ts'
+import * as authSchema from '../../db/authSchema.ts'
 import { emailShare } from '../canvasShares.ts'
 import * as userEvents from '../../http/userEvents.ts'
 import { loadCanvas, loadCanvasContent } from '../../http/middleware/canvasLoading.ts'
@@ -61,6 +62,8 @@ export function mountCanvasMemberRoutes(app: express.Express): void {
     if (row.id === canvas.ownerId) return refuse(400, 'the owner already has access')
     if (canvas.memberIds?.includes(row.id)) await store.setMemberRole(canvas.id, row.id, role)
     else {
+      if ((await blockedRecipients(user.id, [row.id])).size)
+        return refuse(403, 'This person is unavailable for invitations.')
       await store.addMember(canvas.id, row.id, user.id, role)
       void emailShare(user, row.id, canvas)
       userEvents.notifyUsers([row.id], { type: 'canvases' })

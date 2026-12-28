@@ -22,10 +22,10 @@ import {
 import { roleAllows, type CanvasRole } from '../../../shared/canvasRole.ts'
 import { publishableFrames } from './community.ts'
 import * as workspaces from '../../workspaces/workspaces.ts'
+import { isWorkspaceMember, tellMembers } from '../../workspaces/workspaceMembers.ts'
 import * as folders from '../../workspaces/folders.ts'
-import { afterCommit } from '../../db/writes/journal.ts'
 import { db } from '../../db/index.ts'
-import * as authSchema from '../../db/auth-schema.ts'
+import * as authSchema from '../../db/authSchema.ts'
 import * as persist from '../../db/persist.ts'
 import { teamOfCanvas } from '../../workspaces/customAgents.ts'
 import { skillsForCanvas } from '../../workspaces/skills.ts'
@@ -35,7 +35,6 @@ import { ACTIVITY_SHOWN, colorFor, type Canvas } from '../../../shared/types.ts'
 import { recordActorVisitor } from '../../workspaces/accessReads.ts'
 import { actorFrameGrant, isActorCanvas, noteActorTicket } from '../actor/actorFrames.ts'
 import { actorCanvasReady } from '../actor/actorLoad.ts'
-import * as userEvents from '../../http/userEvents.ts'
 import { clientToken, ROLE_DENIED } from '../../http/middleware/canvasAccess.ts'
 import { canvas } from '../../http/middleware/gates.ts'
 import { provided, refuse, routesOn, SENT, signedIn } from '../../http/apiRoute.ts'
@@ -60,9 +59,9 @@ export function mountCanvasResourceRoutes(app: express.Express): void {
 
   /* For the /handle menu. Only an editor can ask an agent for work (a commenter's @mention is
      turned away, routes/comments.ts), so it takes edit. */
-  on('GET /api/canvases/:id/skills', canvas('edit', loadCanvas), ({ canvas, user }) => {
+  on('GET /api/canvases/:id/skills', canvas('edit', loadCanvas), async ({ canvas, user }) => {
     const { workspaceId, ownerId } = canvas
-    const mine = workspaceId ? workspaces.isWorkspaceMember(workspaceId, user.id) : ownerId === user.id
+    const mine = workspaceId ? await isWorkspaceMember(workspaceId, user.id) : ownerId === user.id
     const scope: AgentScope = workspaceId ? { workspaceId } : { personal: true }
     return {
       skills: skillsForCanvas(canvas).map(({ handle, description }) => ({ handle, description })),
@@ -82,7 +81,7 @@ const linkSharingOff = () =>
 /** Listing a canvas in the community gallery is its owner's call alone, like link access. */
 const publisher = provided(canvas('edit', loadCanvas), async ({ canvas, user }) => {
   if (!(await ownsCanvas(user.id, canvas))) return refuse(403, 'only the owner can publish a canvas')
-  if (!workspaces.linkSharingAllowed(canvas.workspaceId)) return linkSharingOff()
+  if (!(await workspaces.linkSharingAllowed(canvas.workspaceId))) return linkSharingOff()
   return !publishableFrames(canvas).length && refuse(400, 'add a frame before publishing')
 })
 
@@ -142,7 +141,7 @@ export function mountCanvasRoutes(app: express.Express): void {
   on('POST /api/canvases', signedIn, async ({ user, body }) => {
     const folder = body.folderId ? await folders.getFolder(body.folderId) : undefined
     if (body.folderId && !folder) return refuse(404, 'folder not found')
-    const place = newCanvasHome(user.id, body.workspaceId ?? folder?.workspaceId)
+    const place = await newCanvasHome(user.id, body.workspaceId ?? folder?.workspaceId)
     if ('status' in place) return notThere(place)
     const { workspaceId } = place
     if (folder && (folder.workspaceId !== workspaceId || !(await mayFileIn(user.id, folder.workspaceId, folder.id))))
@@ -171,13 +170,13 @@ export function mountCanvasRoutes(app: express.Express): void {
       approver,
       landingPageId: landingPageOf(c),
       team: teamOfCanvas(c),
-      frameStatuses: workspaces.frameStatusesOf(c.workspaceId),
+      frameStatuses: actions.frameStatusesFor(c.id),
     })
     return SENT
   })
 
   on('GET /api/canvases/:id/frame-statuses', canvas('view', loadCanvasContent), ({ canvas }) => ({
-    statuses: workspaces.frameStatusesOf(canvas.workspaceId),
+    statuses: actions.frameStatusesFor(canvas.id),
   }))
 
   /* canvas-actors: a short-lived ticket for the canvas's actor socket, where the
@@ -257,9 +256,7 @@ export function mountCanvasRoutes(app: express.Express): void {
       return refuse(403, 'only the canvas owner or a workspace admin can move it')
     if (!(await mayFileIn(user.id, workspaceId, target))) return refuse(403, 'you cannot add canvases to that folder')
     await store.setFolder(canvas.id, target)
-    afterCommit(() => {
-      userEvents.notifyUsers(workspaces.workspaceMemberIds(workspaceId), { type: 'canvases' })
-    })
+    void tellMembers(workspaceId)
     return { ok: true }
   })
 
@@ -289,7 +286,7 @@ export function mountCanvasRoutes(app: express.Express): void {
 
   on('PATCH /api/canvases/:id', canvasSettings, async ({ canvas, actor, body: { name, linkAccess } }) => {
     if (linkAccess) {
-      if (linkAccess !== 'none' && !workspaces.linkSharingAllowed(canvas.workspaceId)) return linkSharingOff()
+      if (linkAccess !== 'none' && !(await workspaces.linkSharingAllowed(canvas.workspaceId))) return linkSharingOff()
       await store.setLinkAccess(canvas.id, linkAccess)
     }
     if (name) actions.renameCanvas(canvas.id, name, actor)

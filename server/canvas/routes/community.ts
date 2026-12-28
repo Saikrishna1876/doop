@@ -2,13 +2,8 @@ import express from 'express'
 import { refuse, routesOn, signedIn } from '../../http/apiRoute.ts'
 import { store } from '../store.ts'
 import { getUserName } from '../../accounts/auth.ts'
-import {
-  getWorkspace,
-  isActive,
-  linkSharingAllowed,
-  personalCanvasHome,
-  planRequired,
-} from '../../workspaces/workspaces.ts'
+import { workspaceActive } from '../../workspaces/workspaceBilling.ts'
+import { getWorkspace, linkSharingAllowed, personalCanvasHome, planRequired } from '../../workspaces/workspaces.ts'
 import type { Canvas, CommunityItem } from '../../../shared/types.ts'
 import { componentThumbnail } from '../../render/componentThumbnails.ts'
 import { withoutImportIdentity } from '../communityOrigins.ts'
@@ -79,7 +74,7 @@ on('GET /api/community', signedIn, async () => {
   const listed = (await readPublishedCanvases()).flatMap((row) => {
     const held = store.canvasIfLoaded(row.id)
     const listing = held ? heldListing(held) : row
-    return listing?.frames.length && linkSharingAllowed(listing.workspaceId) ? [listing] : []
+    return listing?.frames.length ? [listing] : []
   })
   return Promise.all(listed.map(toItem))
 })
@@ -90,7 +85,8 @@ export async function publishedCanvas(id: string) {
      private imports and the rest of its workspace libraries. */
   await store.loadOthers([id], { tolerant: false })
   const source = store.canvasIfLoaded(id)
-  return source?.publishedAt !== undefined && linkSharingAllowed(source.workspaceId) ? source : undefined
+  const allowed = await linkSharingAllowed(source?.workspaceId)
+  return allowed && source?.publishedAt !== undefined ? source : undefined
 }
 
 /* As with a whole copy, the definition comes from this listing alone. The
@@ -114,14 +110,14 @@ on('POST /api/community/:id/copy', signedIn, async ({ user, params }) => {
   if (!source) return notListed
   /* where the person's new canvases go: their personal space, or the workspace
      that keeps every canvas of theirs */
-  const home = personalCanvasHome(user.id)
+  const home = await personalCanvasHome(user.id)
   if (home === 'ambiguous')
     return refuse(400, {
       error: 'personal_canvases_off',
       message: 'your workspaces keep every canvas: move a copy in from one of them',
     })
-  const homeWorkspace = home ? getWorkspace(home.workspaceId) : undefined
-  if (homeWorkspace && !isActive(homeWorkspace)) return planRequired(homeWorkspace)
+  const homeWorkspace = home ? await getWorkspace(home.workspaceId) : undefined
+  if (homeWorkspace && !(await workspaceActive(homeWorkspace.id))) return planRequired(homeWorkspace)
   const copy = await store.duplicateCanvas(source.id, user.id, user.name, {
     name: source.name,
     community: true,

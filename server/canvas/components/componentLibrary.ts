@@ -18,11 +18,12 @@ import {
   type LibraryOrigin,
 } from '../../../shared/libraryCommands.ts'
 import { topFolder } from '../../../shared/folders.ts'
-import { readWorkspaceFolders, workspaceCanvasIds, type WorkspaceFolders } from '../../workspaces/accessReads.ts'
+import { workspaceCanvasIds } from '../../workspaces/accessReads.ts'
 import * as persist from '../../db/persist.ts'
 import { recordUndo, storeRow } from '../../db/writes/journal.ts'
 import { store } from '../store.ts'
-import { getWorkspace, isActive } from '../../workspaces/workspaces.ts'
+import { heldWorkspace, holdWorkspace } from '../heldWorkspaces.ts'
+import { billingEnabled } from '../../workspaces/billing.ts'
 
 /**
  * Workspace component libraries: what each library canvas has published, and
@@ -57,35 +58,6 @@ export async function hydrateLibraries(): Promise<void> {
     if (list) list.push(snapshot)
     else published.set(snapshot.canvasId, [snapshot])
   }
-}
-
-/** The folders of each workspace with a canvas open, by its id. Which libraries serve a canvas
- *  (`serves`) is asked in the middle of a frame write, which cannot wait for Postgres, so the
- *  folders are read before it, where the canvas is opened, and read again by the next opening
- *  once 10 s have passed or an access change was stored (`WorkspaceFolders.current`). */
-const workspaceFolders = new Map<string, WorkspaceFolders>()
-
-/** Undefined when what is held may still be used, else its read. */
-function loadWorkspaceFolders(workspaceId: string): Promise<void> | undefined {
-  if (workspaceFolders.get(workspaceId)?.current()) return undefined
-  return readWorkspaceFolders(workspaceId).then((read) => {
-    /* one that began before an access change never replaces one that began after it */
-    if (read.current() || !workspaceFolders.get(workspaceId)?.current()) workspaceFolders.set(workspaceId, read)
-  })
-}
-
-/** Wired by server/wiring.ts: a canvas's workspace's folders are read with its content, on a server
- *  with a library to serve it, and let go once no canvas of the workspace is in memory
- *  (store.keepPerCanvas). */
-export const libraryFolders = {
-  load(canvasId: string): Promise<void> | undefined {
-    const workspaceId = store.canvasIfLoaded(canvasId)?.workspaceId
-    return workspaceId && published.size ? loadWorkspaceFolders(workspaceId) : undefined
-  },
-  evict() {
-    const open = new Set([...store.canvases.values()].map((canvas) => canvas.workspaceId))
-    for (const workspaceId of workspaceFolders.keys()) if (!open.has(workspaceId)) workspaceFolders.delete(workspaceId)
-  },
 }
 
 /** What a canvas has published, whether or not anyone may use it right now. */
@@ -134,7 +106,7 @@ export async function openWorkspaceLibraries(canvas: Pick<Canvas, 'workspaceId'>
  *  canvases asked whether they use one of its libraries (server/canvas/components/componentActions.ts
  *  `libraryConsumers`). One whose actor is away has no components to show, so it uses nothing. */
 export async function workspaceCanvases(workspaceId: string): Promise<Canvas[]> {
-  const [ids] = await Promise.all([workspaceCanvasIds(workspaceId), loadWorkspaceFolders(workspaceId)])
+  const [ids] = await Promise.all([workspaceCanvasIds(workspaceId), holdWorkspace(workspaceId)])
   const unavailable = await store.loadOthers(ids, { tolerant: true })
   return ids.flatMap((id) => (unavailable.has(id) ? [] : (store.getCanvas(id) ?? [])))
 }
@@ -155,10 +127,10 @@ export function landingPageOf(canvas: Canvas): string | undefined {
 export function libraryBlock(
   canvas: Pick<Canvas, 'workspaceId'>,
 ): { reason: 'no_workspace' } | { reason: 'plan_required'; workspaceId: string } | null {
-  if (!canvas.workspaceId) return { reason: 'no_workspace' }
-  const workspace = getWorkspace(canvas.workspaceId)
-  if (!workspace) return { reason: 'no_workspace' }
-  return isActive(workspace) ? null : { reason: 'plan_required', workspaceId: workspace.id }
+  const { workspaceId } = canvas
+  if (!workspaceId) return { reason: 'no_workspace' }
+  const active = heldWorkspace(workspaceId)?.active ?? !billingEnabled()
+  return active ? null : { reason: 'plan_required', workspaceId }
 }
 
 export interface Library {
@@ -173,7 +145,7 @@ type LibraryUser = Pick<Canvas, 'id' | 'workspaceId' | 'folderId'>
  *  level, undefined when its folder is gone or was never read. */
 function rootOf(canvas: Pick<Canvas, 'workspaceId' | 'folderId'>) {
   if (!canvas.folderId) return null
-  const held = workspaceFolders.get(canvas.workspaceId ?? '')
+  const held = heldWorkspace(canvas.workspaceId ?? '')
   return held && topFolder(held.folders, canvas.folderId)
 }
 

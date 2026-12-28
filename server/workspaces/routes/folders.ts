@@ -1,13 +1,13 @@
 import express from 'express'
 import { inArray } from 'drizzle-orm'
 import { db } from '../../db/index.ts'
-import * as authSchema from '../../db/auth-schema.ts'
+import * as authSchema from '../../db/authSchema.ts'
 import { countFolderCanvases } from '../../canvas/canvasRows.ts'
 import * as folders from '../folders.ts'
 import { canManageFolder, folderAccess, folderRoleFor } from '../access.ts'
-import { checkpoint } from '../../db/writes/journal.ts'
 import { provided, Refusal, refuse, routesOn, type Gate, type SessionUser } from '../../http/apiRoute.ts'
-import { hasRole, isWorkspaceMember, workspace, type WorkspaceRecord } from '../workspaces.ts'
+import { workspace, type WorkspaceRecord } from '../workspaces.ts'
+import { isWorkspaceMember, roleAtLeast } from '../workspaceMembers.ts'
 import { avatarUrl } from '../../../shared/avatar.ts'
 import {
   MAX_FOLDER_DEPTH,
@@ -112,7 +112,7 @@ type FolderParams = { id: string; folderId: string }
 /** The folder in the path and its workspace, for members who may see it. */
 const folderIn = (atLeast?: WorkspaceRole) => ({
   admit: async (req: express.Request<FolderParams>) => {
-    const found = workspace(atLeast).admit(req)
+    const found = await workspace(atLeast).admit(req)
     if (found instanceof Refusal) return found
     const role = await folderRoleFor(found.user.id, req.params.folderId)
     const folder = role ? await folders.getFolder(req.params.folderId) : undefined
@@ -126,7 +126,7 @@ const groupIn: Gate<
   { workspace: WorkspaceRecord; user: SessionUser; group: folders.GroupRecord }
 > = {
   admit: async (req) => {
-    const found = workspace('admin').admit(req)
+    const found = await workspace('admin').admit(req)
     if (found instanceof Refusal) return found
     const group = await folders.getGroup(req.params.groupId)
     return group?.workspaceId === found.workspace.id ? { ...found, group } : groupNotFound
@@ -150,8 +150,6 @@ on('POST /api/workspaces/:id/folders', workspace(), async ({ workspace: ws, user
   }
   const folder = await folders.createFolder(ws.id, name, parentId, user.id)
   if (folder === 'too_deep') return refuse(400, `folders go ${MAX_FOLDER_DEPTH} levels deep at most`)
-  /* the new folder is stored before the viewer's access to it is read */
-  await checkpoint()
   return summaryOf(folder, await folderAccess(user.id), 0) ?? folderNotFound
 })
 
@@ -160,12 +158,12 @@ on('GET /api/workspaces/:id/folders/:folderId', folderIn(), ({ folder, user }) =
 on(
   'PATCH /api/workspaces/:id/folders/:folderId',
   folderIn(),
-  async ({ workspace: ws, folder, user, body: { name, access } }) => {
+  async ({ folder, user, role, body: { name, access } }) => {
     if (!(await canManageFolder(user.id, folder.id))) return refuse(403, 'only workspace admins can change this folder')
     let changed: folders.FolderRecord | undefined = folder
     if (access !== undefined) {
       if (folder.parentId) return refuse(400, 'a subfolder is shared like the folder it is in')
-      if (!hasRole(ws.id, user.id, 'admin')) return refuse(403, 'only workspace admins can change who sees a folder')
+      if (!roleAtLeast(role, 'admin')) return refuse(403, 'only workspace admins can change who sees a folder')
       if (access !== folder.access) changed = await folders.setFolderAccess(folder, access, name)
     }
     if (changed && name !== undefined && name !== changed.name) changed = await folders.renameFolder(changed, name)
@@ -198,7 +196,7 @@ on(
     const { principalType, principalId } = principal
     const known =
       principalType === 'user'
-        ? isWorkspaceMember(ws.id, principalId)
+        ? await isWorkspaceMember(ws.id, principalId)
         : (await folders.getGroup(principalId))?.workspaceId === ws.id
     if (!known) return refuse(404, `no ${principalType === 'user' ? 'member' : 'group'} with that id here`)
     await folders.setGrant(folder, principal, role, user.id)
@@ -234,7 +232,7 @@ on(
   'PUT /api/workspaces/:id/groups/:groupId/members/:userId',
   groupIn,
   async ({ workspace: ws, group, user, params }) => {
-    if (!isWorkspaceMember(ws.id, params.userId)) return refuse(404, 'not a member of this workspace')
+    if (!(await isWorkspaceMember(ws.id, params.userId))) return refuse(404, 'not a member of this workspace')
     const joined = await folders.addGroupMember(group, params.userId, user.id)
     return joined ? groupOf(joined) : groupNotFound
   },

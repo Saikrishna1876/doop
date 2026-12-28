@@ -1,3 +1,5 @@
+import { user } from './authSchema.ts'
+import type { ReportKind } from '../../shared/contentSafety.ts'
 import type { FrameHeightMode } from '../../shared/types.ts'
 import type { PrintColor } from '../../shared/printColors.ts'
 import {
@@ -212,18 +214,18 @@ export const workspaces = pgTable('workspaces', {
    *  server that finds it changed since it asked Stripe must ask again */
   billingEventAt: bigint('billing_event_at', { mode: 'number' }),
   /** who may publish to the workspace's component library: 'admins' (owner and
-   *  admins only); null is everyone who can edit the library canvas */
+   *  admins only); anything else, null too, is everyone who can edit the library canvas */
   libraryPublish: text('library_publish'),
   /** 'off': no canvas in it may be shared by link or listed in the Community
-   *  gallery; null allows both (each canvas's owner decides) */
+   *  gallery; anything else, null too, allows both (each canvas's owner decides) */
   linkSharing: text('link_sharing'),
   /** its frame statuses (shared/frameStatuses.ts); null uses the defaults */
   frameStatuses: jsonb('frame_statuses').$type<FrameStatus[]>(),
   /** 'approvers': only folder approvers and the owner/admins mark frames
-   *  approved; null is everyone who can edit the canvas */
+   *  approved; anything else, null too, is everyone who can edit the canvas */
   approvals: text('approvals'),
   /** 'off': its members keep no canvases in their personal space, every new
-   *  one is filed here; null allows them */
+   *  one is filed here; anything else, null too, allows them */
   personalCanvases: text('personal_canvases'),
   createdAt: bigint('created_at', { mode: 'number' }).notNull(),
   updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
@@ -1424,3 +1426,47 @@ export const instanceSettings = pgTable('instance_settings', {
   updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
   updatedBy: text('updated_by'),
 })
+
+export const safetyTerms = pgTable('safety_terms', {
+  userId: text('user_id')
+    .primaryKey()
+    .references(() => user.id, { onDelete: 'cascade' }),
+  version: text('version').notNull(),
+  acceptedAt: bigint('accepted_at', { mode: 'number' }).notNull(),
+})
+
+export const userBlocks = pgTable(
+  'user_blocks',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    blockedId: text('blocked_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.blockedId] }), index('user_blocks_blocked_idx').on(t.blockedId)],
+)
+
+export const safetyReports = pgTable(
+  'safety_reports',
+  {
+    id: text('id').primaryKey(),
+    reporterId: text('reporter_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    subjectId: text('subject_id').references(() => user.id, { onDelete: 'set null' }),
+    canvasId: text('canvas_id').notNull(),
+    kind: text('kind').$type<ReportKind>().notNull(),
+    targetId: text('target_id'),
+    reason: text('reason').notNull(),
+    details: text('details').notNull(),
+    createdAt: bigint('created_at', { mode: 'number' }).notNull(),
+    resolvedAt: bigint('resolved_at', { mode: 'number' }),
+    resolvedBy: text('resolved_by').references(() => user.id, { onDelete: 'set null' }),
+  },
+  (t) => [
+    index('safety_reports_queue_idx').on(t.resolvedAt, t.createdAt),
+    index('safety_reports_author_idx').on(t.reporterId, t.createdAt),
+  ],
+)

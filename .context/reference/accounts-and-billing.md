@@ -60,10 +60,10 @@ page: [INDEX.md](INDEX.md).
   server's copy of a canvas's access columns is not refreshed (lists keep it until they move to SQL).
   `POST /test/recheck-access` runs it at once for tests. Nothing may read access inside a database
   transaction: on PGlite it would wait for the transaction itself (automations read first).
-- Workspace membership: canvas access reads `workspace_members` from Postgres, so a row written there
-  by hand opens or closes the workspace's canvases without a restart. The workspace pages, the plan
-  and the member count Stripe bills still go by the server's copy (`server/workspaces/workspaces.ts`, loaded at boot)
-  until the next restart; what billing itself decides reads Postgres (Plans, below). Every add goes through `addMember`: a workspace
+- Workspace membership (`server/workspaces/workspaceMembers.ts`): everything that asks who is in a workspace, or in
+  which role, reads `workspace_members` in Postgres, so a row written there by hand counts without a restart. A route on a
+  workspace gets the caller's role from its gate (`workspace()` in `workspaces.ts`). The workspace's name and settings are
+  still the server's copy, loaded at boot. Every add goes through `addMember`: a workspace
   admin's invite (`POST /api/workspaces/:id/members`), the default workspace at signup, or an instance
   admin's Admin → Accounts → Add to workspace (`GET /api/admin/workspaces`,
   `POST /api/admin/workspaces/:id/members` with `{ userId, role }`), which works on a workspace the
@@ -118,7 +118,7 @@ page: [INDEX.md](INDEX.md).
   Migration `0074_oauth_provider` creates them and copies 1.6's `oauth_application`,
   `oauth_access_token` and `oauth_consent` rows over, hashing in SQL, so agents connected before
   the upgrade keep their tokens, secrets and approvals; the three old tables are left as they
-  were (`legacyOauth*` in `server/db/auth-schema.ts`) and are no longer read.
+  were (`legacyOauth*` in `server/db/authSchema.ts`) and are no longer read.
   What agents and identity providers stored from 1.6 still answers, by a rewrite of the request
   ahead of better-auth (`legacyOAuthRequest`, called by the `/api/auth/*` mount):
   `/api/auth/mcp/{authorize,token,register,userinfo,jwks}`, `/api/auth/oauth2/callback/:id` and
@@ -194,10 +194,15 @@ page: [INDEX.md](INDEX.md).
   Tests: `folders.server.test.ts`, `folderWrites.server.test.ts`.
 - Workspace admins can change frame statuses in Settings. Each status belongs to draft, review, approved
   or done (`shared/frameStatuses.ts`). Approved and done sign off the current design. Editing it returns
-  the frame to review. The canvas room sends status list changes to open editors. See `tests/frameStatuses.server.test.ts`.
+  the frame to review. A canvas goes by the list held with its workspace (`server/canvas/heldWorkspaces.ts`, read from
+  Postgres when the canvas opens); a change is read again and sent to the open editors, so they end on the list stored
+  last. See `tests/frameStatuses.server.test.ts`.
 - Approvers (`workspaces.approvals`): `approvers` keeps marking frames approved to the workspace's
   owner and admins and folder `approve` grants (`canApproveCanvas`), on REST, MCP and the resident
   tool alike; the canvas carries `approver` to the editor, which disables its approval controls.
+- A workspace's name and settings are read from Postgres and stored before they answer
+  (`server/workspaces/workspaces.ts`): a write Postgres refuses changes nothing and answers 503 `not_saved`
+  (`access_not_saved` for link sharing and approvals).
 - Personal canvases off (`workspaces.personal_canvases`): a member's canvas made without a
   workspace (REST, MCP, duplicates, Community copies) lands in the workspace that keeps them
   (`personalCanvasHome`), and nothing moves out of it to a personal space.
@@ -240,6 +245,43 @@ page: [INDEX.md](INDEX.md).
   of theirs in one delete (`persist.deleteMemberships`); the server's copies follow (a canvas not in memory has none), and a deleted canvas's
   viewers are told (`actions.dropCanvas`). Tests: `accountDeletion.test.ts`, `accessFromDatabase.server.test.ts` (rows the
   server never loaded), `deleteAccount.test.tsx`.
+- Community safety (`shared/contentSafety.ts`, `server/accounts/routes/contentSafety.ts`, `server/workspaces/userBlocks.ts`): `/api/safety`,
+  which the Android app calls. `GET /` answers the rules' version, whether the account accepted it and whom it
+  blocked; `POST /terms` accepts a version (an older one is 409). A request with `X-Doop-Client: android` that writes
+  (`POST`, `PUT`, `PATCH`) under `/api/canvases`, `/api/frames` or `/api/comments` is refused (403) until the
+  account has accepted (`requireAndroidTerms`); other clients are not asked. `POST /blocks` blocks someone met on a
+  canvas the person can open (in its room, a member, or a comment's author) and `DELETE /blocks/:id` undoes it. A
+  block holds on every canvas: the blocked person cannot mention, reply to or invite the one who blocked them (to a
+  canvas or a workspace), and no comment email of theirs reaches them; the canvas itself looks the same to both.
+  `POST /reports` reports a person, comment, frame or agent task on a canvas the person can open, 30 an hour. The
+  server names the reported account itself: a comment's human author, never the account an agent ran for, and
+  nobody for a frame, a task or a reply older than `authorKind`. Deleting an account removes reports it filed and clears
+  its subject and reviewer IDs from other reports. Admins read pending reports oldest first, 50 at a time
+  (`/admin?pane=safety`, `SafetyReportQueue`, `/api/admin/safety-reports?after=<createdAt>.<id>`). Tests:
+  `contentSafety.server.test.ts`, `adminSafetyReports.test.tsx`, `shareLinkRoles.server.test.ts`,
+  the blocked mail in `commentNotifications.test.ts`.
+
+  **Handling reports**
+  - Check the whole queue, including later pages. If someone lost access or a visitor left before they
+    could report or block them, take the canvas link, approximate time and any invitation through private
+    support (Settings → Contact support for Doop Cloud, the instance operator for self-hosted servers).
+    Do not ask them to reopen sharing. Escalate repeated invitations or floods to the operator. The queue
+    omits reporter identities. Only authorized operators should investigate abuse using report IDs.
+  - Inspect related reports before banning an owner. Reports point to live content, which might have
+    changed. View as the owner is read-only. For an admin, banned or missing owner, the link uses your
+    own access. If the canvas is private, ask an authorized member to review or escalate to the operator.
+    Never grant yourself access or unban someone to inspect a report.
+  - The web canvas shows only recent history. If a comment or task is missing, an authorized instance
+    operator can check the stored row in `comments` or `tasks`. Match both `canvas_id` and `id` against
+    the report's canvas and target. For a reply, check the parent on the same canvas. Do not copy
+    private content into tickets. If the item is gone, do not infer a violation from the report alone.
+  - For a violation, ask the owner to unpublish the canvas and restrict link sharing, or an authorized
+    editor to remove the offending frame. If that is unsafe or insufficient (including comments or tasks
+    that cannot be removed in the editor), escalate to the instance operator to restrict access to the
+    affected content. Share only the IDs needed to act. Verify that access has actually been restricted
+    before closing the report. A ban affects the account alone. Do not infer authorship from canvas
+    ownership or from who ran an agent. Resolve closes the report without changing the content.
+
 - Profile photos (`shared/avatar.ts`, `server/accounts/avatars.ts`): Settings → Your account → Photo uploads a
   PNG/JPG/WebP/GIF under 2 MB as raw bytes to `POST /api/me/avatar`, which stores it as an ordinary
   immutable `/a/` asset and points better-auth's `user.image` at it; `DELETE /api/me/avatar` puts the
@@ -305,12 +347,13 @@ page: [INDEX.md](INDEX.md).
   first. Checkout (`createCheckout` in `server/workspaces/billing.ts`) requires a billing address and offers a tax id
   field to business buyers, and saves both onto the Stripe customer for later invoices and the portal. "Team API keys for CLI and CI" is listed as Soon: not built. Tests: `planLimits.server.test.ts`,
   `upgradeModal.test.tsx`.
-- Billing fields (`server/workspaces/workspaces.ts`): checkout, the portal, a sync, a seat change and the Stripe webhook decide
-  from the workspace's row in Postgres (`readBilling`), and every change goes through `changeBilling`: one
-  transaction on the locked row, awaited before anything answers. The server's copy, which the workspace page and the
-  plan checks read, takes the same change once it is stored, one write at a time per workspace. A write that fails
-  changes nothing and answers 503 `not_saved`; the webhook answers 500, so Stripe sends the event again.
-  - Checkout stores the Stripe customer and the seats before it opens. `ensureCustomer` sends an idempotency key made
+- Billing fields (`server/workspaces/workspaceBilling.ts`): everything that asks for a workspace's plan reads its row
+  in Postgres (`readBilling`, `workspaceActive`, `planFor`), so a plan changed there counts from the next request, and
+  every change goes through `changeBilling`: one transaction on the locked row, awaited before anything answers. A
+  write that fails changes nothing and answers 503 `not_saved`; the webhook answers 500, so Stripe sends the event
+  again. The plan a canvas's libraries go by is held with its workspace's folders
+  ([components-and-tokens.md](components-and-tokens.md)).
+  - Checkout stores the Stripe customer and the seats before it opens. `createCustomer` sends an idempotency key made
     from the workspace id, email and name, so asking again (a write that failed, two checkouts at once) gives the same
     customer, and a rename asks for a new one. Two open checkouts can both be paid; the one bought first is then
     cancelled (below).

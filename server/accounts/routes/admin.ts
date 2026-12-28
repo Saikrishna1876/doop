@@ -1,13 +1,16 @@
+import { mountModerationRoutes } from './contentSafety.ts'
 import express from 'express'
 import { refuse, routesOn, signedIn } from '../../http/apiRoute.ts'
 import { eq, inArray, count } from 'drizzle-orm'
 import { store } from '../../canvas/store.ts'
 import { isAdmin } from '../../workspaces/access.ts'
 import { db } from '../../db/index.ts'
-import * as authSchema from '../../db/auth-schema.ts'
+import * as authSchema from '../../db/authSchema.ts'
 import { listAgentFeedback } from '../../agents/agentFeedback.ts'
 import { agentFeedback } from '../../db/schema.ts'
+import { workspaceActive } from '../../workspaces/workspaceBilling.ts'
 import * as workspaces from '../../workspaces/workspaces.ts'
+import { addMember } from '../../workspaces/workspaceMembers.ts'
 import { loadOidcConfig, loginProvidersConfig } from '../auth.ts'
 import { getInstanceSettings, ssoAdminSignedIn, updateInstanceSettings } from '../instanceSettings.ts'
 import { isInstanceSettingsPatch } from '../../../shared/instanceSettings.ts'
@@ -31,6 +34,8 @@ adminRouter.use((req, res, next) => {
   if (!isAdmin(req.user)) return res.status(404).end()
   next()
 })
+
+mountModerationRoutes(adminRouter)
 
 /** The canvases changed last on the instance, newest first, with their owners, from their rows:
  *  the name, last change, frame count and preview of a canvas the server holds from its copy,
@@ -109,10 +114,14 @@ on('GET /api/admin/agent-feedback', signedIn, async ({ query: { kind, q, before 
  *  up (read-only here), the workspaces a newcomer could be put in, and
  *  whether an admin has come in through SSO (the auto-redirect guard). */
 async function instanceSettingsView() {
+  const { defaultWorkspaceId, ...settings } = getInstanceSettings()
+  const all = await workspaces.listAll()
+  /* a default workspace deleted since is none */
+  const kept = all.some((ws) => ws.id === defaultWorkspaceId) ? defaultWorkspaceId : null
   return {
-    settings: getInstanceSettings(),
+    settings: { ...settings, defaultWorkspaceId: kept },
     providers: loginProvidersConfig(),
-    workspaces: workspaces.listAll(),
+    workspaces: all,
     ssoAdminSignedIn: await ssoAdminSignedIn(),
   }
 }
@@ -123,8 +132,8 @@ on('GET /api/admin/instance-settings', signedIn, instanceSettingsView)
  *  reason when the policy itself refuses it (shared/instanceSettings.ts). */
 on('PATCH /api/admin/instance-settings', signedIn, async ({ user, body }) => {
   if (!isInstanceSettingsPatch(body)) return refuse(400, { refusal: 'invalid' })
-  const result = await updateInstanceSettings(body, user.id, loadOidcConfig() !== null)
-  return 'refusal' in result ? refuse(409, { refusal: result.refusal }) : instanceSettingsView()
+  const refusal = await updateInstanceSettings(body, user.id, loadOidcConfig() !== null)
+  return refusal ? refuse(409, { refusal }) : instanceSettingsView()
 })
 
 /** Every workspace on the instance, for the "add to workspace" picker. */
@@ -137,9 +146,9 @@ on('GET /api/admin/workspaces', signedIn, () => workspaces.listAll())
  *  (402 for a workspace that cannot grow). A banned account is refused (409):
  *  a seat would be billed for someone who cannot sign in. */
 on('POST /api/admin/workspaces/:id/members', signedIn, async ({ user: admin, params, body: { userId, role } }) => {
-  const ws = workspaces.getWorkspace(params.id)
+  const ws = await workspaces.getWorkspace(params.id)
   if (!ws) return refuse(404, 'workspace not found')
-  if (!workspaces.isActive(ws)) return workspaces.planRequired(ws)
+  if (!(await workspaceActive(ws.id))) return workspaces.planRequired(ws)
   const [user] = userId
     ? await db
         .select({ id: authSchema.user.id, banned: authSchema.user.banned })
@@ -148,5 +157,5 @@ on('POST /api/admin/workspaces/:id/members', signedIn, async ({ user: admin, par
     : []
   if (!user) return refuse(404, 'account not found')
   if (user.banned) return refuse(409, 'account is banned')
-  return (await workspaces.addMember(ws.id, user.id, role, admin.id)) ? { ok: true } : refuse(409, 'already a member')
+  return (await addMember(ws.id, user.id, role, admin.id)) ? { ok: true } : refuse(409, 'already a member')
 })

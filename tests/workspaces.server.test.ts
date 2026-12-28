@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import WebSocket from 'ws'
+import { DEFAULT_FRAME_STATUSES } from '../shared/frameStatuses.ts'
 import { Client, startServer, type Server } from './harness.ts'
 
 /**
@@ -212,6 +213,87 @@ describe('workspaces (self-hosted, billing off)', () => {
     expect((await teammate.get(`/api/workspaces/${workspaceId}`)).status).toBe(404)
     const ownerId = (await (await owner.get('/api/me')).json()).id
     expect((await owner.delete(`/api/workspaces/${workspaceId}/members/${ownerId}`)).status).toBe(400)
+  })
+
+  it('goes by the members the database holds', async () => {
+    const seenByTeammate = async () => {
+      const [page, list, group] = await Promise.all([
+        teammate.get(`/api/workspaces/${workspaceId}`),
+        teammate.get('/api/workspaces'),
+        teammate.post(`/api/workspaces/${workspaceId}/groups`, { name: 'By hand' }),
+      ])
+      const mine = (await list.json()).workspaces.find((ws: { id: string }) => ws.id === workspaceId)
+      return [page.status, mine?.role, group.status]
+    }
+    const memberCount = async () => (await (await owner.get(`/api/workspaces/${workspaceId}`)).json()).memberCount
+    const theirs = `workspace_id = '${workspaceId}' and user_id = '${teammateId}'`
+    const before = await memberCount()
+
+    expect(await seenByTeammate()).toEqual([404, undefined, 404])
+    await server.sql(
+      `insert into workspace_members (workspace_id, user_id, role, added_by, added_at)
+       values ('${workspaceId}', '${teammateId}', 'member', 'by-hand', 1)`,
+    )
+    expect(await seenByTeammate()).toEqual([200, 'member', 403])
+    expect(await memberCount()).toBe(before + 1)
+    await server.sql(`update workspace_members set role = 'admin' where ${theirs}`)
+    expect(await seenByTeammate()).toEqual([200, 'admin', 200])
+    await server.sql(`delete from workspace_members where ${theirs}`)
+    expect(await seenByTeammate()).toEqual([404, undefined, 404])
+    expect(await memberCount()).toBe(before)
+  })
+
+  it('goes by the name and settings the database holds', async () => {
+    const path = `/api/workspaces/${workspaceId}`
+    const byHand = (set: string) => server.sql(`update workspaces set ${set} where id = '${workspaceId}'`)
+    const { name } = await (await owner.get(path)).json()
+    const canvas = await (await owner.post('/api/canvases', { name: 'Shared', workspaceId })).json()
+    const share = async () => (await owner.patch(`/api/canvases/${canvas.id}`, { linkAccess: 'view' })).status
+
+    expect(await share()).toBe(200)
+    await byHand(`name = 'By hand', link_sharing = 'off', personal_canvases = 'off', approvals = 'approvers'`)
+    try {
+      const set = { name: 'By hand', linkSharing: 'off', personalCanvases: 'off', approvals: 'approvers' }
+      expect(await (await owner.get(path)).json()).toMatchObject(set)
+      const { workspaces } = await (await owner.get('/api/workspaces')).json()
+      expect(workspaces).toContainEqual(expect.objectContaining({ id: workspaceId, ...set }))
+      expect(await share()).toBe(403)
+      /* it keeps every canvas now */
+      expect((await owner.put(`/api/canvases/${canvas.id}/workspace`, { workspaceId: null })).status).toBe(403)
+    } finally {
+      await byHand(`name = '${name}', link_sharing = null, personal_canvases = null, approvals = null`)
+      await owner.delete(`/api/canvases/${canvas.id}`)
+    }
+    expect(await (await owner.get(path)).json()).toMatchObject({ name, linkSharing: 'allowed', approvals: 'editors' })
+  })
+
+  it('says so and changes nothing when a setting is not stored', async () => {
+    const path = `/api/workspaces/${workspaceId}`
+    const statuses = DEFAULT_FRAME_STATUSES.map((status) => ({ ...status, name: `Our ${status.name}` }))
+    const change = { name: 'Never stored', libraryPublish: 'admins', personalCanvases: 'off' }
+    const row = () => server.sql(`select * from workspaces where id = '${workspaceId}'`)
+    const [detail, stored] = [await (await owner.get(path)).json(), await row()]
+
+    await server.sql(`alter table workspaces add constraint refused check (false) not valid`)
+    try {
+      for (const answer of [await owner.patch(path, change), await owner.put(`${path}/frame-statuses`, { statuses })]) {
+        expect(answer.status).toBe(503)
+        expect(await answer.json()).toMatchObject({ code: 'not_saved' })
+      }
+    } finally {
+      await server.sql(`alter table workspaces drop constraint refused`)
+    }
+    expect(await (await owner.get(path)).json()).toEqual(detail)
+    expect(await row()).toEqual(stored)
+
+    expect(await (await owner.patch(path, change)).json()).toMatchObject(change)
+    expect(await row()).toEqual([
+      expect.objectContaining({ name: 'Never stored', library_publish: 'admins', personal_canvases: 'off' }),
+    ])
+    /* a name that is none is not taken for one, and leaves the rest as it was */
+    expect(await (await owner.patch(path, { name: '', approvals: 'editors' })).json()).toMatchObject(change)
+    const back = { name: detail.name, libraryPublish: 'everyone', personalCanvases: 'allowed' }
+    expect(await (await owner.patch(path, back)).json()).toMatchObject(back)
   })
 
   it('survives a restart', async () => {

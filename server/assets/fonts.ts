@@ -4,7 +4,7 @@ import { storeAsset } from './assets.ts'
 import { keep } from '../db/writes/journal.ts'
 import { readFontFile } from './fontFile.ts'
 import { InputError } from '../http/inputError.ts'
-import { isWorkspaceMember } from '../workspaces/workspaces.ts'
+import { isWorkspaceMember } from '../workspaces/workspaceMembers.ts'
 import { unlimitedFonts } from '../workspaces/entitlements.ts'
 import { FREE_FONT_FAMILIES } from '../../shared/billing.ts'
 import { MAX_FONT_BYTES, type CustomFont, type FontFormat, type FontScope, type FontStyle } from '../../shared/fonts.ts'
@@ -18,8 +18,8 @@ export class FontLimitError extends InputError {}
 
 /** Refuse a family a Free library has no room for. A face of a family the
  *  library already has is always welcome, so a family stays complete. */
-function checkFamilyRoom(scope: FontScope, userId: string, family: string): void {
-  if (unlimitedFonts(scope, userId)) return
+async function checkFamilyRoom(scope: FontScope, userId: string, family: string): Promise<void> {
+  if (await unlimitedFonts(scope, userId)) return
   const families = new Set(rowsInScope(scope, userId).map((r) => r.family.toLowerCase()))
   if (families.has(family.toLowerCase()) || families.size < FREE_FONT_FAMILIES) return
   throw new FontLimitError(
@@ -42,7 +42,7 @@ function toFont(row: FontRow): CustomFont {
 }
 
 /** Whether a person may read and change a library. */
-export function canUseScope(scope: FontScope, userId: string): boolean {
+export async function canUseScope(scope: FontScope, userId: string): Promise<boolean> {
   return 'personal' in scope || isWorkspaceMember(scope.workspaceId, userId)
 }
 
@@ -77,7 +77,7 @@ export async function addFont(
     throw new InputError(e instanceof Error ? e.message : 'the font file could not be read')
   }
   /* a quick refusal before anything waits in the queue */
-  checkFamilyRoom(scope, user.id, info.family)
+  await checkFamilyRoom(scope, user.id, info.family)
   const cleanName = fileName.replace(/[^\w.\- ]+/g, '').slice(0, 120)
   /* find-and-replace runs one at a time per library: two uploads of the same
      face racing would otherwise each miss the other's row and both stay. The
@@ -86,9 +86,9 @@ export async function addFont(
   return inLibraryOrder(scope, user.id, async () => {
     /* checked again in the queue: the workspace may have been deleted, or the
        uploader removed from it, while earlier uploads ran */
-    if (!canUseScope(scope, user.id)) throw new InputError('this workspace no longer exists or you left it')
+    if (!(await canUseScope(scope, user.id))) throw new InputError('this workspace no longer exists or you left it')
     /* again in the queue: two new families uploaded at once both passed the first look */
-    checkFamilyRoom(scope, user.id, info.family)
+    await checkFamilyRoom(scope, user.id, info.family)
     keep()
     const asset = await storeAsset(buf, info, { ownerId: user.id, uploadedBy: user.name })
     const row: FontRow = {
@@ -117,7 +117,7 @@ export async function deleteFont(id: string, userId: string): Promise<boolean> {
   const row = fontRow(id)
   if (!row) return false
   const scope: FontScope = row.workspaceId ? { workspaceId: row.workspaceId } : { personal: true }
-  if (!inScope(row, scope, userId) || !canUseScope(scope, userId)) return false
+  if (!inScope(row, scope, userId) || !(await canUseScope(scope, userId))) return false
   await inLibraryOrder(scope, userId, () => removeRow(id))
   return true
 }
