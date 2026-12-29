@@ -24,12 +24,6 @@ change made in the database, only after a restart, and a table loaded at start g
 | Fonts                                       | `server/assets/fontLibrary.ts`; read on every frame write               | H       |
 | Published library components                | `published` in `server/canvas/components/componentLibrary.ts`; the same | H       |
 
-### Read from memory: one canvas, while it is in use
-
-| What        | Where                              | Package |
-| ----------- | ---------------------------------- | ------- |
-| Agent tasks | `server/canvas/actions/taskLog.ts` | C       |
-
 ### Belongs in memory
 
 - The open document: a canvas's row, its frames' fields, pages, components, tokens and style guides. The renderer reads
@@ -43,10 +37,10 @@ change made in the database, only after a restart, and a table loaded at start g
 - **D.** So are comments, decisions, tasks, feedback, tokens, style guides, library listings and the canvas row: they
   go to Postgres with the operation that made them ([canvas-writes.md](../reference/canvas-writes.md)).
 - **E.** Folders and groups are read from Postgres.
-- **A2.** So is what a workspace pays for, from tables of its own (`server/workspaces/workspaceBilling.ts`). Left: drop
-  the old billing columns of `workspaces`, one release later.
+- **A2.** So is what a workspace pays for, from tables of its own (`server/workspaces/workspaceBilling.ts`). Left: its
+  old columns ([below](#columns-to-drop)).
 - **B.** So are comments (`server/canvas/actions/comments.ts`), decisions and suggested rules (`memory.ts` beside it).
-- **C, feedback.** So is the feedback on agent tasks (`server/canvas/actions/feedback.ts`).
+- **C.** So are agent tasks, cards and the feedback on them (`tasks.ts`, `cards.ts` and `feedback.ts` beside it).
 - **F, reading.** So are workspaces, their settings and their members (`server/workspaces/workspaces.ts`,
   `workspaceMembers.ts`). An open canvas holds what it needs of its workspace (`server/canvas/heldWorkspaces.ts`).
 
@@ -76,17 +70,6 @@ change made in the database, only after a restart, and a table loaded at start g
 
 ## Packages
 
-### C. Agent tasks (large)
-
-- **Problem:** `taskLog.ts` keeps an open canvas's tasks in memory to change them there, and claims are settled in memory.
-- **Done:** whoever only looks at tasks reads Postgres.
-- **Do:** the changes, as comments and feedback do them. Claiming a card is one `UPDATE … WHERE`. `resumeUntil` (`tasks.ts`) is keyed by the task
-  object today and needs the task's id.
-- **Watch:** `set_status` runs often. Measure a tool call before and after.
-- **Files:** `server/canvas/actions/taskLog.ts`, `tasks.ts`, `cards.ts`, `work.ts`, `server/agents/resident.ts`,
-  the task part of `persist.ts`.
-- **Tests:** `tasksOnDemand`.
-
 ### F. Deleting a workspace (small)
 
 - **Problem:** its fonts, agents, skills and folders are removed after its transaction, so a failure leaves some behind.
@@ -112,9 +95,20 @@ change made in the database, only after a restart, and a table loaded at start g
 
 | Wave | Packages | Why then                                               |
 | ---- | -------- | ------------------------------------------------------ |
-| 1    | C, F     | C is the largest; F is small                           |
+| 1    | F        | it is small                                            |
 | 2    | G        | its lists do not depend on each other                  |
 | 3    | H        | holds what a canvas needs, as `heldWorkspaces.ts` does |
+
+## Columns to drop
+
+An insert names every column in `schema.ts`, used or not, so dropping one breaks the server that still runs during a
+deploy, and a rollback. It takes two releases: first out of `schema.ts`, with a migration that leaves the column in the
+database, then `DROP COLUMN`. A column without a default needs one in the first step.
+
+| Column                                                       | Now                             |
+| ------------------------------------------------------------ | ------------------------------- |
+| `components.history`                                         | out of `schema.ts` since `0093` |
+| `workspaces`, from `status` to `billingEventAt` (see `0091`) | still in `schema.ts`            |
 
 ## Queries in one place
 

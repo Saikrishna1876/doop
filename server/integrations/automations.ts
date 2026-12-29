@@ -38,7 +38,7 @@ import { frameStatusOf, isReopened } from '../../shared/frameStatuses.ts'
 
 /** Workflows share one durable runner for schedules and design approvals.
  * Approval receipts prevent duplicate dispatch after restarts or log pruning.
- * Agent steps wait for their board card; delivery steps receive source/result links. */
+ * Agent steps wait for their card; delivery steps receive source/result links. */
 
 type AutomationRow = typeof automations.$inferSelect
 type RunRow = typeof automationRuns.$inferSelect
@@ -507,7 +507,7 @@ async function queueAgent(
       })
     })
     committed = true
-    await actions.publishQueuedCard(step.canvasId, card)
+    actions.publishQueuedCard(step.canvasId, card)
     const { onFeedback } = await import('../agents/resident.ts')
     onFeedback(step.canvasId)
   } finally {

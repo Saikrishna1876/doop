@@ -1,5 +1,5 @@
 {
-  "id": "0a6a1f3b-0481-4aa1-a766-afd9f89a5141",
+  "id": "b2972976-ff87-4769-8c28-4c303b84c3b1",
   "prevId": "c462a075-eed9-4efa-a9ff-40f0d19d550f",
   "version": "7",
   "dialect": "postgresql",
@@ -1745,13 +1745,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "history": {
-          "name": "history",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'[]'::jsonb"
-        },
         "status": {
           "name": "status",
           "type": "text",
@@ -2714,12 +2707,6 @@
         "locked": {
           "name": "locked",
           "type": "boolean",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "height_mode": {
-          "name": "height_mode",
-          "type": "text",
           "primaryKey": false,
           "notNull": false
         },

@@ -656,8 +656,15 @@
     {
       "idx": 93,
       "version": "7",
-      "when": 1798496081557,
-      "tag": "0093_frame_height_mode",
+      "when": 1798536639238,
+      "tag": "0093_component_history_out_of_schema",
+      "breakpoints": true
+    },
+    {
+      "idx": 94,
+      "version": "7",
+      "when": 1798538051604,
+      "tag": "0094_frame_height_mode",
       "breakpoints": true
     }
   ]

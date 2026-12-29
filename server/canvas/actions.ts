@@ -32,7 +32,6 @@ export {
   addProposal,
   resolveProposal,
 } from './actions/memory.ts'
-export { tasksInMemory, trimTaskLog, hydrateLogs, logsKeeper } from './actions/taskLog.ts'
 export { pipelineOf, canvasRoster } from './actions/routing.ts'
 export {
   narrateAgent,
@@ -58,7 +57,6 @@ export {
   MAX_CARD_CHARS,
   type RepoImportInput,
   isOutsideCard,
-  addQueuedCard,
   type CardSubmission,
   planSubmission,
   startSubmission,
@@ -71,10 +69,8 @@ export {
   handRepoCardsToDoop,
   takeQueuedCardsFor,
   advanceCard,
-  completeCard,
   failCard,
   stopCard,
-  retryCard,
 } from './actions/cards.ts'
 export { canvasesWithWaitingWork, type NextWork, workKey, pendingWorkAgents, nextWork } from './actions/work.ts'
 export {

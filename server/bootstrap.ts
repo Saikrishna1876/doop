@@ -1,8 +1,6 @@
 import { env } from './env.ts'
 import { resumeActorCleanups } from './canvas/actor/actorBackend.ts'
 import { hydrateLibraries } from './canvas/components/componentLibrary.ts'
-import { store } from './canvas/store.ts'
-import * as actions from './canvas/actions.ts'
 import * as webhooks from './integrations/webhooks.ts'
 import { hydrateFonts } from './assets/fonts.ts'
 import { initAuth, syncAdmins } from './accounts/auth.ts'
@@ -46,8 +44,6 @@ export async function bootstrap(): Promise<persist.Hydrated> {
   await reportMissingKey()
   /* before any canvas's tasks are read: what the last process left half done ends visibly */
   await persist.settleInterruptedWork()
-  /* a canvas's tasks, feedback, decisions and proposals are read when it opens, and let go when it is left alone */
-  store.keepPerCanvas(actions.logsKeeper)
   if (firstRun && !imported) seed()
   /* Never-attempted queued cards get their first pickup after boot. Interrupted
      claimed cards were failed above, so they are excluded until a human
@@ -68,7 +64,7 @@ export async function bootstrap(): Promise<persist.Hydrated> {
 
 export function reportAgentConfig(): void {
   /* The Doop Agent failing silently is the one "why is nothing happening?"
-     a self-hoster cannot debug from the UI — board cards and @mentions just
+     a self-hoster cannot debug from the UI — prompts and @mentions just
      sit there. Say so at boot, not only when the first card is queued. */
   const tier = serverTierInfo()
   const tierNames: Record<string, string> = {

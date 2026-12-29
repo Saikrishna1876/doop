@@ -4,7 +4,7 @@ import * as persist from '../../db/persist.ts'
 import * as allowance from '../../workspaces/allowance.ts'
 import { Refusal, refuse, routesOn, type SessionUser } from '../../http/apiRoute.ts'
 import { charged } from '../../workspaces/chargedWork.ts'
-import { detached, restOn, stand, transaction } from '../../db/writes/journal.ts'
+import { detached, stand, transaction } from '../../db/writes/journal.ts'
 import { loadCanvas } from '../../http/middleware/canvasLoading.ts'
 import { admitTo, canvas } from '../../http/middleware/gates.ts'
 
@@ -49,7 +49,6 @@ async function submit(
 }
 
 async function runSubmission(canvasId: string, { id, name }: SessionUser, input: actions.CardSubmission) {
-  restOn(canvasId)
   let plan = await actions.planSubmission(canvasId, name, input)
   if (!plan || plan.action === 'existing') return plan
   const gate = await allowance.consumeResidentTask(id)
@@ -60,7 +59,7 @@ async function runSubmission(canvasId: string, { id, name }: SessionUser, input:
       ? plan
       : refuse(403, { error: 'resident_limit', used: gate.used, limit: gate.limit })
   }
-  plan = await actions.startSubmission(canvasId, name, input, plan)
+  plan = await actions.startSubmission(canvasId, name, plan)
   if (!plan || plan.action === 'existing') await allowance.refundResidentTask(gate, id)
   return plan
 }
@@ -86,10 +85,6 @@ export function mountCardRoutes(app: express.Express): void {
   on('POST /api/canvases/:canvasId/cards/:id/retry', canvas('edit', loadCanvas), ({ canvas, user, params, body }) =>
     submit(canvas.id, user, body.requestId, { retry: params.id }),
   )
-
-  on('POST /api/canvases/:canvasId/cards/:id/done', canvas('edit', loadCanvas), async ({ canvas, params }) => {
-    return (await actions.completeCard(canvas.id, params.id)) ?? refuse(404, 'card not found')
-  })
 
   on('POST /api/canvases/:canvasId/cards/:id/stop', canvas('edit', loadCanvas), async ({ canvas, params, user }) => {
     return (await actions.stopCard(canvas.id, params.id, user.name)) ?? refuse(404, 'card not found')
