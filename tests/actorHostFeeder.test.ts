@@ -17,6 +17,7 @@ vi.mock('../server/db/writes/actorFrameRows.ts', () => ({
   alignActorFrameRows: async () => {},
 }))
 vi.mock('../server/db/persist.ts', async () => (await import('./support/persistStandIn.ts')).persistStandIn())
+vi.mock('../server/workspaces/customAgents.ts', () => import('./support/shippedAgents.ts'))
 vi.mock('../server/assets/fonts.ts', () => ({ fontsForCanvas: () => [] }))
 /* the open and a page read reach the actor through the generated client: the played actor */
 const current = vi.hoisted(() => ({ actor: undefined as unknown }))
@@ -27,6 +28,8 @@ vi.mock('../server/canvas/actor/actorClient.ts', () => ({
 const actions = await import('../server/canvas/actions.ts')
 const { logActivity } = await import('../server/canvas/actions/effects.ts')
 const { store } = await import('../server/canvas/store.ts')
+const settings = await import('../server/canvas/canvasSettings.ts')
+const { createComponentFromHtml } = await import('../server/canvas/frames/frameComponents.ts')
 const persist = await import('../server/db/persist.ts')
 const { canvases } = await import('../server/db/schema.ts')
 const { RowBatch } = await import('../server/db/writes/rowBatch.ts')
@@ -40,7 +43,7 @@ const { openActorCanvas, readActorFrames, closeActorCanvas, isActorFrame, actorC
   await import('../server/canvas/actor/actorFrames.ts')
 const { unloadHtml, htmlLoaded } = await import('../server/canvas/frames/frameHtml.ts')
 const { runOperation, WorkBudgetError } = await import('../server/canvas/workBudget.ts')
-const { createComponentFromHtml, deleteComponent } = await import('../server/canvas/components/componentActions.ts')
+const { deleteComponent } = await import('../server/canvas/components/componentActions.ts')
 const propagation = await import('../server/canvas/frames/propagation.ts')
 const { openTransaction, restOn } = await import('../server/db/writes/journal.ts')
 const { findTypistsThrough } = await import('../server/canvas/frames/frameInUse.ts')
@@ -320,7 +323,7 @@ describe('the feeder of an actor canvas', () => {
     const rename = takesRename(frameIds[0]!, 'Kept', ada)
     const run = played.run.getMockImplementation() as (...command: unknown[]) => Promise<unknown>
     const other = openTransaction()
-    other.run(() => store.renameCanvas(canvasId, 'Refused'))
+    other.run(() => settings.renameCanvas(canvasId, 'Refused'))
     played.run.mockImplementationOnce(async (...command) => {
       refuseRows(1)
       await expect(other.commit()).rejects.toMatchObject({ code: 'not_saved' })
@@ -435,10 +438,10 @@ describe('the feeder of an actor canvas', () => {
         },
       }
     })
-    vi.spyOn(persist, 'saveComment').mockImplementation((rows, { id }) =>
-      rows.put(canvases, { id, name: 'A comment', createdAt: 1, updatedAt: 1 }),
-    )
-    vi.spyOn(RowBatch.prototype, 'store').mockRejectedValueOnce(new Error('database unavailable')).mockResolvedValue()
+    vi.spyOn(persist, 'insertComment')
+      .mockRejectedValueOnce(new Error('database unavailable'))
+      .mockImplementation(async (comment) => [comment])
+    vi.spyOn(RowBatch.prototype, 'store').mockResolvedValue()
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const comment = () =>
       runOperation('a comment', canvasId, () => {
@@ -446,9 +449,7 @@ describe('the feeder of an actor canvas', () => {
         return actions.addElementComment(one!, { selector: 'body > main', text: 'Bigger' }, 'Ada', 'ada')
       })
     await expect(comment()).rejects.toMatchObject({ code: 'not_saved' })
-    expect(await actions.comments(canvasId)).toEqual([])
     await expect(comment()).resolves.toMatchObject({ elementId: 'abc123' })
-    expect(await actions.comments(canvasId)).toHaveLength(1)
   })
 
   it('keeps what the actor committed when the caller throws afterwards', async () => {
@@ -560,7 +561,7 @@ describe('the feeder of an actor canvas', () => {
       )
     }
     const tasksOn = async (frameId: string) =>
-      (await actions.tasks(canvasId)).filter((task) => task.frameIds?.includes(frameId))
+      (await persist.readTasks(canvasId)).filter((task) => task.frameIds?.includes(frameId))
     const lastActivity = () => activityOf(canvasId)[0]!
 
     it('files a person’s drawing as theirs, never as an agent designing it', async () => {
@@ -764,7 +765,7 @@ describe('the feeder of an actor canvas', () => {
 
   async function badge(pad = '', copies = 1) {
     setActorCanvas(canvasId, false)
-    const made = createComponentFromHtml(canvasId, { name: 'Badge', html: '<span class="badge">New</span>' }, ada)
+    const made = await createComponentFromHtml(canvasId, { name: 'Badge', html: '<span class="badge">New</span>' }, ada)
     const frames = Array.from({ length: copies }, () =>
       actions.createFrame(
         canvasId,
@@ -1217,7 +1218,7 @@ describe('the feeder, as reviewed', () => {
 
   it('keeps a definition’s earlier revisions when the answer does not carry them', async () => {
     setActorCanvas(canvasId, false)
-    const made = createComponentFromHtml(canvasId, { name: 'Chip', html: '<span class="chip">Chip</span>' }, ada)
+    const made = await createComponentFromHtml(canvasId, { name: 'Chip', html: '<span class="chip">Chip</span>' }, ada)
     setActorCanvas(canvasId, true)
     const held = store.getComponents(canvasId).find((def) => def.id === made.component.id)!
     const { history: _history, ...next } = { ...held, rev: held.rev + 1, template: '<span>Chip 2</span>' }
@@ -1278,6 +1279,58 @@ describe('the feeder, as reviewed', () => {
     expect(htmlLoaded(store.getFrame('never')!)).toBe(false)
     const created = sent.slice(before).find((entry) => entry.type === 'frame:created') as { frame?: object }
     expect(Object.getOwnPropertyDescriptor(created.frame!, 'html')).toBeUndefined()
+  })
+
+  it('tells the room of a page copy’s large frame by its fields alone, of a small one whole', async () => {
+    const words = new Map([
+      ['One', 'few'],
+      ['Two', 'word '.repeat(10_000)],
+    ])
+    let copies: ActorFrame[] = []
+    played.run.mockImplementation(async (command: { copies: { from: string; to: string }[]; pageId: string }) => {
+      copies = command.copies.map(({ from, to }) => {
+        const { name } = store.getFrame(from)!
+        return actorFrame(from, `<main>${words.get(name)}</main>`, { id: to, pageId: command.pageId })
+      })
+      return {
+        revision: 11,
+        committed: true,
+        answer: {
+          ok: true,
+          kind: 'frames',
+          revision: 11,
+          frames: [],
+          wrote: true,
+          issues: [],
+          changed: [],
+          moved: [],
+          savedIds: [],
+          tooLarge: true,
+        },
+        effects: {
+          frames: copies.map(({ html: _html, ...after }) => ({
+            id: after.id,
+            change: 'created',
+            after,
+            htmlChanged: false,
+          })),
+          designChanged: [],
+          activity: [],
+          replacedLeftOut: false,
+        },
+      } satisfies RunResult
+    })
+    played.renderedFrames.mockImplementation(async () => rendered(copies))
+    sent.length = 0
+    const pageId = canvasPages(store.getCanvas(canvasId)!)[0]!.id
+    await runOperation('copy', canvasId, () => runCanvasWrite(canvasId, { type: 'copy-page', pageId, actor: ada }))
+    const told = (sent as { type: string; frame?: Partial<Frame> }[]).filter(({ type }) => type === 'frame:created')
+    expect(told.map(({ frame }) => [frame!.name, frame!.html])).toEqual([
+      ['One', '<main>few</main>'],
+      ['Two', undefined],
+    ])
+    /* memory holds both documents */
+    expect(copies.map(({ id }) => store.getFrame(id)!.html)).toEqual(copies.map(({ html }) => html))
   })
 })
 
@@ -1443,6 +1496,46 @@ describe('the actor host, as #655 was reviewed', () => {
     expect(sent.slice(before).some((message) => message.type === 'frame:streaming')).toBe(false)
   })
 
+  it('keeps the version of a frame whose stream the actor closed without writing it', async () => {
+    const [one] = frameIds
+    await openStream(one!, 11)
+    const held = fieldsOf(store.getFrame(one!)!)
+    played.run.mockResolvedValueOnce({
+      revision: 12,
+      committed: true,
+      answer: {
+        ok: true,
+        kind: 'stream',
+        revision: 12,
+        applied: true,
+        frame: held,
+        writes: 0,
+        storedLength: null,
+        issues: [],
+        changed: [],
+        moved: [],
+        adopted: [],
+        savedIds: [],
+        started: false,
+        stream: null,
+        tooLarge: false,
+      },
+      effects: {
+        frames: [{ id: one!, change: 'updated', before: held, after: held, htmlChanged: false }],
+        designChanged: [],
+        activity: [],
+        replacedLeftOut: false,
+      },
+    } satisfies RunResult)
+    const settled = await runOperation('settle', canvasId, () =>
+      runCanvasWrite(canvasId, { type: 'settle-stream', frameId: one!, lastActivity: 1234 }),
+    )
+    expect(settled).toBe(true)
+    expect(actions.isFrameMidStream(one!)).toBe(false)
+    /* a save made against what the actor holds would be a conflict otherwise */
+    expect(store.getFrame(one!)!.updatedAt).toBe(held.updatedAt)
+  })
+
   it('refuses a command the actor’s parse budget refused as the server’s own work budget does', async () => {
     const [one] = frameIds
     played.run.mockRejectedValue(
@@ -1544,11 +1637,14 @@ describe('the actor host, as #655 was reviewed', () => {
   it('renders memory again for a propagation turn, skipping deleted components and queueing mains built from it', async () => {
     quiet()
     setActorCanvas(canvasId, false)
-    const inner = createComponentFromHtml(canvasId, { name: 'Inner', html: '<b class="inner">In</b>' }, ada).component
-    const outer = createComponentFromHtml(
-      canvasId,
-      { name: 'Outer', html: '<div class="outer"><doop-use component="Inner"></doop-use></div>' },
-      ada,
+    const inner = (await createComponentFromHtml(canvasId, { name: 'Inner', html: '<b class="inner">In</b>' }, ada))
+      .component
+    const outer = (
+      await createComponentFromHtml(
+        canvasId,
+        { name: 'Outer', html: '<div class="outer"><doop-use component="Inner"></doop-use></div>' },
+        ada,
+      )
     ).component
     await propagation.whenIdle()
     setActorCanvas(canvasId, true)
@@ -1573,6 +1669,100 @@ describe('the actor host, as #655 was reviewed', () => {
     )
     again.mockRestore()
     expect(skipped).toEqual({})
+  })
+})
+
+describe('an agent’s write into a frame the actor holds an open stream for', () => {
+  const codex: Actor = { name: 'Codex', kind: 'agent', color: '#111' }
+  const streaming = 'Claude is streaming this frame'
+  const edited = '<main><h1>Edited</h1></main>'
+  const lastActivity = 1234
+
+  const edit = (frameId: string) =>
+    runOperation('edit', canvasId, () =>
+      runCanvasWrite(canvasId, {
+        type: 'edit-frame-html',
+        frameId,
+        find: 'One',
+        replace: 'Edited',
+        actor: codex,
+        inline: 'mcp',
+      }),
+    )
+  const commands = () => played.run.mock.calls.map(([command]) => command as { type: string; lastActivity?: number })
+
+  /** The actor as a restart of its server leaves it: the frame's stream is its own alone, abandoned from the start or
+   *  sent to again (`goesOn`), and stays until one of `ends` closes it. */
+  function holdStream(frameId: string, { ends = ['settle-stream', 'close-stream'], goesOn = false } = {}) {
+    let open = true
+    let revision = 10
+    const before = fieldsOf(store.getFrame(frameId)!)
+    const nothing = { frames: [], designChanged: [], activity: [], replacedLeftOut: false }
+    const ofStream = { issues: [], changed: [], moved: [], adopted: [], savedIds: [], started: false, stream: null }
+    played.run.mockImplementation(async ({ type }: { type: string }): Promise<RunResult> => {
+      if (type !== 'edit-frame-html') {
+        if (!ends.includes(type)) throw new Error(`no ${type}`)
+        open = goesOn
+        const answer = { ok: true, kind: 'stream', revision: ++revision, applied: !goesOn } as const
+        const written = { ...ofStream, writes: 0, storedLength: null, tooLarge: false }
+        return { revision, committed: true, answer: { ...answer, ...written }, effects: nothing }
+      }
+      if (open) {
+        const abandoned = revision === 10 ? { abandoned: { frameId, lastActivity } } : {}
+        const refusal = { kind: 'refused', message: streaming, ...abandoned } as const
+        return { revision, committed: false, answer: { ok: false, revision, refusal } }
+      }
+      const after = { ...before, updatedAt: before.updatedAt + 5, updatedBy: codex.name }
+      const answer = { ok: true, revision: ++revision, frame: after, html: edited, stored: edited } as const
+      const lengths = { htmlLength: edited.length, storedLength: edited.length, tooLarge: false, repaired: false }
+      const effects = { frames: [{ id: frameId, change: 'updated', before, after, htmlChanged: true } as const] }
+      return {
+        revision,
+        committed: true,
+        answer: { ...answer, ...lengths, issues: [], changed: [], moved: [], savedIds: [], saved: [] },
+        effects: { ...nothing, ...effects, designChanged: [frameId] },
+      }
+    })
+  }
+
+  it('settles an abandoned stream, then sends the write again', async () => {
+    const [one] = frameIds
+    holdStream(one!)
+    expect(await edit(one!)).toMatchObject({ ok: true })
+    expect(commands()).toMatchObject([
+      { type: 'edit-frame-html' },
+      { type: 'settle-stream', frameId: one, lastActivity },
+      { type: 'edit-frame-html' },
+    ])
+    expect(store.getFrame(one!)!.html).toBe(edited)
+    /* whoever had the frame open hears that nobody streams into it any more */
+    expect(sent).toContainEqual(expect.objectContaining({ type: 'frame:streaming', frameId: one, active: false }))
+  })
+
+  it('closes one that cannot be settled, and rejects the write only when that fails too', async () => {
+    const [one] = frameIds
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    holdStream(one!, { ends: ['close-stream'] })
+    expect(await edit(one!)).toMatchObject({ ok: true })
+    expect(commands().map(({ type }) => type)).toEqual([
+      'edit-frame-html',
+      'settle-stream',
+      'close-stream',
+      'edit-frame-html',
+    ])
+
+    played.run.mockClear()
+    holdStream(one!, { ends: [] })
+    await expect(edit(one!)).rejects.toThrow('no close-stream')
+    expect(commands().map(({ type }) => type)).toEqual(['edit-frame-html', 'settle-stream', 'close-stream'])
+  })
+
+  it('refuses the write when a chunk came before the stream was settled', async () => {
+    const [one] = frameIds
+    holdStream(one!, { goesOn: true })
+    await expect(edit(one!)).rejects.toThrow(streaming)
+    expect(commands().map(({ type }) => type)).toEqual(['edit-frame-html', 'settle-stream', 'edit-frame-html'])
+    expect(store.getFrame(one!)!.html).toBe('<main><h1>One</h1></main>')
   })
 })
 

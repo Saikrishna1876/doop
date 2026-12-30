@@ -1,4 +1,5 @@
-import { eq } from 'drizzle-orm'
+import { and, eq, isNotNull, or, sql, type SQL } from 'drizzle-orm'
+import { nanoid } from 'nanoid'
 import { storedLinkAccess } from '../../../shared/canvasRole.ts'
 import type { Canvas, Frame } from '../../../shared/types.ts'
 import { chunksBySize } from '../../lib/chunks.ts'
@@ -60,11 +61,61 @@ export function insertColumns(c: Canvas) {
   }
 }
 
-/** Hold a folder's row for the transaction, so it is not deleted under a canvas being filed in it
- *  (server/workspaces/folders.ts `deleteFolder` takes the same row); one already gone fails the write. */
-export async function holdFolder(tx: Pick<Db, 'select'>, folderId: string): Promise<void> {
-  const [folder] = await tx.select({ id: t.folders.id }).from(t.folders).where(eq(t.folders.id, folderId)).for('share')
-  if (!folder) throw new Error(`folder ${folderId} is gone`)
+/** Hold a workspace's row for the transaction, so it is not deleted meanwhile; false when it is gone. A
+ *  transaction that writes more than one thing of a workspace starts with this: deleting the workspace
+ *  takes its row first too, so neither waits for rows the other has. */
+export async function holdWorkspaceRow(tx: Pick<Db, 'select'>, workspaceId: string): Promise<boolean> {
+  const rows = await tx
+    .select({ id: t.workspaces.id })
+    .from(t.workspaces)
+    .where(eq(t.workspaces.id, workspaceId))
+    .for('key share')
+  return rows.length > 0
+}
+
+/** Written with a change of who may open a canvas, for one on its actor: a fresh token until the actor has closed its
+ *  sockets, so that an older confirmation cannot clear a newer one. */
+export function pendingActorRevoke() {
+  return sql`case when ${t.canvases.frameStore} = 'actor' then ${nanoid()} end`
+}
+
+const revocation = { id: t.canvases.id, token: t.canvases.pendingActorRevoke }
+
+/** Have the actors among these canvases close their sockets, in the caller's transaction. */
+export function revokeOnActorsIn(tx: Pick<Db, 'update'>, which: SQL) {
+  return tx
+    .update(t.canvases)
+    .set({ pendingActorRevoke: pendingActorRevoke() })
+    .where(and(eq(t.canvases.frameStore, 'actor'), which))
+    .returning(revocation)
+}
+
+/** The actor closed them. */
+export async function confirmActorRevocation(id: string, token: string): Promise<void> {
+  await db
+    .update(t.canvases)
+    .set({ pendingActorRevoke: null })
+    .where(and(eq(t.canvases.id, id), eq(t.canvases.pendingActorRevoke, token)))
+}
+
+/** Make every canvas of the workspace private, without a share link or a gallery listing. Answers those that had one. */
+export async function closeSharingIn(tx: Pick<Db, 'update'>, workspaceId: string): Promise<string[]> {
+  const { linkAccess, publishedAt } = t.canvases
+  const rows = await tx
+    .update(t.canvases)
+    .set({ linkAccess: null, publishedAt: null, description: null, category: null })
+    .where(and(eq(t.canvases.workspaceId, workspaceId), or(isNotNull(linkAccess), isNotNull(publishedAt))))
+    .returning({ id: t.canvases.id })
+  return rows.map((row) => row.id)
+}
+
+/** Give the workspace's canvases back to their owners' personal spaces. */
+export function leaveWorkspaceIn(tx: Pick<Db, 'update'>, workspaceId: string) {
+  return tx
+    .update(t.canvases)
+    .set({ workspaceId: null, folderId: null, pendingActorRevoke: pendingActorRevoke() })
+    .where(eq(t.canvases.workspaceId, workspaceId))
+    .returning(revocation)
 }
 
 /** A copied canvas's rows, all of them or none: what every canvas keeps in Postgres, wherever its
@@ -77,7 +128,6 @@ export async function insertCopyRows(
   design?: (tx: Pick<Db, 'insert'>) => Promise<void>,
 ): Promise<void> {
   await db.transaction(async (tx) => {
-    if (c.folderId) await holdFolder(tx, c.folderId)
     await tx.insert(t.canvases).values(insertColumns(c))
 
     await insertCopiedFrames(tx, c.frames, stored, rows)

@@ -13,6 +13,7 @@
       import { TooltipProvider } from '/src/components/ui/tooltip.tsx'
       import { useStore } from '/src/lib/store.ts'
       import { useCamera } from '/src/lib/camera.ts'
+      import { onEditFailure } from '/src/lib/editFailures.ts'
       import '/src/styles.css'
 
       const query = new URLSearchParams(location.search)
@@ -32,17 +33,23 @@
         setComponent: (component) => useStore.getState().setComponentLocal(component.id, component),
         /* the agents' tasks as the room's init would carry them */
         setTasks: (tasks) => useStore.getState().setTasks(tasks),
+        /* the comments as the room's init would carry them */
+        setComments: (comments) => useStore.setState({ comments }),
+        /* Design memory as the room would send it after a change */
+        remember: (memory) => useStore.setState(memory),
         join: (presence) => useStore.getState().upsertPresence(presence),
         leave: (clientId) => useStore.getState().removePresence(clientId),
         /* a frame changed as a peer's drag step or an agent's streamed chunk changes it */
         patchFrame: (id, patch) => useStore.getState().patchFrameLocal(id, patch),
         frameHtml: (id) => useStore.getState().canvas.frames.find((frame) => frame.id === id).html,
         tool: () => useStore.getState().tool,
+        editFailures: [],
         pan: (x) => {
           const { viewport } = useCamera.getState()
           useStore.getState().setViewport({ ...viewport, x: viewport.x - x })
         },
       }
+      onEditFailure((failure) => window.canvasPageHarness.editFailures.push(failure))
       createRoot(document.getElementById('root')).render(
         React.createElement(
           TooltipProvider,

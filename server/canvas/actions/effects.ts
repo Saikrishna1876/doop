@@ -1,17 +1,23 @@
 import { nanoid } from 'nanoid'
-import { afterCommit, atCommitOn, atomic, detached, recordUndo, storeRow, unattended } from '../../db/writes/journal.ts'
+import {
+  afterCommit,
+  atCommitOn,
+  atomic,
+  detached,
+  recordUndo,
+  stand,
+  storeRow,
+  unattended,
+} from '../../db/writes/journal.ts'
+import { mustSave } from '../../db/writes/notSaved.ts'
 import * as persist from '../../db/persist.ts'
 import {
   colorFor,
   type Actor,
   type ActivityItem,
-  type AgentTask,
   type DesignDecision,
-  type ElementComment,
   type Frame,
-  type MemoryProposal,
   type ServerMessage,
-  type TaskFeedback,
 } from '../../../shared/types.ts'
 import { emitCanvasEvent, type CanvasEvent } from '../events.ts'
 import { frameAsItStands } from '../frames/frameHtml.ts'
@@ -38,6 +44,15 @@ export function wire(b: Broadcast, t: AgentTouch, rooms: () => Iterable<string> 
   openRooms = rooms
 }
 
+let purgeThumb: (frameId: string) => void = () => {}
+
+export function purgeThumbsThrough(purge: typeof purgeThumb) {
+  purgeThumb = purge
+}
+
+/** A frame's stored thumbnail (server/render/thumbs.ts) goes once the change to the frame is stored. */
+export const dropThumb = (frameId: string) => afterCommit(() => purgeThumb(frameId))
+
 /* Effects leave the process after commit, once its rows are stored. A refused write drops them
    and restores in-memory state through the undo helpers below. Agent heartbeats
    go out immediately so long tool calls keep their presence alive. */
@@ -58,20 +73,29 @@ function asItStands<T extends ServerMessage | CanvasEvent>(told: T): T {
 /** The database writes of the action modules: rows the operation stores as they stand at its
  *  commit, and a frame's version, written in the background after it. */
 export const stored = {
-  saveTask: (canvasId: string, task: AgentTask) => storeRow(canvasId, (rows) => persist.saveTask(rows, canvasId, task)),
-  saveFeedback: (feedback: TaskFeedback) => storeRow(feedback.canvasId, (rows) => persist.saveFeedback(rows, feedback)),
-  saveComment: (comment: ElementComment) => storeRow(comment.canvasId, (rows) => persist.saveComment(rows, comment)),
   saveActivity: (canvasId: string, item: ActivityItem) =>
     storeRow(canvasId, (rows) => persist.saveActivity(rows, canvasId, item)),
   saveDecision: (canvasId: string, decision: DesignDecision) =>
     storeRow(canvasId, (rows) => persist.saveDecision(rows, canvasId, decision)),
-  deleteDecision: (canvasId: string, id: string) => storeRow(canvasId, (rows) => persist.deleteDecision(rows, id)),
-  saveProposal: (canvasId: string, proposal: MemoryProposal) =>
-    storeRow(canvasId, (rows) => persist.saveProposal(rows, canvasId, proposal)),
   saveGuidelineVersion: (canvasId: string, name: string, markdown: string, by: string, at: number) =>
     storeRow(canvasId, (rows) => persist.saveGuidelineVersion(rows, canvasId, name, markdown, by, at)),
   saveFrameVersion: (...args: Parameters<typeof persist.saveFrameVersion>) =>
     afterCommit(() => persist.saveFrameVersion(...args)),
+}
+
+/** Store a change of records that are not in memory at once, and tell the room. What else the operation stores (its line
+ *  of activity, a decision) goes after it, and no longer undoes it. Answers the records as they are now. */
+export async function storeNow<T extends { canvasId: string }>(
+  where: string,
+  write: () => Promise<T[]>,
+  message: (record: T) => ServerMessage,
+): Promise<T[]> {
+  stand()
+  const changed = await mustSave(where, write())
+  detached(() => {
+    for (const record of changed) broadcast(record.canvasId, message(record))
+  })
+  return changed
 }
 
 export const emitEvent: typeof emitCanvasEvent = (canvasId, event) =>
@@ -83,10 +107,10 @@ export const emitEvent: typeof emitCanvasEvent = (canvasId, event) =>
 /** Work for the resident agents (a card, feedback, an @mention) is in: they hear once it is
  *  committed, and start from nothing, never inside the request that queued it. Dynamic
  *  import: resident depends on this module. No-op without an API key. */
-export function kickResident(canvasId: string, what: 'onFeedback' | 'onCardStopped' = 'onFeedback') {
+export function kickResident(canvasId: string) {
   afterCommit(() =>
     detached(() => {
-      import('../../agents/resident.ts').then((r) => r[what](canvasId)).catch(() => {})
+      import('../../agents/resident.ts').then((r) => r.onFeedback(canvasId)).catch(() => {})
     }),
   )
 }
@@ -95,28 +119,10 @@ export function kickResident(canvasId: string, what: 'onFeedback' | 'onCardStopp
    from outside (server/db/writes/journal.ts) before anything changes. Some of it is of no row (a stream, a
    reveal), and is changed by timers too, with no operation around them. */
 
-/** A record of one of the logs (a task, a comment, feedback) is about to be changed in
- *  place: what is changed goes back if the operation is undone. The object stays the same one,
- *  since runs hold on to the cards they claimed. */
+/** A record in memory is about to be changed in place: what is changed goes back if the operation is undone. */
 export function edit<T extends object>(record: T): T {
   recordUndo(rememberFields(record))
   return record
-}
-
-/** Put a new record at the head of a canvas's log, newest first, capped. */
-export function prepend<T>(log: Map<string, T[]>, canvasId: string, record: T, cap = 100) {
-  const had = log.has(canvasId)
-  const list = log.get(canvasId) ?? []
-  let dropped: T[] = []
-  recordUndo(() => {
-    const at = list.indexOf(record)
-    if (at !== -1) list.splice(at, 1)
-    list.push(...dropped)
-    if (!had && !list.length && log.get(canvasId) === list) log.delete(canvasId)
-  })
-  list.unshift(record)
-  if (list.length > cap) dropped = list.splice(cap)
-  log.set(canvasId, list)
 }
 
 /** `map.set`, with the way back. */

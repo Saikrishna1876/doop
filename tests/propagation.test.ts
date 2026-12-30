@@ -33,7 +33,6 @@ import * as actions from '../server/canvas/actions.ts'
 import * as propagation from '../server/canvas/frames/propagation.ts'
 import type { RenderInput } from '../server/canvas/frames/propagationRender.ts'
 import { blankComponent, prepareFrameHtml } from '../server/canvas/components/components.ts'
-import { updateComponent } from '../server/canvas/components/componentActions.ts'
 import { withCanvasFaces } from '../server/canvas/frames/canvasFaces.ts'
 import { composedHtml } from '../server/canvas/frames/frameCompose.ts'
 import { referencesComponent } from '../server/canvas/components/components.ts'
@@ -41,6 +40,7 @@ import { type ComponentDef } from '../shared/components.ts'
 import type { Actor, Canvas } from '../shared/types.ts'
 import { stubEnv, unstubAllEnvs } from './envStub.ts'
 import { DOOP_ATTR } from '../shared/doopAttrs.ts'
+import { updateComponent } from '../server/canvas/frames/frameComponents.ts'
 
 const actor = { name: 'Tester', kind: 'user', color: '#000', clientId: 'x' } as unknown as Actor
 
@@ -95,19 +95,20 @@ function library(pages: number) {
 }
 
 /* A frame that follows a changed main is rendered again in memory (store.rerenderFrame) where
-   what it stores, its instances as references, is unchanged; it is written (store.updateFrame)
+   what it stores, its instances as references, is unchanged; it is written (store.keepFrame)
    only where that changed too. Either way it is one visit of the queue. */
-type FrameChange = (frameId: string, ...rest: unknown[]) => ReturnType<typeof store.updateFrame>
-
-function onFrameChanges(seen: (frameId: string, changed: ReturnType<typeof store.updateFrame>) => void) {
-  for (const method of ['updateFrame', 'rerenderFrame'] as const) {
-    const real = (Object.getPrototypeOf(store) as Record<string, FrameChange>)[method]!
-    vi.spyOn(store, method).mockImplementation(((frameId: string, ...rest: unknown[]) => {
-      const changed = real.call(store, frameId, ...rest)
-      seen(frameId, changed)
-      return changed
-    }) as never)
-  }
+function onFrameChanges(seen: (frameId: string, changed: ReturnType<typeof store.rerenderFrame>) => void) {
+  const { keepFrame, rerenderFrame } = Object.getPrototypeOf(store) as typeof store
+  vi.spyOn(store, 'keepFrame').mockImplementation((...args) => {
+    const kept = keepFrame.apply(store, args)
+    seen(kept.id, kept)
+    return kept
+  })
+  vi.spyOn(store, 'rerenderFrame').mockImplementation((...args) => {
+    const rendered = rerenderFrame.apply(store, args)
+    seen(args[0], rendered)
+    return rendered
+  })
 }
 
 const restyle = (frameId: string, cls: string) =>
@@ -195,12 +196,12 @@ describe('the propagation queue', () => {
       expect(residentDigest(frame)).toBeTruthy()
       return { frame, stored, updatedAt }
     })
-    const writes = vi.spyOn(store, 'updateFrame')
+    const writes = vi.spyOn(store, 'keepFrame')
     restyle(buttonMain.id, 'fresh')
     await propagation.whenIdle()
     const defs = store.getComponents(canvas.id)
     for (const { frame, stored, updatedAt } of entries) {
-      expect(writes.mock.calls.some(([id]) => frame.id === id)).toBe(false)
+      expect(writes.mock.calls.some(([written]) => written === frame)).toBe(false)
       expect(frame.updatedAt).toBe(updatedAt)
       expect(frame.rendered).toBeTruthy()
       expect(residentSource(frame)).toBe(stored)
@@ -267,8 +268,8 @@ describe('the propagation queue', () => {
       retainCompactRead(frame, stored, frame.html, defs)
       if (count === 1) expect(residentSource(frame)).toBe(stored)
 
-      const written = vi.spyOn(store, 'updateFrame')
-      const writes = () => written.mock.calls.filter(([id]) => id === frame.id).length
+      const written = vi.spyOn(store, 'keepFrame')
+      const writes = () => written.mock.calls.filter(([kept]) => kept === frame).length
       const edit = async (from: string, to: string) => {
         actions.updateFrame(main.id, { html: framed(main.id).replace(from, to) }, actor)
         await propagation.whenIdle()
@@ -302,7 +303,7 @@ describe('the propagation queue', () => {
     actions.updateFrame(frame.id, { html: doc('<doop-use component="Shell"></doop-use>') }, actor)
     expect(frame.html).toMatch(/<header[^>]*><b>Mine<\/b><\/header><div[^>]*><\/div>/)
     expect(current(canvas.id, shell).template).toContain('<template slot="top" data-doop-slot-key=')
-    updateComponent(canvas.id, shell, { find: 'slot="top"', replace: 'slot="body"' }, actor)
+    await updateComponent(canvas.id, shell, { find: 'slot="top"', replace: 'slot="body"' }, actor)
     await propagation.whenIdle()
     expect(frame.html).toMatch(/<header[^>]*><\/header><div[^>]*><b>Mine<\/b><\/div>/)
   })
@@ -311,11 +312,11 @@ describe('the propagation queue', () => {
     const { canvas, buttonMain, frames } = library(300)
     await propagation.whenIdle()
     const before = htmlOf(canvas)
-    const writes = vi.spyOn(store, 'updateFrame')
+    const writes = vi.spyOn(store, 'keepFrame')
 
     restyle(buttonMain.id, 'fresh')
 
-    expect(writes.mock.calls.map(([frameId]) => frameId)).toEqual([buttonMain.id])
+    expect(writes.mock.calls.map(([frame]) => frame.id)).toEqual([buttonMain.id])
     for (const frame of frames) expect(framed(frame.id)).toBe(before[frame.id])
     expect(propagation.pendingFrames(canvas.id)).toBeGreaterThan(0)
 
@@ -485,7 +486,12 @@ describe('what a component update reports', () => {
     await propagation.whenIdle()
     const before = htmlOf(canvas)
 
-    const applied = updateComponent(canvas.id, 'Button', { find: 'class="btn"', replace: 'class="btn big"' }, actor)
+    const applied = await updateComponent(
+      canvas.id,
+      'Button',
+      { find: 'class="btn"', replace: 'class="btn big"' },
+      actor,
+    )
     expect(applied.propagation).toEqual({ status: 'queued', frames: 5 })
     expect(framed(buttonMain.id)).toContain('btn big')
     for (const frame of frames) expect(framed(frame.id)).toBe(before[frame.id])
@@ -498,7 +504,7 @@ describe('what a component update reports', () => {
   it('queues new prop defaults, which no frame write carries', async () => {
     const { canvas, frames } = library(3)
     await propagation.whenIdle()
-    const applied = updateComponent(
+    const applied = await updateComponent(
       canvas.id,
       'Button',
       { props: [{ name: 'tone', type: 'enum', options: ['ghost', 'solid'] }] },
@@ -514,7 +520,12 @@ describe('what a component update reports', () => {
     const { canvas, frames } = library(3)
     await propagation.whenIdle()
     stubEnv('DOOP_DEFER_COMPONENT_PROPAGATION', 'true')
-    const applied = updateComponent(canvas.id, 'Button', { find: 'class="btn"', replace: 'class="btn big"' }, actor)
+    const applied = await updateComponent(
+      canvas.id,
+      'Button',
+      { find: 'class="btn"', replace: 'class="btn big"' },
+      actor,
+    )
     expect(applied.propagation).toEqual({ status: 'deferred', frames: 3 })
     await propagation.whenIdle()
     expect(framed(frames[1]!.id)).not.toContain('btn big')
@@ -618,10 +629,14 @@ describe('large frame propagation', () => {
     expect(await result).toEqual({ requeue: true })
   })
 
-  it('discards an in-flight render when a token is edited in place', async () => {
+  it('discards an in-flight render when a token is edited', async () => {
     const { canvas, target, button } = await largeFrame()
     const setFont = (value: string) =>
-      store.setTokens(canvas.id, [{ name: '--brand-font', type: 'fontFamily', value }], actor.name)
+      store.setTokens(
+        canvas.id,
+        [{ name: '--brand-font', type: 'fontFamily', value, order: 1, updatedAt: 1, updatedBy: actor.name }],
+        [],
+      )
     setFont('Brand A')
     const result = actions.propagateIntoFrame(canvas.id, target.id, [button.id], actor)
     await Promise.resolve()

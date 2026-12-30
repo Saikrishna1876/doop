@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { activeComponents, type WireComponentDef } from '../../shared/components'
 import type { WorkspaceSummary } from '../../shared/types'
-import { api, errorMessage, type CanvasLibrary, type ComponentLibrary, type LibraryChangeEntry } from '../lib/api'
+import type { CanvasLibrary, ComponentLibrary, LibraryChangeEntry } from '../../shared/api/components'
+import { api, errorMessage } from '../lib/api'
 import { trackComponentInteraction } from '../lib/componentEvents'
 import { LIBRARY_COMPONENT_DRAG_TYPE, libraryDragData, placeComponent } from '../lib/components'
 import { useT } from '../lib/i18n'
@@ -9,6 +10,7 @@ import { dismissUpsell, libraryAttention, upsellVisible } from '../lib/library'
 import { rememberLibraryResume } from '../lib/libraryResume'
 import { posthog } from '../lib/posthog'
 import { useStore } from '../lib/store'
+import { tellEditFailed } from '../lib/tellEditFailed'
 import { ComponentThumb } from './ComponentThumb'
 import { UpdateEverywhereButton } from './LibraryUpdateEverywhere'
 import { CreateWorkspaceModal, MoveCanvasModal, UpgradeModal } from './WorkspaceModals'
@@ -24,7 +26,7 @@ import { Pressable } from './ui/pressable'
  * The workspace library in the Components panel: what the workspace has
  * published for this canvas to use, the updates waiting to be pulled, the
  * canvas's own publish step, and, on a canvas that cannot have a library, the
- * card that says how to get one. Spec: .context/specs/workspace-component-library.md.
+ * card that says how to get one. See .context/reference/component-libraries.md.
  */
 
 function notice(text: string) {
@@ -57,7 +59,7 @@ function LibraryCard({
       useStore.getState().setComponentLocal(def.id, def)
       await placeComponent(def)
     } catch (error) {
-      notice(errorMessage(error, t('components.importFailed')))
+      tellEditFailed(t('components.importFailed'), { error, canvasId })
     } finally {
       setBusy(false)
     }
@@ -134,7 +136,7 @@ export function LibraryNotices({
       for (const update of updates) await api.syncComponent(canvasId, update.id)
       notice(t('components.libraryUpdated', { count: updates.length }))
     } catch (error) {
-      notice(errorMessage(error, t('components.libraryUpdateFailed')))
+      tellEditFailed(t('components.libraryUpdateFailed'), { error, canvasId })
     } finally {
       setBusy(false)
     }

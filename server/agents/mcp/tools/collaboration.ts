@@ -3,8 +3,9 @@ import { z } from 'zod'
 import { store } from '../../../canvas/store.ts'
 import { TOOL_SHAPES } from '../../agentToolShapes.ts'
 import * as actions from '../../../canvas/actions.ts'
+import * as persist from '../../../db/persist.ts'
 import { mentionedRole } from '../../../../shared/agents.ts'
-import { resolveCommentMentions, threadAuthorIds } from '../../../canvas/canvasPeople.ts'
+import { checkCommentRecipients } from '../../../canvas/canvasPeople.ts'
 import * as allowance from '../../../workspaces/allowance.ts'
 import { text, err } from '../responses.ts'
 import { describeFeedback } from '../feedback.ts'
@@ -57,7 +58,7 @@ export function registerCollaborationTools(server: McpServer, ctx: ToolContext):
         if (!frame || frame.canvasId !== canvas_id) return noFrame(frame_id)
       }
       arrive(canvas_id, agent_name)
-      const comments = (await actions.comments(canvas_id))
+      const comments = (await persist.readComments(canvas_id))
         .filter((comment) => frame_id === undefined || comment.frameId === frame_id)
         .filter((comment) => include_resolved || comment.resolvedAt === undefined)
       // Deliberately omit withFeedback: inspecting comments must not claim work.
@@ -80,16 +81,17 @@ export function registerCollaborationTools(server: McpServer, ctx: ToolContext):
     },
     async ({ canvas_id, comment_id, text: body, agent_name }) => {
       if (!(await canvasFor(canvas_id, 'comment'))) return noCanvas(canvas_id)
-      const found = await actions.comment(comment_id)
+      const found = await persist.readComment(comment_id)
       if (!found || found.canvasId !== canvas_id) return noComment(comment_id)
       const canvas = store.getCanvas(canvas_id)
-      if (!body.trim() || !canvas || !(await actions.openThread(comment_id)))
-        return err('thread resolved or empty text')
-      /* people it tags are emailed; a person's name is never an agent's */
-      const mentions = await resolveCommentMentions(canvas, body.trim(), { authorIds: threadAuthorIds(found) })
+      const thread = body.trim() && canvas && (await actions.openThread(comment_id))
+      if (!thread) return err('thread resolved or empty text')
+      const mentions = await checkCommentRecipients(canvas, body.trim(), ownerId, { thread: [found, thread.root] })
+      if (mentions === 'blocked') return err('this interaction is unavailable')
+      if (mentions === 'unavailable') return err('could not check who this reply reaches, try again')
       /* an @mention commands the resident agent to change frames — the REST
          reply route holds comment-only visitors to the same rule */
-      const mentioned = mentionedRole(mentions.roleText, actions.canvasRoster(canvas_id))
+      const mentioned = mentionedRole(mentions.roleText, await actions.canvasRoster(canvas_id))
       if (mentioned && !(await canvasFor(canvas_id, 'edit')))
         return err('asking an agent to change the canvas needs edit access')
       const actor = actorFrom(agent_name)

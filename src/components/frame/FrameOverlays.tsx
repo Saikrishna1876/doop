@@ -11,11 +11,12 @@ import { ElementResizeHandles } from '../ElementResizeHandles'
 import { selectionBox } from '../../lib/elementRotate'
 import type { FrameSession } from '../../lib/frameSession'
 import { FrameResizeHandles } from '../FrameResizeHandles'
+import { FrameLandingOutlines } from '../LandingDrawings'
 import { PrintGuides } from './PrintGuides'
 import type { useFrameEditing } from './useFrameEditing'
 import type { useFrameSelection } from './useFrameSelection'
 import { useSessionState } from './useFrameSession'
-import type { useElementMove } from '../ElementMove'
+import type { useElementMove } from './useElementMove'
 
 /* a selected frame's outline, grips and popovers paint above every frame on
    the page (whose z-indexes are their ranks in the paint order), so a layer
@@ -172,6 +173,7 @@ export function FrameOverlays({
             </div>
           </div>
         )}
+        <FrameLandingOutlines frameId={frame.id} className={OUTLINE} />
         <PickedElements
           frame={frame}
           session={session}

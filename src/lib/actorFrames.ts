@@ -1,29 +1,16 @@
 import type { ActorEditPatch, EditAnswer, EditError, EditedFrame, FrameCommand, FramesEvent } from '../../actors/actor'
 import { ACTOR_EDIT_FIELDS, onlyFields } from '../../shared/actorEdits'
+import type { RouteAnswer } from '../../shared/api'
+import type { CanvasRole } from '../../shared/canvasRole'
 import type { Frame } from '../../shared/types'
+import { urlOf } from './apiUrl'
 import { getIdentity, tabId } from './identity'
 
 /**
- * canvas-actors: on a canvas whose frames live in its actor (one made by
- * an owner with the canvas-actors flag), frame edits go straight to the actor.
- * Nothing here runs on any other canvas.
- *
- * The actor writes the canvas: it runs the edit as the command the app API's save
- * runs and answers this browser with the frame as it committed it; the server
- * files it after the commit, and the room carries it to everyone. A
- * version-checked save goes to the actor too, and one the frame has moved past is
- * refused as the app API refuses it (`EditConflict`).
- *
- * Every edit carries one request id from first try to last. An edit whose answer
- * did not come (a timeout, a closed socket) may have been committed: it is sent
- * again under the same id, on a fresh socket, and then through the app API with
- * that id, again after `Retry-After` while the server answers 503 (src/lib/api.ts
- * `sendUnderRequestId`). The actor keeps the edits it committed by id, so a retry of
- * one is answered as committed and never written twice.
+ * A missing reply does not mean an edit failed. Reuse its request ID across retries and HTTP fallback to avoid
+ * committing twice.
  */
 
-/** Whether an edit can go to the actor: any of the fields it runs an edit with, version-checked
- *  or not; page moves and sign-off never. */
 export function actorTakes(patch: Partial<Frame>): patch is Partial<Frame> & ActorEditPatch {
   return onlyFields(patch, ACTOR_EDIT_FIELDS)
 }
@@ -49,18 +36,10 @@ class EditUnanswered extends Error {
   }
 }
 
-/** Send one frame's edit to the canvas's actor. Resolves with the frame once
- *  the actor has committed it; one frame's edits go one at a time, in order.
- *  Unanswered, it is sent again under its request id on a fresh socket; when
- *  the actor cannot take it, or still does not answer, `fallback` saves it (the
- *  app API) with that request id, in the same turn, so a later edit can never
- *  land before it and be overwritten. A conflict is no failure to fall back
- *  from: it rejects with `EditConflict`. The frame resolved with lacks its HTML
- *  only when the actor could not read it back.
- *
- *  `against` says which version of the frame it is only made on, if any. It is
- *  asked as the edit goes out, which can be long after it was made, and once:
- *  under its id it has to stay the same edit. */
+/**
+ * Serialize fallback with later edits to preserve write order. Evaluate the expected version at send time.
+ * EditConflict is a definitive refusal and must not trigger fallback.
+ */
 export function editOnActor(
   canvasId: string,
   frameId: string,
@@ -106,18 +85,16 @@ export function isOwnEdit(requestId: string): boolean {
   return ownRequests.has(requestId)
 }
 
-/** A socket on this canvas's actor from a fresh ticket (`query` steers what the server loads:
- *  the frame an edit is about to change, or `read=1`), with the role the ticket was given;
- *  shared by the edits here and the reads (src/lib/actorReads.ts). */
+/** Use a fresh ticket for each connection. */
 export async function openActorSocket(
   canvasId: string,
-  query: string,
+  purpose: { frameId: string } | { read: '1' },
   signal: AbortSignal,
-): Promise<{ socket: WebSocket; role?: string }> {
-  const ticket = `clientId=${encodeURIComponent(getIdentity().clientId)}&tab=${encodeURIComponent(tabId)}&${query}`
-  const response = await fetch(`/api/canvases/${encodeURIComponent(canvasId)}/actor?${ticket}`, { signal })
+): Promise<{ socket: WebSocket; role: CanvasRole }> {
+  const query = { clientId: getIdentity().clientId, tab: tabId, ...purpose }
+  const response = await fetch(urlOf('GET /api/canvases/:id/actor', { id: canvasId, query }), { signal })
   if (!response.ok) throw new Error(`Canvas actor unavailable (${response.status})`)
-  const { websocketUrl, role } = (await response.json()) as { websocketUrl: string; role?: string }
+  const { websocketUrl, role } = (await response.json()) as RouteAnswer<'GET /api/canvases/:id/actor'>
   signal.throwIfAborted()
   const socket = new WebSocket(websocketUrl)
   signal.addEventListener('abort', () => socket.close(), { once: true })
@@ -126,7 +103,7 @@ export async function openActorSocket(
     socket.onerror = () => reject(new Error('Could not reach the canvas'))
     signal.addEventListener('abort', () => reject(new Error('The canvas connection closed')), { once: true })
   })
-  return { socket, ...(role ? { role } : {}) }
+  return { socket, role }
 }
 
 /** A frame as an edit left it; its HTML missing only when the actor could not read it back. */
@@ -194,8 +171,6 @@ function send(
   })
 }
 
-/** The connection to this canvas's actor, opened on the first edit (its frame
- *  rides the ticket request, so the server reads that frame's page). */
 function connect(canvasId: string, frameId: string): Connection {
   if (connection?.canvasId === canvasId) return connection
   if (connection) drop(connection, new EditUnanswered('The canvas changed'))
@@ -213,7 +188,7 @@ function connect(canvasId: string, frameId: string): Connection {
 }
 
 async function open(canvasId: string, frameId: string, signal: AbortSignal): Promise<WebSocket> {
-  const { socket } = await openActorSocket(canvasId, `frameId=${encodeURIComponent(frameId)}`, signal)
+  const { socket } = await openActorSocket(canvasId, { frameId }, signal)
   return socket
 }
 

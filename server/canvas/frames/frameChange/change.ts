@@ -35,7 +35,7 @@ export interface FrameChange<Name extends JobName, Result> {
    *  and must be synchronous, so that nothing can come between that check and the write. */
   commit: (output: JobOutput<Name>, basis: Basis) => Result
   /** the frame or its canvas was deleted: there is nothing left to change */
-  gone: () => Result
+  gone: () => Result | Promise<Result>
   /** The job reads the frame alone, so a change to the canvas's components, tokens or fonts does not overtake it */
   frameAlone?: boolean
   /** `commit` writes nothing: also for a canvas whose actor does its writing */
@@ -100,8 +100,7 @@ function basisOf(canvasId: string, frameId: string | undefined): Basis | undefin
   const canvas = store.getCanvas(canvasId)
   const frame = frameId === undefined ? undefined : store.getFrame(frameId)
   if (!canvas || (frameId !== undefined && !frame)) return undefined
-  /* token edits change live objects, so what they were is kept as a copy */
-  return { canvas, frame, defs: [...(canvas.components ?? [])], supplies: structuredClone(canvasSupplies(canvas)) }
+  return { canvas, frame, defs: [...(canvas.components ?? [])], supplies: canvasSupplies(canvas) }
 }
 
 /** Remembers how things are now, and says later whether they still are. */

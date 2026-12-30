@@ -12,7 +12,8 @@ import {
 } from '../canvas/components/instanceInspection.ts'
 import { z } from 'zod'
 import { keyed } from '../../shared/schemaFields.ts'
-import { activeComponents, PROP_TYPES, USE_TAG, type ComponentDef } from '../../shared/components.ts'
+import { codeSchema, propSchema } from '../../shared/api/components.ts'
+import { activeComponents, USE_TAG, type ComponentDef } from '../../shared/components.ts'
 import type { Actor, Canvas, Frame } from '../../shared/types.ts'
 import type { ToolShape } from './agentToolShapes.ts'
 import {
@@ -44,34 +45,16 @@ import {
 import { optional, WorkBudgetError } from '../canvas/workBudget.ts'
 import { transaction } from '../db/writes/journal.ts'
 import { WriteRefusedError } from '../lib/writeRefusal.ts'
-import { readableSources, runCanvasWrite, type ComponentView } from '../canvas/canvasWrites.ts'
+import { readableSources, runCanvasWrite } from '../canvas/canvasWrites.ts'
+import type { ComponentView } from '../canvas/writeAnswers.ts'
 import { updateLibraryConsumers } from '../canvas/components/libraryUpdates.ts'
 import type { ComponentChange } from './changeChecks.ts'
 
 /**
  * The component tools every agent gets, over MCP (server/agents/mcp.ts) or in the server
  * (server/agents/resident.ts): one schema and one handler each, so the two cannot drift.
- * Spec: .context/specs/components.md.
+ * See .context/reference/component-model.md.
  */
-
-export const propSchema = z.object({
-  name: z.string().describe('Lowercase, it becomes an attribute: "label", "tone", "show-icon"'),
-  type: z.enum(PROP_TYPES).optional().describe('text (default), image, link, boolean, or enum with options'),
-  default: z.string().optional().describe('enum and boolean only; text-like defaults are the template content'),
-  options: z
-    .array(z.string())
-    .optional()
-    .describe('enum values. An enum sets data-<name> on the root, for CSS to key on'),
-  description: z.string().optional().describe('When to use it, in a line'),
-})
-
-export const codeSchema = z
-  .object({
-    path: z.string().max(500).optional().describe('Source file or package, e.g. "src/components/ui/button.tsx"'),
-    name: z.string().max(200).optional().describe('Export name, e.g. "Button"'),
-    snippet: z.string().max(4000).optional().describe('How it is used in code, or how props map to it'),
-  })
-  .describe('Where this lives in code, read by whoever implements a design that uses it')
 
 export interface ToolContext {
   canvas: Canvas
@@ -194,7 +177,7 @@ export const COMPONENT_TOOLS: ComponentTool[] = [
     async run({ query, libraries }, { canvas, readableCanvases }) {
       const others = libraries ? await readableCanvases() : []
       /* their components, read now; a canvas whose components could not be read is left out */
-      await store.loadOthers(
+      await store.content.loadOthers(
         others.map((other) => other.id),
         { tolerant: true },
       )
@@ -251,7 +234,7 @@ export const COMPONENT_TOOLS: ComponentTool[] = [
     shape: { component: COMPONENT_REF },
     async run({ component }, { canvas }) {
       /* its earlier revisions are listed with it */
-      await store.loadRevisions(canvas.id)
+      await store.revisions.load(canvas.id)
       const def = findComponent(canvas.id, String(component))
       if (!def) throw new ComponentError(`no component “${String(component)}” on this canvas`)
       return { data: componentDetail(canvas, def) }
@@ -779,12 +762,12 @@ export const COMPONENT_TOOLS: ComponentTool[] = [
     async run({ components, unpublish }, { canvas, actor, canRead, userId }) {
       const refs = Array.isArray(components) && components.length ? components.map(String) : undefined
       if (unpublish === true) {
-        const result = unpublishFromLibrary(canvas.id, refs, actor, userId)
+        const result = await unpublishFromLibrary(canvas.id, refs, actor, userId)
         return { data: { ok: true, unpublished: result.unpublished, is_library: result.library.library } }
       }
       /* who uses it and what this account may open, read before the publish */
       const usedBy = await readableConsumers(canvas, canRead)
-      const result = publishToLibrary(canvas.id, refs, actor, userId)
+      const result = await publishToLibrary(canvas.id, refs, actor, userId)
       const unpublished = result.library.changes.filter((entry) => entry.change !== 'unchanged')
       return {
         data: {
@@ -859,7 +842,7 @@ export async function runComponentTool(
      listing, the canvases using a library) loads them itself, leaving out one it cannot read */
   if (name === 'import_component' && typeof input.source_canvas_id === 'string') {
     try {
-      await store.loadOthers([input.source_canvas_id], { tolerant: false })
+      await store.content.loadOthers([input.source_canvas_id], { tolerant: false })
     } catch (error) {
       console.error('[components] a canvas a tool reads could not be read', name, error)
       return { ok: false, error: 'that canvas could not be read just now; try again in a moment' }

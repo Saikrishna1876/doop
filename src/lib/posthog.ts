@@ -21,6 +21,8 @@ import posthog from 'posthog-js/dist/module.no-external'
 import { installFrameReplay } from './frameReplay'
 import { desktopPlatform, isDesktopShell, shellVersion } from './shell'
 import { API_FAILURE_EVENT, onApiFailure } from './apiFailures'
+import { onConnectionReport } from './connectionWait'
+import { EDIT_FAILURE_EVENT, onEditFailure } from './editFailures'
 
 const key = import.meta.env.VITE_POSTHOG_KEY
 /* Default to the same-origin relay (server/index.ts); VITE_POSTHOG_HOST is an
@@ -76,6 +78,10 @@ if (!key) {
   /* An API call the server failed (src/lib/apiFailures.ts): callers catch it and show a notice,
      so this event is the only trace of it. It carries the session, so it links to the replay. */
   onApiFailure((failure) => posthog.capture(API_FAILURE_EVENT, { ...failure }))
+  /* An edit on a canvas that did not go through, whatever stopped it (src/lib/editFailures.ts) */
+  onEditFailure((failure) => posthog.capture(EDIT_FAILURE_EVENT, { ...failure }))
+  /* A canvas that waits long for its live connection (src/lib/connectionWait.ts) */
+  onConnectionReport((event, report) => posthog.capture(event, { ...report }))
 
   /* The desktop shell marks every page it loads (src/lib/shell.ts). Register
      the shell version and platform as super properties so every event and

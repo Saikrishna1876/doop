@@ -14,7 +14,7 @@ import { WORKER_THRESHOLD } from './frameThread.ts'
 import { writtenFrames } from './writeOut.ts'
 
 /**
- * The frames of a copied page or canvas (`store.copyPage`, `store.duplicateCanvas`).
+ * The frames of a copied page or canvas (server/canvas/canvasCopies.ts).
  *
  * A few small frames are copied as memory has them, and stay in memory. More than that is stored
  * and let go of: the copy's frames are out of memory from the start, like any page nobody has
@@ -44,7 +44,7 @@ function isSmallCopy(frames: readonly Frame[]): boolean {
 
 /** Copied frames as the request that made them is answered: a few small ones whole, more than that by
  *  their fields alone. The browser reads the page when it shows it. */
-export function answeredCopies(frames: readonly Frame[]): readonly WireFrame[] {
+export function answeredCopies(frames: Frame[]): WireFrame[] {
   return frames.every(htmlLoaded) && isSmallCopy(frames) ? frames : frames.map(frameMeta)
 }
 

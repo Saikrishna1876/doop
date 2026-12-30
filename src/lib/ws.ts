@@ -2,6 +2,7 @@ import type { ClientMessage, Frame, ServerMessage, WireFrame } from '../../share
 import { isPeerViewport } from '../../shared/viewport'
 import { roleAllows } from '../../shared/canvasRole'
 import { canvasPages, framePageId } from '../../shared/pages'
+import { waitForRoom } from './connectionWait'
 import { getIdentity } from './identity'
 import { editorOpeningSearch, editorSession } from './editorSession'
 import { frameHtmlReady, pageHtmlReady } from './pages'
@@ -33,6 +34,12 @@ let joinedAsGuest = false
 let retryTimer: number | null = null
 const FIRST_RETRY_MS = 1200
 let retryWindow = FIRST_RETRY_MS
+/* the wait for the room's `init`, over every try: none once it came */
+let wait: ReturnType<typeof waitForRoom> | undefined
+function endWait(answered = false) {
+  wait?.over(answered)
+  wait = undefined
+}
 /* the server build this page first connected under; survives reconnects */
 let loadedBuild: string | null = null
 /* the socket has had its `init`: pages may be asked for on it */
@@ -46,8 +53,7 @@ const shownFrames = new Map<number, readonly string[]>()
 let showCount = 0
 /* the shown pages last told to the room (`pages:shown`) on this socket */
 let announcedShown: string | null = null
-/* canvases whose actor could not be read this visit: joined without `actorReads`, so the room
-   sends their frames' HTML (src/lib/actorReads.ts) */
+/* After actor reads fail, rejoin with room-supplied HTML for the rest of this visit. */
 const actorReadsOff = new Set<string>()
 /* the actor cannot be read: join again, and the room sends the HTML */
 onActorReadsFailed((canvasId) => {
@@ -70,8 +76,8 @@ export function connect(canvasId: string, guest = false) {
   retryWindow = FIRST_RETRY_MS
   currentCanvasId = canvasId
   joinedAsGuest = guest
-  /* a fresh attempt for a (possibly different) id — any not-found from a
-     previous canvas must not leak into this one */
+  endWait()
+  wait = waitForRoom({ canvas_id: canvasId, guest, reconnect: false })
   useStore.getState().setCanvasNotFound(false)
   open()
 }
@@ -86,6 +92,7 @@ export function disconnect() {
   stopViews()
   stopActorReads()
   cancelRetry()
+  endWait()
   socket?.close()
   socket = null
 }
@@ -99,10 +106,12 @@ function open() {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws'
   const s = new WebSocket(`${proto}://${location.host}/ws`)
   socket = s
+  wait?.trying()
   const canvasId = currentCanvasId
 
   s.onopen = () => {
     if (socket !== s) return
+    wait?.opened()
     const { clientId, name } = getIdentity()
     joined = false
     announcedShown = null
@@ -141,9 +150,9 @@ function open() {
     if (socket !== s) return
     stopViews()
     useStore.getState().setConnected(false)
+    /* a refusal (4401, 4403, 4404) is an answer too */
+    if (ev.code >= 4400) endWait()
     if (joinedAsGuest && (ev.code === 4401 || ev.code === 4403)) {
-      /* a guest may not look (any more): App swaps in the sign-in form at
-         this same URL, rather than reloading into the same refusal */
       currentCanvasId = null
       useStore.getState().setSignInRequired(true)
       return
@@ -161,14 +170,14 @@ function open() {
       return
     }
     if (ev.code === 4404) {
-      /* no such canvas — a typo'd id, or one that was just deleted. Stop
-         retrying (there is nothing to reconnect to) and let CanvasPage show
-         a not-found screen instead of an unresponsive, empty canvas UI. */
+      /* A missing canvas is terminal. Retrying would leave the editor stuck. */
       currentCanvasId = null
       useStore.getState().setCanvasNotFound(true)
       return
     }
     if (currentCanvasId) {
+      wait ??= waitForRoom({ canvas_id: currentCanvasId, guest: joinedAsGuest, reconnect: true })
+      wait.closed(ev.code)
       /* A restart disconnects all editors at once. Spread out their joins,
          even on the first retry, and back off until a room actually answers. */
       const delay = retryWindow * (0.5 + Math.random() / 2)
@@ -181,8 +190,6 @@ function open() {
   }
 }
 
-/** What the join names for the server to send whole: the page shown, on a
- *  rejoin, else the linked or remembered page, as in the store's `setCanvas`. */
 function openingPage(canvasId: string): { pageId?: string; frameId?: string } {
   const s = useStore.getState()
   if (s.canvas?.id === canvasId && s.activePageId) return { pageId: s.activePageId }
@@ -202,8 +209,6 @@ function requestPage(pageId: string) {
   sendWs({ type: 'page:load', pageId })
 }
 
-/** The pages on screen: the editor's page, and the pages of the frames shown
- *  elsewhere (`showFrames`). The room keeps their HTML in memory. */
 function shownPageIds(): string[] {
   const { canvas, activePageId } = useStore.getState()
   if (!canvas) return []
@@ -241,10 +246,7 @@ useStore.subscribe((state, previous) => {
     requestWantedPages()
 })
 
-/** Keep these frames' pages here and current while they are on screen outside
- *  the editor's page (a prototype's screens): asked for whenever they are not
- *  here, again after a failed read, and kept in the room's memory. Returns the
- *  function that takes them off screen. */
+/** Keep off-page frames such as prototype screens loaded until the caller releases them. */
 export function showFrames(frameIds: readonly string[]): () => void {
   const id = ++showCount
   shownFrames.set(id, frameIds)
@@ -255,17 +257,12 @@ export function showFrames(frameIds: readonly string[]): () => void {
   }
 }
 
-/** Resolve once every one of these pages has its frames' HTML here, asking
- *  the room for the ones that do not; rejects if the room does not answer in
- *  time. For work on frames that may be on a page this browser has not
- *  opened: an export, an undo. */
+/** Page metadata alone is insufficient for operations such as export. */
 export function loadPages(pageIds: readonly string[]): Promise<void> {
   return waitForPages(() => pageIds)
 }
 
-/** `loadPages` for the pages these frames are on, followed as they move: it
- *  resolves once each frame's current page is here, and rejects if one is
- *  deleted or the canvas changes meanwhile. A frame not on the canvas is left out. */
+/** Follow frames across page moves while waiting. Reject if a tracked frame disappears or the canvas changes. */
 export function loadFramePages(frameIds: readonly string[]): Promise<void> {
   const { canvas } = useStore.getState()
   if (!canvas) return Promise.resolve()
@@ -297,9 +294,6 @@ export function rereadFrame(frameId: string) {
   if (frame) setPageStale(framePageId(canvas, frame))
 }
 
-/** Wait until the pages `wanted` names (asked again on every store change)
- *  are all here, asking the room for them meanwhile; an Error from `wanted`
- *  ends the wait with it. */
 function waitForPages(wanted: () => readonly string[] | Error, only?: readonly string[]): Promise<void> {
   let held: readonly string[] = []
   const hold = (pageIds: readonly string[]) => {
@@ -355,9 +349,7 @@ function renderRevOf(def: { rev: number; renderRev?: number }): number {
   return def.renderRev ?? def.rev
 }
 
-/** A frame from the room, or from an answer that leaves its HTML out: with its HTML as it always was;
- *  without it, for a browser that reads frames from the canvas's actor, its fields alone, keeping the
- *  HTML held here. */
+/** Metadata-only updates must preserve the HTML already held here. */
 export function upsertRoomFrame(frame: WireFrame, clientId?: string) {
   if (views && frame.html === undefined) return views.roomFrame(frame, clientId)
   const s = useStore.getState()
@@ -373,9 +365,8 @@ function handle(msg: ServerMessage) {
   switch (msg.type) {
     case 'init':
       retryWindow = FIRST_RETRY_MS
-      /* a reconnect that lands on a different build means this page is
-         running a stale bundle — offer a reload instead of forcing one,
-         so in-progress work is never yanked away */
+      endWait(true)
+      /* Offer a reload on a build change. Forcing it could lose in-progress work. */
       if (msg.serverBuild !== 'dev') {
         if (loadedBuild === null) loadedBuild = msg.serverBuild
         else if (loadedBuild !== msg.serverBuild) s.setUpdateReady(true)
@@ -386,7 +377,12 @@ function handle(msg: ServerMessage) {
         if (msg.frameViews?.mode === 'source' && msg.frameViews.version === 1) {
           stopActorReads()
           const id = msg.canvas.id
-          views = startViewportReads(id, { pages: awaited, shown: shownFrames }, () => {
+          const demand = {
+            pages: awaited,
+            shown: shownFrames,
+            fromActor: !joinedAsGuest && msg.canvas.frameStore === 'actor',
+          }
+          views = startViewportReads(id, demand, () => {
             viewReadsOff.add(id)
             stopViews()
             if (currentCanvasId === id) socket?.close()
@@ -437,8 +433,6 @@ function handle(msg: ServerMessage) {
           /* a server from before page loading sends every page whole */
           s.setCanvas(msg.canvas, msg.loadedPageIds ?? canvasPages(msg.canvas).map((page) => page.id))
         }
-        /* drops a tool the role does not allow, e.g. on a rejoin after the
-         owner turned the link to view-only */
         s.setRole(msg.canvas.role ?? 'edit', msg.canvas.approver ?? true)
         /* someone who cannot edit came to look: they start on the Hand tool,
          the way Figma opens a file for a viewer. A reconnect keeps their pick. */

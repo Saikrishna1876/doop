@@ -106,24 +106,30 @@ page: [INDEX.md](INDEX.md).
   from write to write, up to 16M characters, while the frame's row and the definitions stand), refuses a write that would derive a main from
   a frame it cannot render whole (`UnrenderableFrameError`), and on `committed()` drops what the actor holds
   of exactly the definitions it wrote (a rolled-back write leaves them). Fonts and tokens are not the pipeline's: a caller passes what
-  else a write does as `prepareStoredWrite`'s `finish`. `dryRun(command, settings)` runs a command of the canvas write entry in a transaction
+  else a write does as `prepareFrameDocument`'s `finish`.
+
+  **Dry runs.** `dryRun(command, settings)` runs a command of the canvas write entry in a transaction
   it rolls back and answers what it would have committed (the frame's fields, its HTML as held and at rest, the
   definitions saved, issues) or why it would write nothing (`refusal`: missing frame or page, an id already held
   on create (`exists`), conflict, inline data as the raw finding for the server to word, an edit not found,
-  ambiguous or only in supplied blocks), the documents only while they fit an answer. Today the frame HTML
+  ambiguous or only in supplied blocks), the documents only while they fit an answer.
+
+  **Frame HTML and token commands.** Today the frame HTML
   commands (`create-frame` with the id the server minted, `write-frame`, `edit-frame-html`, `edit-element`), run by
   `runFrameCommand` (`shared/frameCommands.ts`) over `ActorCommandStore` (`actors/actorCommandStore.ts`: the
   write store plus frames' fields, its own tokens and themes, and what `settings` carries: the library fonts
   and the canvas's page ids, the first being where a frame with no page is; `server/canvas/actor/actorDryRun.ts`
   `dryRunSettingsFor` builds them), and the design token commands (`create-tokens`, `set-tokens`,
   `set-token-themes`), run by `runTokenCommand` (`shared/tokenCommands.ts`) over `ActorTokenStore`
-  (`actors/actorTokenStore.ts`: the tokens and themes the actor keeps, kept by the server store's rules and
-  written to their rows, and every frame a rename or a change of what the canvas supplies restyles, all in the
+  (`actors/actorTokenStore.ts`: the tokens and themes the command leaves, written to the rows that differ, and every
+  frame a rename or a change of what the canvas supplies restyles, all in the
   one call on its parse budget: only frames whose stored text could change are rendered (`mayRestyle`, never
   narrower than the rule), read as the server's memory holds them, a lost reference as its placeholder),
   answering `kind: 'tokens'` (results, tokens and themes after, the restyled frames; everything counted against
   `RENDERED_ANSWER_CHARS`, documents left out first, then frames, `omitted`) or a refused theme list
-  (`refusal: themes`). The commands beyond a frame's HTML (`frame-meta`, `restack-frames`, `set-approval`,
+  (`refusal: themes`).
+
+  **Frame metadata commands.** The commands beyond a frame's HTML (`frame-meta`, `restack-frames`, `set-approval`,
   `agent-approval`, `delete-frame`, `restore-version`, `stamp-element-id`, `stamp-element-ids`) run by
   `runFrameMetaCommand` (`shared/frameMetaCommands.ts`) over `ActorCommandStore` and answer `kind: 'frames'`
   (`DryRunFramesAnswer`: the frames written, a deletion, the HTML of a restore or a stamp, mains a deletion
@@ -136,7 +142,9 @@ page: [INDEX.md](INDEX.md).
   write (the boot backfill sends a frame's comments in writes of that size); in the actor its parses go through
   the engine's host parsers (`StampParsers`), so it is charged to the command's parse budget, while the server's
   stamps keep parsing off the work budget; a restored version is rendered on the command's budget too. Their
-  refusals are kinds the server words (`frameMetaError` in `server/canvas/pageTools.ts` for a metadata patch). The
+  refusals are kinds the server words (`frameMetaError` in `server/canvas/pageTools.ts` for a metadata patch).
+
+  **Component commands.** The
   component commands (`create-component` from markup or an element, `create-components`,
   `update-component`, `delete-component`, `restore-component`, `restore-component-version`,
   `insert-instance`, `change-instances`) run by
@@ -153,7 +161,9 @@ page: [INDEX.md](INDEX.md).
   `seed` the server's entry mints for each command, from which both hosts draw element ids and part keys in
   order, `withIdStream` in `shared/elementId.ts`; the local host takes them too and mints the rest as before; an
   id given that a frame or component has already refuses the command), the Components page in the settings
-  (`componentsPage`). The workspace library (plan section 4, "server resolves, actor applies";
+  (`componentsPage`).
+
+  **Workspace library.** The workspace library ("server resolves, actor applies";
   `shared/libraryCommands.ts`, whose rules the server's own adoption, pulls, copies and token carry run too:
   `adoptionOf`, `relinked`, `pullLinked`, `importDependencies`, `libraryTokensMissing`): a frame, meta or component
   command whose pipeline meets a name the canvas lacks (`missingComponent` in `ActorCommandStore`) answers
@@ -170,14 +180,18 @@ page: [INDEX.md](INDEX.md).
   the canvas's own checked inside, as the server's `unknown_component` issue), then creates the tokens they name
   (`actors/actorLibraryTokens.ts`, the create-tokens batch, as the server's carry after such a write lands; the
   frames it restyles are written by the command, so `wroteFrames` and the answer show them as left), and answers
-  `library: { adopted, carried, restyled }`. The library commands (`import-component`, `sync-component`,
+  `library: { adopted, carried, restyled }`.
+
+  The library commands (`import-component`, `sync-component`,
   `sync-library-updates`, `pull-library`, `carry-library-tokens`) read other canvases, so
   `libraryDryRunCommand` attaches what they read (the publication, each linked definition's latest one as
   `origins`, a copy's source definitions with their stylesheets as this canvas takes them, only where the caller
   may read them) and throws the server's refusals before anything is sent; they run by `runLibraryCommand` over
   `ActorComponentStore` and answer `kind: 'components'`. Views, reuse notes and
   activity stay the server's.
-  The stream commands (`append-frame-html`, `settle-stream`, `close-stream`) run by `runStreamCommand`
+
+  **Stream commands.** The stream commands (`append-frame-html`, `settle-stream`, `close-stream`) run by
+  `runStreamCommand`
   (`shared/streamCommands.ts`) over `ActorStreamStore` (`actors/actorStreamStore.ts`) and answer `kind: 'stream'`
   (the frame, its documents, the stream after it, `applied: false` for a stream not the one found idle). A
   stream's state (`StreamRecord`: writer, escaped latch, `base`, `tail`, carried issues, renames waiting for the
@@ -191,23 +205,31 @@ page: [INDEX.md](INDEX.md).
   `edit-frame-html`, a component command's frame writes; `restore-version` before it writes) closes the frame's stream as the server's
   `finishStream` does (`FrameCommandStore.closeStream`). The server runs the same rules (`chunkWrite`, `chunkInlineData`,
   `streamClosing`, `settlingWrite`, `deferRename`) over its in-memory streams (`memoryStreams` in `server/canvas/actions/playback.ts`,
-  `streamHost` in `server/canvas/actions/streams.ts`); a token restyle in either host defers a frame being streamed into. A command or
+  `streamHost` in `server/canvas/actions/streams.ts`); a token restyle in either host defers a frame being streamed into.
+
+  **Checks.** A command or
   settings not of their shape (`checkDryRun` in
   `actors/actorCommandStore.ts`: `checkCommandObject` first, then `checkTokenCommand`, `checkLibraryCommand`, or
   `checkComponentCommand`, `checkStreamCommand`, `checkFrameMetaCommand` or `checkFrameHtmlCommand` with
   `checkLibraryFields`, and `checkCommandSettings`) and a parse budget
   overrun reject the call. `run` runs the same code and commits it ([actor-writes.md](actor-writes.md)); `dryRun`
-  itself is called by tests only. Ids: the server mints a new frame's id, a component command's ids and an id
+  itself is called by tests only.
+
+  Ids: the server mints a new frame's id, a component command's ids and an id
   seed into the command (`withMintedIds` in `server/canvas/actor/actorDryRun.ts`), and the actor draws element ids and part
   keys from that seed (`DryRunSettings.seed`), so a repeat of the command mints the same ids. Only what the
   command itself mints draws from it: reading a stored frame and working out its stored form (`wakingHtml`,
   `readStored`, `restingHtml`) never draw from an open stream (`withoutIdStream`); a restore's read of its
   version is the one opt-in (`ReadIds.ownIds`), on both hosts. The engine never draws for a nested instance:
-  its id is derived from its owner's and its part key, or its place among the owner's keyless uses. Parity tests: `tests/actorWriteStore.test.ts`,
+  its id is derived from its owner's and its part key, or its place among the owner's keyless uses.
+
+  Parity tests: `tests/actorWriteStore.test.ts`,
   `tests/actorCommands.test.ts`, `tests/actorTokenCommands.test.ts`, `tests/actorFrameMetaCommands.test.ts`,
   `tests/actorComponentCommands.test.ts`, `tests/actorStreamCommands.test.ts` and `tests/actorLibraryCommands.test.ts` in
   process on Node's SQLite with the actor's schema,
-  `tests/actorPreparedWrite.test.ts` in the local runtime. A type an actor operation takes or answers must be
+  `tests/actorPreparedWrite.test.ts` in the local runtime.
+
+  **Types.** A type an actor operation takes or answers must be
   declared in `actors/actor.ts` itself (the actor compiler's declaration pass does not follow imports under the
   project's tsconfig: `actors:generate` refuses it as an "unbundled public type dependency"), so the server and the
   browser import those types from there, with `import type` (the one edge into `actors/` the layer rule allows,
@@ -229,12 +251,12 @@ page: [INDEX.md](INDEX.md).
   revisions in reads of at most 4M characters), shared by concurrent calls and kept until the canvas leaves memory, and fails
   when the canvas's own actor does not answer. With it come the canvases reading it reaches into
   (`contentReachOf`: the canvases its linked components came from and its workspace's libraries, not the
-  canvases using a library), through `store.loadOthers(ids, { tolerant })`, the one way other canvases'
+  canvases using a library), through `store.content.loadOthers(ids, { tolerant })`, the one way other canvases'
   content is brought into memory: tolerant, a canvas whose actor is away is logged, left asleep and left out
   (`store.componentsIfLoaded` / `tokensIfLoaded` answer nothing for it, which is how `librariesForCanvas`,
   `libraryConsumers`, `libraryOrigin` and `carryLibraryTokens` read another canvas), and asked again by the
   next call. A canvas loaded with its reach is remembered (`reachLoaded`), so `loadContent` works nothing out
-  for it until `store.reachChanged` (a component linked from another canvas, a publish or withdrawal, a
+  for it until `store.content.reachChanged` (a component linked from another canvas, a publish or withdrawal, a
   workspace move). `loadPages` awaits `loadContent` before any
   frame is woken, as do `loadForFrames` / `loadForPage`, `renderableFrame`, the REST middleware for every
   canvas, frame and comment route (the HTML-free ones load content alone) and the room join. What reads
@@ -273,7 +295,7 @@ page: [INDEX.md](INDEX.md).
   named), falling back to the app API in the same per-frame
   queue. Boot reads no actor canvas, and an idle one leaves memory whole like any other canvas
   ([frame-storage.md](frame-storage.md), Canvases in memory), once its feeder is done. The actor checks a
-  socket's access version on open and on each command. Every access change (`store.setLinkAccess`, `removeMember`, `setWorkspace`, `deleteWorkspace`,
+  socket's access version on open and on each command. Every access change (`server/canvas/canvasSharing.ts`: `setLinkAccess`, `removeMember`, `setWorkspace`, `deleteWorkspace`,
   `workspaces.removeMember`, a ban or account deletion through the auth hooks) calls `revokeActorAccess` after
   commit, retried until the actor confirms, loaded or not (a socket can outlive its canvas's time in memory): a
   canvas not known in memory to be on an actor is looked up by its row (`frame_store`, one query for all the

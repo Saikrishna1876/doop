@@ -7,8 +7,8 @@ page: [INDEX.md](INDEX.md).
 ## `run`
 
 - The actor is the only writer of its canvas: it is filled once by `seed` and written only by commands
-  (`run`) and browsers' edits (step 5b, below). The actor commits the canvas write
-  entry's commands itself: `run(command, settings, { requestId })` (step 5a of the plan) runs the very
+  (`run`) and browsers' edits (below). The actor commits the canvas write
+  entry's commands itself: `run(command, settings, { requestId })` runs the very
   code `dryRun` runs and commits it in one transaction (an answer that is not `ok`, `needs` included, commits
   nothing; a rejection neither). Its request id is kept in `write_requests` in that transaction, with the answer
   slimmed of its documents (HTML, definitions, HTML replaced, a library carry's restyled frames), so the window of kept ids stays wide; a repeat
@@ -35,7 +35,9 @@ page: [INDEX.md](INDEX.md).
   under the same request id. `run` and `renderedFrames` time out after 30 s. The server retries transient failures,
   including the runtime's `outcome_unknown` for a lost response body, under the same id. An actor refusal ends the request
   without a local write. Once the feeder applies the commit, the server reads the answer from memory as the local
-  host does. `deliver` keeps every revision once and in order: one at or below what memory holds is in already, one
+  host does.
+
+  **Order.** `deliver` keeps every revision once and in order: one at or below what memory holds is in already, one
   ahead of a missing revision waits for it, and a gap that does not fill (2 s) reads the canvas again from the
   actor (`recover`: its index, then every frame memory lacks or holds at another version); so does a call that
   failed every attempt or a commit that could not be applied, since the actor may have kept it, and a commit
@@ -46,31 +48,38 @@ page: [INDEX.md](INDEX.md).
   backoff (`feederLimits`: 250 ms to 30 s); its own waiters, and a commit that could not be applied, are rejected at
   once (`ActorBehindError`: the actor committed, the server's copy is behind), every other waiter after five failures
   in a row, and the lane keeps trying on its timer and the next commit. A command's
-  `committed-write` event backs up its reply (applied only when the reply has not come), a browser's edit (step
-  5b) comes the same way. The feeder (`applyCommitted`) runs detached, in an operation of its own, so a caller that
+  `committed-write` event backs up its reply (applied only when the reply has not come), a browser's edit
+  comes the same way. The feeder (`applyCommitted`) runs detached, in an operation of its own, so a caller that
   throws afterwards undoes nothing the actor kept; a revision counts as applied once it committed.
-  A command is sent once the commits on their way on its canvas are over (`lastCommit`), and refused as not saved when
+
+  **Before sending.** A command is sent once the commits on their way on its canvas are over (`lastCommit`), and refused
+  as not saved when
   what it was built on is undone (`mustHold`): the actor would keep a frame on a page Postgres did not take, out of reach
   for good. An agent's redesign is refused then, too, when somebody has begun to type in the frame. Nothing may wait
   between these checks and the sending.
-  The actor has the change, so that operation stands, and so does the one that asked for the write, from before it is
+
+  **After the actor committed.** The actor has the change, so that operation stands, and so does the one that asked for
+  the write, from before it is
   sent (`stand` in [canvas-writes.md](canvas-writes.md)): when Postgres does not take their rows (the activity line, the canvas's own
   row), the write is answered as done and they are stored later. An element's id (`stamp-element-id`) is made for a
   comment by the way, so the operation that asks for it does not stand: a comment whose row is refused is answered as not
   saved, and sending it again finds the id. For a link to an element, or a text that somebody opens, the id is all that
   was asked for, and the route keeps it once it is stored (`keep()`). A commit that cannot be applied to memory has the
-  canvas read again from the actor (its activity line, and the version a browser's edit replaced, are lost). Each
-  frame goes through the action that files it locally, with `adopted` (`createFrame` with `store.adoptFrame`, `updateFrame`,
-  `deleteFrame` without releasing mains, `setFrameApproval`, `adoptAnnotation`), so versions (the replaced HTML from
-  memory, else the answer's), activity, room messages and the withdrawn sign-off are filed as for a local write; a
-  frame whose HTML is not in memory takes its fields only (`adoptUnloadedFrame`, the version from the effect, the
-  room told its fields and the activity line `updateFrame` would say). Sign-off is taken as the actor committed it
-  with every other field. A new frame whose document cannot be read is asked for once more, then made without HTML
-  (`createFrame`'s `unloaded`: the room told its fields alone, never a blank design); frames the feeder makes or
+  canvas read again from the actor (its activity line, and the version a browser's edit replaced, are lost).
+
+  **Filing frames.** Each frame is filed by the function that files a local write
+  (`server/canvas/actions/frameFiling.ts`: `fileNewFrame`,
+  `fileFrame`, `fileDeletion`), every field as the actor committed it, sign-off included, so versions (the replaced HTML
+  from memory, else the answer's), activity and room messages are those of a local write; a frame whose HTML is not in
+  memory takes its fields only (`isUnread`: the version from the effect, the room told its fields and the activity line
+  of a design change). A new frame whose document cannot be read is asked for once more, then made without HTML (the
+  room told its fields alone, never a blank design); frames the feeder makes or
   deletes are filed under their canvas, so their writes route to its actor (`noteActorFrame`). A saved definition keeps its earlier revisions: the answer's,
   else memory's with the revision it replaced added. A page read of an actor canvas is a plain load
   (`readActorFrames` keeps nothing as last confirmed and takes nothing in).
-  Documents an answer does not carry are read with `renderedFrames` to the end (`remaining`); a frame it could not
+
+  **Documents and rendering.** Documents an answer does not carry are read with `renderedFrames` to the end
+  (`remaining`); a frame it could not
   render whole (`failed`, `lost`) keeps what memory held. Definitions a commit saved come into memory and the loaded
   frames using them are rendered again, memory only (`rerenderFromActor`).
   The feeder prepares batches of at least 32,768 UTF-16 code units across the affected frames, or with a
@@ -81,36 +90,52 @@ page: [INDEX.md](INDEX.md).
   turns use this same worker. Reads on open and page load share two page workers with local canvases,
   with a 30 s deadline per frame including queue time. Both paths discard stale results. Local propagation
   has a separate worker. Workers exit after a minute idle.
-  An actor canvas's follower takes nothing in. The store refuses any other write of an actor canvas's frames, components or tokens
+
+  **Commands.** An actor canvas's follower takes nothing in. The store refuses any other write of an actor canvas's
+  frames, components or tokens
   (`requireFeeder`, `ActorCacheWriteError`), and persistence keeps only its rows (nothing is saved to the actor). Every command of the entry runs on an actor canvas
-  (`server/canvas/actor/actorHostCommands.ts`: each command as `run` takes it, how it is filed, the local host's answer read from
-  memory after, a refusal answered or thrown as locally: `ComponentError`, `TokenThemesError`, the inline-data
-  wording). Tokens: the answer's tokens and themes are taken whole (`store.adoptTokens`), a rename's rewritten frames
-  filed as annotations (`adoptAnnotation`), and the room and feed told as `announceTokens` tells them. Components and
+  (`server/canvas/actor/actorHostCommands.ts`: each command as `run` takes it, how it is filed, and what the actor came to in the
+  form the local host's function gives it, from which `server/canvas/writeAnswers.ts` makes the caller's answer or refusal
+  for both).
+
+  Tokens: the answer's tokens and themes are taken whole (`store.setTokens`), a rename's rewritten frames
+  filed as annotations, and the room and feed told by the same `announceTokens`.
+
+  Components and
   the library: a page the command added (a Components page) goes in first, saved definitions are told to the room
   before the frames of a frame write and after those of a component command, what was taken up from a library is
   said first and the tokens carried for it read from the actor's `content()` and said after; the actor's own
   activity lines, then the loaded frames using a changed definition rendered again in memory (with the queue's
   "updated … in N frames" line). Library commands carry their `libraryDryRunCommand` attachment and resend on
-  `needs`. Streams: the actor's `streams` row is the stream; the command goes without the server's copy (`stream`
-  and the settings' `streams` left out), and each step is filed by `actions.adoptStreamWrite` as `appendFrameHtml`,
-  `settleStream` and `closeStream` file theirs (history by burst, the room shown each chunk healed, the badge, task
-  and activity lines), keeping a server copy of the stream as the actor left it, which the idle clock, the
+  `needs`.
+
+  Streams: the actor's `streams` row is the stream; the command goes without the server's copy (`stream`
+  and the settings' `streams` left out), and each step is filed by `actions.adoptStreamWrite` as the server's
+  own steps are (history by burst, the room shown each chunk healed, the badge, task and activity lines), keeping a server copy of the stream as the actor left it, which the idle clock, the
   server's, and `isFrameStreaming` read; `finishStream` on an actor canvas only drops that copy and tells
-  the room. A version restore reads its version (`persist.getFrameVersion`) and is filed by
+  the room. A restart loses these copies, so the clock never comes to a stream left open in the actor: the frame's
+  next write closes it, an agent's once it is abandoned ([canvas-writes.md](canvas-writes.md)). A version restore
+  reads its version (`persist.getFrameVersion`) and is filed by
   `adoptRestoredVersion`; the batch stamp sends server-minted ids. A frame stored again in another form at the same
-  version (a deleted component's instances written out) is not filed. The server's own on an actor canvas: a
+  version (a deleted component's instances written out) is not filed.
+
+  The server's own on an actor canvas: a
   propagation turn renders memory again (`rerenderFromActor`, nothing sent to the actor), a detach turn is sent on
   as one `change-instances` whose `detachComponents` cuts every instance of those components loose by component
   (`detachAllOf` in shared/componentCommands.ts, the local turn's own: an instance with no id, or sharing one, goes
   too; a refusal is nothing done), and queueing every instance's detach writes nothing; a propagation turn skips
-  deleted components and queues the frames of a main built from what changed. A commit without its answer (a repeat,
+  deleted components and queues the frames of a main built from what changed.
+
+  A commit without its answer (a repeat,
   an event standing in for a lost reply, a re-read) reads the actor's content index (`content`, then `componentsOf`
   and `revisionsOf` for each definition memory holds at another version) and takes in definitions, tokens and themes;
   any commit adds a page a frame it made sits on that memory lacks (a Components page, so named, unless the page is a
   page copy's, below; the page list is the server's row, and a canvas at its most pages takes it as the local host
-  would). A page copy (`copy-page`, from `actions.duplicatePage`, which runs a canvas's copies one after another on
-  either host and loads the source page first) has two owners: the server plans it (`store.planPageCopy`: the page and its name, an id per copied
+  would).
+
+  **Page copies.** A page copy (`copy-page`, from `actions.duplicatePage`, which runs a canvas's copies one after
+  another on
+  either host and loads the source page first) has two owners: the server plans it (`planPageCopy`, `server/canvas/canvasCopies.ts`: the page and its name, an id per copied
   frame, the guides, the page and guide limits) and sends the actor `copy-frames`, which copies every frame as it is
   stored under its new id in the one commit (`copyFrames` in `shared/frameMetaCommands.ts`: links between the copies
   remapped, no sign-off, the source's place in the stack; a source that is gone or an id that is taken refuses the
@@ -125,13 +150,20 @@ page: [INDEX.md](INDEX.md).
   after its source, named against the list as it then is, its guides within the limit, one "duplicated page" line and
   no "created frame" lines), whichever way the commit arrives: the reply, its event, or a re-read after a lost reply
   (the plan is kept ten minutes for that). A page with no frames is the server's alone and is not sent. The page list
-  is saved with the feeder's operation, after the actor's commit, as every effect is. Tests: `tests/actorPageCopy.test.ts`. An
+  is saved with the feeder's operation, after the actor's commit, as every effect is. Tests: `tests/actorPageCopy.test.ts`.
+
+  An
   answer that carried a library's tokens carries the canvas's tokens too (`DryRunLibraryEffects.tokens`). The actor's
   parse-budget refusals reach callers as `WorkBudgetError` with the server's wording (`budgetRefusal`: a 422 over
   REST). A restore answers the document the actor replaced, and who wrote it is asked once the actor answered. A
-  settle or close the actor did not apply leaves the stream open. Known difference, left as it is: the
+  settle or close the actor did not apply leaves the stream open.
+
+  Known difference, left as it is: the
   local host makes a component's main in two writes, so it says one more "updated the design of …" line and sends one
-  more `frame:updated` than the actor, which makes it in one. Tests seed an actor from memory (`tests/support/actorSeed.ts`). Tests: `tests/actorHost.test.ts` (the runtime: each command on a local
+  more `frame:updated` than the actor, which makes it in one.
+
+  Tests seed an actor from memory (`tests/support/actorSeed.ts`). Tests: `tests/actorHost.test.ts` (the runtime: each
+  command on a local
   and an actor canvas, the same answers, frames, definitions, tokens, themes, rows, versions, activity and room
   messages, the actor holding what memory holds, for every family: tokens with a rename and themes, components with
   propagation and detaching, a library round trip, a stream with its done and an idle settle, a
@@ -140,7 +172,7 @@ page: [INDEX.md](INDEX.md).
 
 ## Browser edits while the actor writes
 
-- Browser edits while the actor is the writer (step 5b): the browser still writes straight to the actor's socket,
+- Browser edits while the actor is the writer: the browser still writes straight to the actor's socket,
   and the server is out of its path. The actor runs the `edit` as the `write-frame` command the app API's save
   runs (`editAsCommand`, the code `run` runs, one transaction), the patch being `shared/actorEdits.ts`'s
   `ACTOR_EDIT_FIELDS` (the raw edit's fields and a rotation, normalised as the route does, null straightening; a page
@@ -156,8 +188,8 @@ page: [INDEX.md](INDEX.md).
   last, kept with the commit and its event in `browser_edits` (apart from `write_requests`; 500, a day): an edit
   whose answer was lost (a timeout, a closed socket) is sent again under it on a fresh socket, then through the app
   API with `requestId` (the app API alone once the page is left, when no socket opens any more), which on an actor canvas hands it to the actor (`CanvasActor.browserEdit`,
-  `server/canvas/actor/actorBrowserEdits.ts` `editThroughActor`, before the route's own version check; 10 s in all with one
-  retry, else a 503 with `Retry-After`, which the browser sends again after that wait under the same id, three
+  `server/canvas/actor/actorBrowserEdits.ts` `editThroughActor`, once the canvas's commits on their way are over, as a command is sent,
+  and before the route's own version check; 10 s in all from then on with one retry, else a 503 with `Retry-After`, which the browser sends again after that wait under the same id, three
   tries in all, `sendUnderRequestId` in `src/lib/api.ts`; a 409 carries the frame only whole). A repeat under a kept id is answered `repeated`, so it is never written twice. The `committed-write` of a browser's edit carries
   each frame's fields (`after`), never a document; the follower hands it to `deliverBrowserCommit`, which makes it a
   `Commit` through `browserCommit` (the one builder, `server/canvas/actor/actorHost.ts`) and `deliver`s it at once: the feeder
@@ -165,8 +197,8 @@ page: [INDEX.md](INDEX.md).
   answer and reads none; a repeat already applied reads nothing). A frame whose HTML is not in memory has its
   version filed with the edit: what the edit replaced (`replacedHtml(revision, ids)`, the actor's `replaced_html`
   with the fields a version records, 200 entries or 8M characters) is read in the lane before the commit is
-  applied (`replacedOf` in `server/canvas/actor/actorHost.ts`, bounded by `feederLimits.replacedMs`, 5 s) and passed to
-  `adoptUnloadedFrame` as what it replaced, or filed as it would have been when the frame's page was read in
+  applied (`replacedOf` in `server/canvas/actor/actorHost.ts`, bounded by `feederLimits.replacedMs`, 5 s) and filed with the
+  frame's fields, or as it would have been when the frame's page was read in
   meanwhile (`fileReplacedVersion`); one not read in time or no longer kept files no version, said in one line.
   `destroy` empties `browser_edits` and `replaced_html` with the rest. What `run` takes
   with each command the actor takes from `configure(settings, { version })` (`HeldEditSettings`,
@@ -196,7 +228,7 @@ page: [INDEX.md](INDEX.md).
   `actorCanvasReady`, which runs `onActorOpened`'s hooks; `store.loadPages` → `openActor` before
   the frames are read), and a room join reads frames' HTML from the room. A seed that fails is not tried again: the
   canvas is written all the same, and an actor never seeded runs commands on an empty canvas.
-- A copied canvas (`store.duplicateCanvas` → `persist.saveCanvasCopy` → `saveCopy` in `server/canvas/actor/actorBackend.ts` →
+- A copied canvas (`duplicateCanvas` → `persist.saveCanvasCopy` → `saveCopy` in `server/canvas/actor/actorBackend.ts` →
   `seedActorCanvas`) has its fresh actor filled with the copy's frames, components with their revisions, tokens and themes
   (`CanvasActor.seed`) before the copy is answered, in parts of at most 4M characters under one seed id, each part
   one transaction, a large copy's from the text it is stored as ([frame-storage.md](frame-storage.md), Copied frames);
@@ -215,7 +247,20 @@ page: [INDEX.md](INDEX.md).
 
 ## Browsers read frames from the actor
 
-- Browsers read frames from the actor (
+- The editor reads an actor canvas's frames from the actor: the frame views of
+  [frame-storage.md](frame-storage.md#in-memory-and-on-the-wire), in the same form and the same batches
+  (`src/lib/viewportReads.ts`), asked of the actor (`src/lib/actorViews.ts`, the socket command `views`) on a socket of
+  its own (`GET /api/canvases/:id/actor?read=1`). It opens once a visit's first frames are
+  in, and the server answers until then, so nothing waits for it. The room's messages still say when to
+  read a frame again. One the actor holds at a later version than the room has told of waits for the room.
+- The actor sends a frame as stored, with the digest of what it renders to (`actors/actorViews.ts`). The digest is
+  kept in `frame_digests` with a hash of the source and the version of each component it was rendered from, and worked
+  out again when one of those changes. A browser that renders something else (an engine changed by a deploy) asks for
+  the frame `whole`, which answers its HTML and replaces the digest.
+- The server also answers a frame being written or revealed, one with a component that is gone, and every read of the
+  visit once the actor has failed twice in a row. A guest reads through the room.
+  Tests: `actorViews.test.ts`, `actorViewsClient.test.ts`, `frameWindow.test.ts`, `actorBrowserReads.server.test.ts`.
+- A browser that does not read frame views (they failed on this visit, or its bundle is older) reads frames another way (
   `src/lib/actorReads.ts`, `server/canvas/frames/roomFrames.ts`): a browser's `join` says `actorReads`, and on a canvas
   kept in an actor (`isActorCanvas` at the join; a canvas whose seed is still on its way, `pendingSeed`, keeps the
   room's HTML for that visit) a signed-in join that also composes and reads pages on demand is taken: `init`

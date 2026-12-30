@@ -75,8 +75,6 @@ export interface ActionHost {
   /** a person looking at the canvas, not an editor's account */
   guest: boolean
   presenting: boolean
-  /** ⌘. has something to hide here (the canvas, not the board) */
-  hideUiActive: boolean
   openPalette(): void
   openAgent(): void
   openShortcuts(): void
@@ -533,7 +531,10 @@ export const ACTIONS: readonly CanvasAction[] = [
     section: 0,
     keys: [{ key: 'c', shift: true }],
     checked: () => store().viewOptions.comments,
-    run: () => store().toggleViewOption('comments'),
+    run: () => {
+      store().toggleViewOption('comments')
+      store().pushNotice(t(store().viewOptions.comments ? 'canvas.commentsVisible' : 'canvas.commentsHidden'))
+    },
   },
   {
     id: 'outlines',
@@ -550,7 +551,8 @@ export const ACTIONS: readonly CanvasAction[] = [
     menu: 'view',
     section: 1,
     keys: [mod('.'), mod('\\', { code: 'Backslash' })],
-    enabled: () => !!h()?.hideUiActive,
+    /* PresentMode covers the canvas with controls of its own, which stay */
+    enabled: () => h()?.presenting === false,
     checked: () => !store().uiHidden,
     run: () => h()?.toggleHideUi(),
   },

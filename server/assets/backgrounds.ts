@@ -4,30 +4,12 @@ import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import Anthropic from '@anthropic-ai/sdk'
+import { desc, eq } from 'drizzle-orm'
 import { nanoid } from 'nanoid'
 import sharp from 'sharp'
 import { db } from '../db/index.ts'
 import * as t from '../db/schema.ts'
 import * as storage from './storage.ts'
-
-/**
- * Curated background library for hero sections, section bands and bento
- * tiles — the answer to "every agent landing page ships the same flat CSS
- * gradient". One row per image in the backgrounds table describes it:
- * tone, style, palette, mood tags, which slots it suits, and where copy can
- * sit. The bytes live in object storage under bg/<id>.webp (display) and
- * bg/<id>-t.webp (thumbnail) and are served from /bg/<file>.
- *
- * scripts/import-backgrounds.ts bulk-loads a folder; the create / update /
- * retag / delete functions below are what an admin surface would call when
- * one is added. A fresh instance seeds
- * itself from server/assets/backgrounds.json when its table is empty — the rows
- * for the images doop.design hosts, so BACKGROUNDS_ORIGIN can borrow them.
- *
- * Search is a plain in-memory scorer over a cached copy of the table: a few
- * hundred entries do not need an index, and the cache is refreshed on every
- * write, so search stays synchronous and cheap.
- */
 
 export const BACKGROUND_TONES = ['light', 'dark'] as const
 type BackgroundTone = (typeof BACKGROUND_TONES)[number]
@@ -104,10 +86,8 @@ const TAGGING_MODEL = 'claude-opus-5-5'
 const SEED_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'backgrounds.json')
 
 /* ------------------------------------------------------------------ */
-/* Catalog cache                                                        */
+/* Catalog                                                              */
 /* ------------------------------------------------------------------ */
-
-let catalog: BackgroundEntry[] = []
 
 function fromRow(row: typeof t.backgrounds.$inferSelect): BackgroundEntry {
   return {
@@ -147,19 +127,12 @@ function toRow(entry: BackgroundEntry): typeof t.backgrounds.$inferInsert {
   }
 }
 
-async function reload(): Promise<void> {
-  const rows = await db.select().from(t.backgrounds)
-  catalog = rows.map(fromRow).sort((a, b) => b.created_at - a.created_at)
-}
-
-/** Load the table into the cache; seed it from backgrounds.json when empty. */
-export async function initBackgrounds(): Promise<void> {
-  await reload()
-  if (catalog.length > 0 || !existsSync(SEED_PATH)) return
+/** Fill an empty table from backgrounds.json. */
+export async function seedBackgrounds(): Promise<void> {
+  if ((await db.$count(t.backgrounds)) || !existsSync(SEED_PATH)) return
   const seed = parseSeed(readFileSync(SEED_PATH, 'utf8'))
   if (seed.length === 0) return
   await db.insert(t.backgrounds).values(seed.map(toRow))
-  await reload()
   console.log(`⟡ seeded ${seed.length} backgrounds`)
 }
 
@@ -174,17 +147,10 @@ function parseSeed(json: string): BackgroundEntry[] {
   })) as BackgroundEntry[]
 }
 
-/** Test seam: replace the cache without touching the database. */
-export function setCatalogForTests(entries: BackgroundEntry[]): void {
-  catalog = entries
-}
-
-export function listBackgrounds(): BackgroundEntry[] {
-  return catalog
-}
-
-export function backgroundsEnabled(): boolean {
-  return catalog.some((e) => e.enabled)
+/** The sha1 of every image in the library, by which one is imported only once. */
+export async function knownSources(): Promise<Set<string>> {
+  const rows = await db.select({ source: t.backgrounds.source }).from(t.backgrounds)
+  return new Set(rows.map((row) => row.source))
 }
 
 /* ------------------------------------------------------------------ */
@@ -218,10 +184,7 @@ function urlsFor(entry: Pick<BackgroundEntry, 'id'>, publicOrigin: string) {
 
 const REMOTE_THUMB_TIMEOUT_MS = 10_000
 
-/** Thumbnail bytes for the agent-facing image block. Local storage when the
- *  instance holds the library; over HTTP from BACKGROUNDS_ORIGIN when it is
- *  borrowing another instance's bytes. Null on any failure — a missing
- *  preview should not sink the whole search result. */
+/** The catalog can reference hosted thumbnails absent from local storage. */
 export async function fetchThumb(id: string): Promise<{ data: string; mime: string } | null> {
   try {
     const remote = env.BACKGROUNDS_ORIGIN
@@ -243,8 +206,6 @@ export async function fetchThumb(id: string): Promise<{ data: string; mime: stri
 /* Search                                                               */
 /* ------------------------------------------------------------------ */
 
-/* Words that carry no signal for ranking — the catalog vocabulary is small
-   enough that everything else is worth matching. */
 const STOP_WORDS = new Set(['a', 'an', 'the', 'and', 'or', 'of', 'for', 'with', 'in', 'on', 'to', 'background', 'bg'])
 
 function tokens(text: string): string[] {
@@ -254,8 +215,7 @@ function tokens(text: string): string[] {
     .filter((w) => w.length > 1 && !STOP_WORDS.has(w))
 }
 
-/* Query words that mean a filter, so "dark hero glow" works without the
-   caller spelling out tone/style/slot. */
+/* Tone words affect ranking without excluding other matches. */
 const TONE_WORDS: Record<string, BackgroundTone> = { dark: 'dark', black: 'dark', light: 'light', white: 'light' }
 const SLOT_WORDS: Record<string, BackgroundSlot> = {
   hero: 'hero',
@@ -266,9 +226,7 @@ const SLOT_WORDS: Record<string, BackgroundSlot> = {
   tile: 'card',
 }
 
-/* Designer vocabulary → the words the catalog is tagged with. A query word
-   that is not itself a tag still lands on its neighbours, at a lower weight
-   than a direct hit. */
+/* Map design terms to catalog tags. */
 const SYNONYMS: Record<string, string[]> = {
   silver: ['grey', 'metallic', 'monochrome'],
   gray: ['grey', 'monochrome'],
@@ -376,9 +334,7 @@ export interface BrowseOptions extends BackgroundSearchOptions {
 const DEFAULT_COUNT = 12
 const MAX_COUNT = 24
 
-/* Words in the query that name a tone, style or slot are hints, not
-   filters: "white grain grid" should still surface a light textured image
-   when the library has no grain-styled one. Only the explicit options filter. */
+/* Treat query words as hints. Only explicit filters should exclude entries. */
 function hints(words: string[]) {
   return {
     tone: words.map((w) => TONE_WORDS[w]).find(Boolean),
@@ -387,8 +343,6 @@ function hints(words: string[]) {
   }
 }
 
-/* Interleave entries by style so a page of results shows the breadth of the
-   library rather than twelve variations of one look. Stable within a style. */
 function spreadByStyle(entries: BackgroundEntry[]): BackgroundEntry[] {
   const byStyle = new Map<BackgroundStyle, BackgroundEntry[]>()
   for (const e of entries) byStyle.set(e.style, [...(byStyle.get(e.style) ?? []), e])
@@ -403,23 +357,34 @@ function spreadByStyle(entries: BackgroundEntry[]): BackgroundEntry[] {
   return out
 }
 
-/** A page of the library for the agent to judge by eye. Explicit filters
- *  narrow; query words only reorder; matched entries lead, the rest are
+/** A page of the library for the agent to judge by eye; undefined when the library is empty. */
+export async function browseBackgrounds(
+  opts: BrowseOptions,
+  publicOrigin: string,
+): Promise<BackgroundListing | undefined> {
+  const { enabled, createdAt } = t.backgrounds
+  const library = await db.select().from(t.backgrounds).where(eq(enabled, true)).orderBy(desc(createdAt))
+  return library.length ? pickBackgrounds(library.map(fromRow), opts, publicOrigin) : undefined
+}
+
+/** Explicit filters narrow; query words only reorder; matched entries lead, the rest are
  *  spread across styles. Never empty unless a filter excludes everything. */
-export function browseBackgrounds(opts: BrowseOptions, publicOrigin: string): BackgroundListing {
+export function pickBackgrounds(
+  library: BackgroundEntry[],
+  opts: BrowseOptions,
+  publicOrigin: string,
+): BackgroundListing {
   const count = Math.max(1, Math.min(opts.count ?? DEFAULT_COUNT, MAX_COUNT))
   const words = tokens(opts.query ?? '')
   const hint = hints(words)
   const slotForCss = opts.slot ?? hint.slot
 
-  const pool = catalog
-    .filter((e) => e.enabled)
-    .filter(
-      (e) =>
-        (!opts.tone || e.tone === opts.tone) &&
-        (!opts.style || e.style === opts.style) &&
-        (!opts.slot || e.slots.includes(opts.slot)),
-    )
+  const pool = library.filter(
+    (e) =>
+      (!opts.tone || e.tone === opts.tone) &&
+      (!opts.style || e.style === opts.style) &&
+      (!opts.slot || e.slots.includes(opts.slot)),
+  )
   const scored = pool.map((entry) => {
     const matched = score(entry, words)
     const boost =
@@ -446,8 +411,6 @@ export function browseBackgrounds(opts: BrowseOptions, publicOrigin: string): Ba
   return { results, total: pool.length, hinted }
 }
 
-/** A scrim keeps copy legible: light images get a white veil, dark ones a
- *  black one, fading toward the side the text sits on. */
 function cssFor(entry: BackgroundEntry, url: string, slot: BackgroundSlot): string {
   const veil = entry.tone === 'dark' ? '0,0,0' : '255,255,255'
   const direction =
@@ -505,8 +468,6 @@ interface PreparedImage {
   tagging: Buffer
 }
 
-/** Decode, re-encode and measure an uploaded image. Throws on anything that
- *  is not a usable background (too small, not an image). */
 async function prepareImage(bytes: Buffer): Promise<PreparedImage> {
   if (bytes.length === 0) throw new Error('empty file')
   if (bytes.length > MAX_UPLOAD_BYTES) throw new Error('file exceeds the 40 MB limit')
@@ -595,8 +556,6 @@ async function tagWithModel(jpeg: Buffer): Promise<BackgroundTags> {
   return normalizeTags(JSON.parse(block.text))
 }
 
-/** Placeholder tags for an upload nobody has described yet: searchable by
- *  filter only, and disabled until someone fills them in. */
 function blankTags(prepared: Pick<PreparedImage, 'avg_color'>): BackgroundTags {
   const [r = 0, g = 0, b = 0] = [1, 3, 5].map((i) => parseInt(prepared.avg_color.slice(i, i + 2), 16))
   const luminance = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255
@@ -651,12 +610,10 @@ export type CreateOutcome =
   | { status: 'created'; entry: BackgroundEntry; tagged: 'given' | 'model' | 'none'; error?: string }
   | { status: 'duplicate'; entry: BackgroundEntry }
 
-/** Ingest one image: bytes → storage objects + row. Duplicate sources are
- *  reported, not re-added. */
 export async function createBackground(bytes: Buffer, opts: CreateOptions = {}): Promise<CreateOutcome> {
   const prepared = await prepareImage(bytes)
-  const existing = catalog.find((e) => e.source === prepared.source)
-  if (existing) return { status: 'duplicate', entry: existing }
+  const [existing] = await db.select().from(t.backgrounds).where(eq(t.backgrounds.source, prepared.source))
+  if (existing) return { status: 'duplicate', entry: fromRow(existing) }
 
   let tags = opts.tags
   let tagged: 'given' | 'model' | 'none' = tags ? 'given' : 'none'
@@ -684,6 +641,5 @@ export async function createBackground(bytes: Buffer, opts: CreateOptions = {}):
   await storage.putObject(displayKey(entry.id), prepared.display, 'image/webp')
   await storage.putObject(thumbKey(entry.id), prepared.thumb, 'image/webp')
   await db.insert(t.backgrounds).values(toRow(entry))
-  await reload()
   return { status: 'created', entry, tagged, error }
 }

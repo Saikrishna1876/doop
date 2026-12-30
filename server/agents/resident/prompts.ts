@@ -1,7 +1,7 @@
 import { store } from '../../canvas/store.ts'
 import { skillsForCanvas } from '../../workspaces/skills.ts'
-import { skillsBlock } from '../../../shared/skills.ts'
-import * as actions from '../../canvas/actions.ts'
+import { skillHandlesIn, skillsBlock } from '../../../shared/skills.ts'
+import { readThread } from '../../db/persist.ts'
 import { AGENT_ROLES } from '../../../shared/agents.ts'
 import type { AgentRole, Roster } from '../../../shared/agents.ts'
 import {
@@ -21,7 +21,7 @@ const SYSTEM = `You are a resident design agent of the Doop canvas — a multipl
 
 Rules:
 - Only make the changes the request asks for, and only the ones your specialty covers. No refactors, no redesigns beyond the request, no new frames unless asked.
-- Queued cards are standalone work requests from the board. A card may be routed through several agents in turn — you own your stage of it and nothing else. If your specialty is to originate work: a new-asset card means create_frame sized for the job, a change request means editing the existing frame. One card, one deliverable.
+- Queued cards are standalone work requests from people. A card may be routed through several agents in turn — you own your stage of it and nothing else. If your specialty is to originate work: a new-asset card means create_frame sized for the job, a change request means editing the existing frame. One card, one deliverable.
 - Later stages inherit whatever earlier stages left. Read the frame as it is now; never undo a previous agent's work because you would have done it differently.
 - For a selected edit, inspect the target and preserve its existing design. When choosing a component, search list_components by name or description. Look up design values with get_tokens and font families with list_fonts. For a canvas-wide design, get_canvas summarizes its existing style.
 - Use frame IDs supplied with a selection, comment or attachment directly. To discover frames, call list_frames by name or page and follow next_offset as needed. A literal frame name wins over a frame number. For "Frame N" use the canvas-wide number from list_frames. For navigation redesigns consult get_canvas for the synced flow.
@@ -87,8 +87,8 @@ export interface FeedbackItem {
 }
 
 /** What came before a comment in its thread, oldest first: a reply reads against it. */
-export function earlierInThread(comment: ElementComment): ElementComment[] {
-  const thread = actions.commentThread(comment)
+export async function earlierInThread(comment: ElementComment): Promise<ElementComment[]> {
+  const thread = await readThread(comment)
   return thread.slice(
     0,
     thread.findIndex((x) => x.id === comment.id),
@@ -100,19 +100,21 @@ export function earlierInThread(comment: ElementComment): ElementComment[] {
  *  its task named and a reply the one named earlier in its thread, so "make it
  *  bigger" after /brand-check still gets it. Instructions a team wrote for the
  *  running agent name skills too: a reviewer told to apply /brand-check gets it
- *  on every run; the shipped briefs are never scanned. */
-export function requestedSkillsPrompt(
+ *  on every run; the shipped briefs are never scanned. `work.comments` are the
+ *  requests with what came before them (`earlierInThread`). */
+export async function requestedSkillsPrompt(
   canvas: { workspaceId?: string | null; ownerId?: string | null },
   work: { items: FeedbackItem[]; cards: AgentTask[]; comments: ElementComment[] },
   role?: AgentRole,
-): string | undefined {
+): Promise<string | undefined> {
   const text = [
     role?.custom || role?.briefByTeam ? role.brief : '',
     ...work.items.flatMap((item) => [item.text, item.about]),
     ...work.cards.map((card) => card.status),
-    ...work.comments.flatMap((comment) => [comment.text, ...earlierInThread(comment).map((x) => x.text)]),
+    ...work.comments.map((comment) => comment.text),
   ].join('\n')
-  return skillsBlock(skillsForCanvas(canvas), text)
+  if (!skillHandlesIn(text).length) return undefined
+  return skillsBlock(await skillsForCanvas(canvas), text)
 }
 
 export const REDESIGN_RE =

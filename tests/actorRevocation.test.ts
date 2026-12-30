@@ -8,10 +8,12 @@ import {
   revokeAllActorAccess,
   setActorCanvas,
 } from '../server/canvas/actor/actorFrames.ts'
+import { setLinkAccess } from '../server/canvas/canvasSharing.ts'
 import { store } from '../server/canvas/store.ts'
-import { confirmActorRevocation, recordActorVisitor, revokeActorVisits } from '../server/workspaces/accessReads.ts'
-import { user } from '../server/db/auth-schema.ts'
-import { dropMember } from '../server/workspaces/folders.ts'
+import { recordActorVisitor, revokeActorVisits } from '../server/workspaces/accessReads.ts'
+import { confirmActorRevocation } from '../server/db/writes/canvasRow.ts'
+import { user } from '../server/db/authSchema.ts'
+import { addMember, removeMember } from '../server/workspaces/workspaceMembers.ts'
 
 /**
  * A revocation reaches an actor canvas the server holds nothing of in memory: whether a canvas is
@@ -82,7 +84,7 @@ describe('revoking actor access by canvas id', () => {
     store.init([
       { id, name: 'On an actor', frameStore: 'actor', linkAccess: 'edit', frames: [], createdAt: 1, updatedAt: 1 },
     ])
-    const write = store.setLinkAccess(id, 'none')
+    const write = setLinkAccess(id, 'none')
     store.canvases.delete(id)
     expect(await write).toBeUndefined()
     await vi.waitFor(async () => {
@@ -109,14 +111,16 @@ describe('revoking actor access by canvas id', () => {
       const [row] = await db.select().from(t.canvases).where(eq(t.canvases.id, 'on-actor'))
       return row!.pendingActorRevoke
     }
+    await db.insert(t.workspaces).values({ id: 'team', name: 'Team', ownerId: 'ada', createdAt: 1, updatedAt: 1 })
+    for (const person of ['one', 'two']) await addMember('team', person, 'member', 'ada')
     await db.update(t.canvases).set({ workspaceId: 'team' })
     await db
       .insert(t.canvases)
       .values({ id: 'personal', name: 'Personal', frameStore: 'actor', createdAt: 1, updatedAt: 1 })
-    await dropMember('team', 'one')
+    await removeMember('team', 'one')
     const first = await pending()
     expect(first).toBeTruthy()
-    await dropMember('team', 'two')
+    await removeMember('team', 'two')
     const second = await pending()
     expect(second).toBeTruthy()
     expect(second).not.toBe(first)

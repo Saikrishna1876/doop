@@ -90,14 +90,14 @@ page: [INDEX.md](INDEX.md).
   explore, resources, agents, an Ask Doop pill bound to ⌘/), Import + New canvas in the top bar, and
   a hero over the brand's gradient wave: the hopping Disc-D, a greeting, a strip of suggestion chips
   (the "on" chip wears the drifting color beam from `src/styles.css`) and a composer. A prompt makes
-  a canvas named after it (`src/lib/homePrompt.ts`), queues it as the first board card asking for N
+  a canvas named after it (`src/lib/homePrompt.ts`), queues it as the first card asking for N
   drafts, and opens the canvas; a card that cannot queue rides along as the canvas composer's draft.
   The hero's top-right close button asks to "Hide Prompt Box" before hiding the whole prompt area.
   `src/lib/homePreferences.ts` remembers the choice in this browser under `doop.home.prompt-box-hidden`;
   Settings → General → Show Prompt Box restores it. The preference also updates other open tabs.
-  Import makes a canvas and opens it with `?import=1`, which `CanvasPage` turns into the import
+  Import makes a canvas and opens it with `?import=1`, which `useCanvasDialogs` turns into the import
   picker. `GET /api/canvases` lists the canvases a person has for good, newest change first, from Postgres
-  (`listedCanvasesFor`; how in accounts-and-billing.md, "Where access is read"), its name, last change, frame
+  (`listedCanvasesFor`; how in [access.md](access.md#where-access-is-read)), its name, last change, frame
   count and preview from the server's copy, and adds `people` (owner, then members) for the tiles' avatar stacks
   and the agents and open tasks of each (`agentWorkOf`, agents.md). The other counts and lists of canvases read
   the rows too (`server/canvas/canvasRows.ts`): the Community gallery (`GET /api/community`; its columns, `published_at`,

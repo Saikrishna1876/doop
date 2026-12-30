@@ -18,7 +18,8 @@ import type {
 } from '../../../actors/actor.ts'
 import type { Actor, Canvas, Frame } from '../../../shared/types.ts'
 import type { CanvasRole } from '../../../shared/canvasRole.ts'
-import { confirmActorRevocation, readActorRevocations, revokeActorVisits } from '../../workspaces/accessReads.ts'
+import { readActorRevocations, revokeActorVisits } from '../../workspaces/accessReads.ts'
+import { confirmActorRevocation } from '../../db/writes/canvasRow.ts'
 import { seedContent } from './actorContent.ts'
 import { actorCanvasIds, isActorCanvas, setActorCanvas } from './actorCanvasRegistry.ts'
 import { appliedRevision, noteAppliedBaseline } from './actorWriters.ts'
@@ -412,7 +413,7 @@ export function whenBehind(run: (canvasId: string, revision: number) => void) {
   onBehind = run
 }
 
-/* what takes a browser's committed write of an actor canvas (step 5b wires it) */
+/* what takes a browser's committed write of an actor canvas (server/canvas/canvasWrites.ts connects it) */
 let committedWrites: ((canvasId: string, event: CommittedWrite) => void) | undefined
 
 /** Hand the committed writes of actor canvases' actors to `take` (the feeder). */

@@ -1,33 +1,23 @@
 import { env } from './env.ts'
 import { resumeActorCleanups } from './canvas/actor/actorBackend.ts'
-import { hydrateLibraries } from './canvas/components/componentLibrary.ts'
-import { store } from './canvas/store.ts'
-import * as actions from './canvas/actions.ts'
-import * as webhooks from './integrations/webhooks.ts'
-import { hydrateFonts } from './assets/fonts.ts'
 import { initAuth, syncAdmins } from './accounts/auth.ts'
-import { hydrateInstanceSettings } from './accounts/instanceSettings.ts'
-import * as workspaces from './workspaces/workspaces.ts'
 import * as billing from './workspaces/billing.ts'
+import { reportMissingKey } from './workspaces/workspaceBilling.ts'
 import { initDb } from './db/index.ts'
 import * as persist from './db/persist.ts'
-import * as backgrounds from './assets/backgrounds.ts'
+import { seedBackgrounds } from './assets/backgrounds.ts'
 import { seed } from './canvas/seed.ts'
 import { serverTierInfo } from './models/agentModel.ts'
 import { serverImageGenEnabled } from './agents/imageGen.ts'
-import { hydrateCustomAgents } from './workspaces/customAgents.ts'
-import { hydrateSkills } from './workspaces/skills.ts'
 import { featureFlags } from './accounts/featureFlags.ts'
 
 export async function bootstrap(): Promise<persist.Hydrated> {
   /* boot: connect the DB, hydrate memory, import pre-DB store.json once */
   await initDb()
-  await backgrounds.initBackgrounds()
+  await seedBackgrounds()
   initAuth()
   await syncAdmins() // ADMIN_EMAILS -> user.role, for accounts that already exist
-  await hydrateCustomAgents() // before the logs: an interrupted claim is told apart by its agent's name
   if (env.DURABLE_ACTORS_CONTROL_PLANE_URL) await featureFlags.start() // canvas-actors: who gets an actor for the canvases they make
-  await hydrateSkills()
   /* boot reads no canvas: each is read when something opens it (store.open), and leaves memory
      again once idle */
   let data = await persist.hydrate()
@@ -38,16 +28,10 @@ export async function bootstrap(): Promise<persist.Hydrated> {
   const firstRun = !(await persist.anyCanvas())
   const imported = firstRun && (await persist.importLegacyJson()) !== null
   if (imported) data = await persist.hydrate()
-  await workspaces.hydrateWorkspaces() // before the first request: canvasRole reads membership
-  await hydrateInstanceSettings() // the sign-in policy, read on every signup
-  await webhooks.hydrateWebhooks()
-  await hydrateFonts() // before the first request: frame writes add the faces they use
-  await hydrateLibraries() // and the workspace library components they name
   billing.reportBillingConfig()
+  await reportMissingKey()
   /* before any canvas's tasks are read: what the last process left half done ends visibly */
   await persist.settleInterruptedWork()
-  /* a canvas's tasks, feedback, decisions and proposals are read when it opens, and let go when it is left alone */
-  store.keepPerCanvas(actions.logsKeeper)
   if (firstRun && !imported) seed()
   /* Never-attempted queued cards get their first pickup after boot. Interrupted
      claimed cards were failed above, so they are excluded until a human
@@ -68,7 +52,7 @@ export async function bootstrap(): Promise<persist.Hydrated> {
 
 export function reportAgentConfig(): void {
   /* The Doop Agent failing silently is the one "why is nothing happening?"
-     a self-hoster cannot debug from the UI — board cards and @mentions just
+     a self-hoster cannot debug from the UI — prompts and @mentions just
      sit there. Say so at boot, not only when the first card is queued. */
   const tier = serverTierInfo()
   const tierNames: Record<string, string> = {

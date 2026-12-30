@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
-import { api, errorMessage, type CanvasLibrary } from './api'
+import type { CanvasLibrary } from '../../shared/api/components'
+import { api, errorMessage } from './api'
 import { useT } from './i18n'
 import { safeRelativeTarget } from './safeTarget'
 import { useStore } from './store'
@@ -12,7 +13,7 @@ import { useStore } from './store'
  * the canvas once the plan is live, and the Components panel takes the note
  * once: it moves the canvas into the workspace when it is in none, then opens
  * the publish dialog. It never publishes.
- * Spec: .context/specs/workspace-component-library.md.
+ * See .context/reference/component-libraries.md.
  */
 
 export interface LibraryResumeIntent {

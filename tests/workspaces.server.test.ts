@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import WebSocket from 'ws'
+import { DEFAULT_FRAME_STATUSES } from '../shared/frameStatuses.ts'
 import { Client, startServer, type Server } from './harness.ts'
 
 /**
@@ -214,11 +215,96 @@ describe('workspaces (self-hosted, billing off)', () => {
     expect((await owner.delete(`/api/workspaces/${workspaceId}/members/${ownerId}`)).status).toBe(400)
   })
 
+  it('goes by the members the database holds', async () => {
+    const seenByTeammate = async () => {
+      const [page, list, group] = await Promise.all([
+        teammate.get(`/api/workspaces/${workspaceId}`),
+        teammate.get('/api/workspaces'),
+        teammate.post(`/api/workspaces/${workspaceId}/groups`, { name: 'By hand' }),
+      ])
+      const mine = (await list.json()).workspaces.find((ws: { id: string }) => ws.id === workspaceId)
+      return [page.status, mine?.role, group.status]
+    }
+    const memberCount = async () => (await (await owner.get(`/api/workspaces/${workspaceId}`)).json()).memberCount
+    const theirs = `workspace_id = '${workspaceId}' and user_id = '${teammateId}'`
+    const before = await memberCount()
+
+    expect(await seenByTeammate()).toEqual([404, undefined, 404])
+    await server.sql(
+      `insert into workspace_members (workspace_id, user_id, role, added_by, added_at)
+       values ('${workspaceId}', '${teammateId}', 'member', 'by-hand', 1)`,
+    )
+    expect(await seenByTeammate()).toEqual([200, 'member', 403])
+    expect(await memberCount()).toBe(before + 1)
+    await server.sql(`update workspace_members set role = 'admin' where ${theirs}`)
+    expect(await seenByTeammate()).toEqual([200, 'admin', 200])
+    await server.sql(`delete from workspace_members where ${theirs}`)
+    expect(await seenByTeammate()).toEqual([404, undefined, 404])
+    expect(await memberCount()).toBe(before)
+  })
+
+  it('goes by the name and settings the database holds', async () => {
+    const path = `/api/workspaces/${workspaceId}`
+    const byHand = (set: string) => server.sql(`update workspaces set ${set} where id = '${workspaceId}'`)
+    const { name } = await (await owner.get(path)).json()
+    const canvas = await (await owner.post('/api/canvases', { name: 'Shared', workspaceId })).json()
+    const share = async () => (await owner.patch(`/api/canvases/${canvas.id}`, { linkAccess: 'view' })).status
+
+    expect(await share()).toBe(200)
+    await byHand(`name = 'By hand', link_sharing = 'off', personal_canvases = 'off', approvals = 'approvers'`)
+    try {
+      const set = { name: 'By hand', linkSharing: 'off', personalCanvases: 'off', approvals: 'approvers' }
+      expect(await (await owner.get(path)).json()).toMatchObject(set)
+      const { workspaces } = await (await owner.get('/api/workspaces')).json()
+      expect(workspaces).toContainEqual(expect.objectContaining({ id: workspaceId, ...set }))
+      expect(await share()).toBe(403)
+      /* it keeps every canvas now */
+      expect((await owner.put(`/api/canvases/${canvas.id}/workspace`, { workspaceId: null })).status).toBe(403)
+    } finally {
+      await byHand(`name = '${name}', link_sharing = null, personal_canvases = null, approvals = null`)
+      await owner.delete(`/api/canvases/${canvas.id}`)
+    }
+    expect(await (await owner.get(path)).json()).toMatchObject({ name, linkSharing: 'allowed', approvals: 'editors' })
+  })
+
+  it('says so and changes nothing when a setting is not stored', async () => {
+    const path = `/api/workspaces/${workspaceId}`
+    const statuses = DEFAULT_FRAME_STATUSES.map((status) => ({ ...status, name: `Our ${status.name}` }))
+    const change = { name: 'Never stored', libraryPublish: 'admins', personalCanvases: 'off' }
+    const row = () => server.sql(`select * from workspaces where id = '${workspaceId}'`)
+    const [detail, stored] = [await (await owner.get(path)).json(), await row()]
+
+    await server.sql(`alter table workspaces add constraint refused check (false) not valid`)
+    try {
+      for (const answer of [await owner.patch(path, change), await owner.put(`${path}/frame-statuses`, { statuses })]) {
+        expect(answer.status).toBe(503)
+        expect(await answer.json()).toMatchObject({ code: 'not_saved' })
+      }
+    } finally {
+      await server.sql(`alter table workspaces drop constraint refused`)
+    }
+    expect(await (await owner.get(path)).json()).toEqual(detail)
+    expect(await row()).toEqual(stored)
+
+    expect(await (await owner.patch(path, change)).json()).toMatchObject(change)
+    expect(await row()).toEqual([
+      expect.objectContaining({ name: 'Never stored', library_publish: 'admins', personal_canvases: 'off' }),
+    ])
+    /* a name that is none is not taken for one, and leaves the rest as it was */
+    expect(await (await owner.patch(path, { name: '', approvals: 'editors' })).json()).toMatchObject(change)
+    const back = { name: detail.name, libraryPublish: 'everyone', personalCanvases: 'allowed' }
+    expect(await (await owner.patch(path, back)).json()).toMatchObject(back)
+  })
+
   it('survives a restart', async () => {
     const billing = { status: 'active', plan: 'team', interval: 'year', seats: 5, seatsBought: 4 }
+    await server.sql(`update workspaces set seats_bought = 4 where id = '${workspaceId}'`)
     await server.sql(
-      `update workspaces set status = 'active', plan = 'team', interval = 'year', seats = 5, seats_bought = 4
-       where id = '${workspaceId}'`,
+      `insert into stripe_subscriptions (id, status, interval, quantity) values ('sub_1', 'active', 'year', 5)`,
+    )
+    await server.sql(
+      `insert into workspace_subscriptions (workspace_id, plan, stripe_subscription_id, created_at)
+       values ('${workspaceId}', 'team', 'sub_1', 1)`,
     )
     await server.stop({ keepData: true })
     server = await startServer({}, server.dataDir)
@@ -258,5 +344,100 @@ describe('workspaces (self-hosted, billing off)', () => {
     /* the teammate's canvas went back to them alone */
     expect((await owner.get(`/api/canvases/${personalId}`)).status).toBe(403)
     expect((await teammate.get(`/api/canvases/${personalId}`)).status).toBe(200)
+  })
+
+  it('deleting a workspace removes all it had, or nothing', async () => {
+    const { id } = await (await owner.post('/api/workspaces', { name: 'Short lived' })).json()
+    const at = (path: string) => `/api/workspaces/${id}${path}`
+    const instructions = 'Check every screen against our brand guide.'
+    const made = async (res: Response) => {
+      const answer = await res.json()
+      expect(res.status, JSON.stringify(answer)).toBe(200)
+      return answer
+    }
+    await made(await owner.post(at('/members'), { email: 'ws-mate@test.dev' }))
+    await made(await owner.post(at('/members'), { email: 'ws-nobody@test.dev' }))
+    const folder = await made(await owner.post(at('/folders'), { name: 'Campaigns' }))
+    await made(await owner.post(at('/folders'), { name: 'Spring', parentId: folder.id }))
+    const group = await made(await owner.post(at('/groups'), { name: 'Writers' }))
+    await made(await owner.put(at(`/groups/${group.id}/members/${teammateId}`), {}))
+    const grant = { principalType: 'group', principalId: group.id, role: 'edit' }
+    await made(await owner.put(at(`/folders/${folder.id}/grants`), grant))
+    const agent = { name: 'Keeper', handle: 'keeper', blurb: 'Keeps the brand', brief: instructions, color: '#112233' }
+    await made(await owner.post(`/api/agents?workspace=${id}`, agent))
+    const builtIn = (await made(await owner.get(`/api/agents/builtin?workspace=${id}`))).at(-1)
+    await made(await owner.patch(`/api/agents/builtin/${builtIn.id}?workspace=${id}`, { disabled: true }))
+    const skill = { handle: 'brand', description: 'Our brand', body: instructions }
+    await made(await owner.post(`/api/skills?workspace=${id}`, skill))
+    await server.sql(
+      `insert into fonts (id, workspace_id, family, weight, style, format, asset_id, ext, file_name, size, uploaded_by, created_at)
+       values ('short-lived', '${id}', 'Acme Sans', '400', 'normal', 'woff2', 'a', 'woff2', 'a.woff2', 1, 'x', 1)`,
+    )
+
+    const rows = async () => {
+      const [counts] = await server.sql(`select
+        (select count(*)::int from workspaces where id = '${id}') as workspaces,
+        (select count(*)::int from workspace_members where workspace_id = '${id}') as members,
+        (select count(*)::int from workspace_invites where workspace_id = '${id}') as invites,
+        (select count(*)::int from folders where workspace_id = '${id}') as folders,
+        (select count(*)::int from folder_grants where folder_id = '${folder.id}') as grants,
+        (select count(*)::int from user_groups where workspace_id = '${id}') as groups,
+        (select count(*)::int from user_group_members where group_id = '${group.id}') as "groupMembers",
+        (select count(*)::int from custom_agents where scope = 'ws:${id}') as agents,
+        (select count(*)::int from agent_overrides where scope = 'ws:${id}') as "builtIns",
+        (select count(*)::int from skills where scope = 'ws:${id}') as skills,
+        (select count(*)::int from fonts where workspace_id = '${id}') as fonts`)
+      return counts
+    }
+    const one = { workspaces: 1, invites: 1, grants: 1, groups: 1, groupMembers: 1 }
+    const all = { ...one, members: 2, folders: 2, agents: 1, builtIns: 1, skills: 1, fonts: 1 }
+    expect(await rows()).toEqual(all)
+
+    /* a row that Postgres must not lose keeps the workspace, and all it has */
+    await server.sql(`create table keeps_workspace (id text references workspaces (id))`)
+    await server.sql(`insert into keeps_workspace values ('${id}')`)
+    try {
+      const refused = await owner.delete(at(''))
+      expect(refused.status).toBe(500)
+      expect(await refused.json()).toEqual({ error: 'could not delete the workspace — try again' })
+    } finally {
+      await server.sql(`drop table keeps_workspace`)
+    }
+    expect(await rows()).toEqual(all)
+    expect((await teammate.get(at(''))).status).toBe(200)
+
+    expect((await owner.delete(at(''))).status).toBe(200)
+    expect(await rows()).toEqual(Object.fromEntries(Object.keys(all).map((table) => [table, 0])))
+  })
+
+  it('leaves an invite as it was when Postgres refuses to change it', async () => {
+    const id = (await (await owner.post('/api/workspaces', { name: 'Refused' })).json()).id as string
+    const at = (path: string) => `/api/workspaces/${id}${path}`
+    const invited = async () => (await (await owner.get(at(''))).json()).invites as { id: string }[]
+    await owner.post(at('/members'), { email: 'kept@test.dev', role: 'member' })
+    const before = await invited()
+    expect(before).toMatchObject([{ email: 'kept@test.dev', role: 'member' }])
+
+    await server.sql(
+      `create function refuse_invites() returns trigger language plpgsql as $$ begin raise exception 'refused'; end $$`,
+    )
+    await server.sql(
+      `create trigger refuse_invites before insert or update or delete on workspace_invites execute function refuse_invites()`,
+    )
+    try {
+      for (const refused of [
+        await owner.post(at('/members'), { email: 'new@test.dev' }),
+        await owner.post(at('/members'), { email: 'kept@test.dev', role: 'admin' }),
+        await owner.delete(at(`/invites/${before[0]!.id}`)),
+      ]) {
+        expect(refused.status).toBe(503)
+        expect(await refused.json()).toMatchObject({ code: 'access_not_saved' })
+      }
+    } finally {
+      await server.sql(`drop function refuse_invites cascade`)
+    }
+    expect(await invited()).toEqual(before)
+    expect((await owner.delete(at(`/invites/${before[0]!.id}`))).status).toBe(200)
+    expect(await invited()).toEqual([])
   })
 })

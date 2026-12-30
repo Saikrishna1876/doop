@@ -23,16 +23,15 @@ vi.mock('../server/canvas/frames/propagation.ts', async (original) => {
 vi.mock('../server/workspaces/workspaces.ts', async (original) => ({
   ...(await original<typeof import('../server/workspaces/workspaces.ts')>()),
   getWorkspace: (id: string) => ({ id, name: 'Team' }),
-  isActive: () => true,
-  mayPublishLibrary: () => true,
+  mayPublishLibrary: async () => true,
 }))
 
 const actions = await import('../server/canvas/actions.ts')
 const { store } = await import('../server/canvas/store.ts')
+const { setWorkspace } = await import('../server/canvas/canvasSharing.ts')
+const { createComponentFromHtml, updateComponent } = await import('../server/canvas/frames/frameComponents.ts')
 const { runCanvasWrite, wireCanvasWrites } = await import('../server/canvas/canvasWrites.ts')
-const { createComponentFromHtml, publishToLibrary, updateComponent } =
-  await import('../server/canvas/components/componentActions.ts')
-const { unpublishLibrary } = await import('../server/canvas/components/componentLibrary.ts')
+const { publishToLibrary } = await import('../server/canvas/components/componentActions.ts')
 const { updateLibraryConsumers } = await import('../server/canvas/components/libraryUpdates.ts')
 const { openTransaction } = await import('../server/db/writes/journal.ts')
 const { runOperation, WorkBudgetError } = await import('../server/canvas/workBudget.ts')
@@ -57,15 +56,12 @@ let consumerId: string
 
 async function workspaceCanvas(name: string) {
   const canvas = store.createCanvas(name, OWNER)
-  await store.setWorkspace(canvas.id, workspaceId)
+  await setWorkspace(canvas.id, workspaceId)
   return canvas.id
 }
 
 beforeEach(async () => {
-  for (const canvas of [...store.canvases.values()]) {
-    unpublishLibrary(canvas.id)
-    store.canvases.delete(canvas.id)
-  }
+  store.canvases.clear()
   workspaceId = `ws-${++workspaces}`
   sent = []
   actions.wire(
@@ -75,8 +71,8 @@ beforeEach(async () => {
   /* a library publishing a Chip that names its --brand token */
   libraryId = await workspaceCanvas('Design system')
   actions.createTokens(libraryId, [{ name: '--brand', type: 'color', value: '#0177d3' }], user)
-  createComponentFromHtml(libraryId, chip, user)
-  publishToLibrary(libraryId, undefined, user, OWNER)
+  await createComponentFromHtml(libraryId, chip, user)
+  await publishToLibrary(libraryId, undefined, user, OWNER)
   consumerId = await workspaceCanvas('Landing')
   sent = []
 })
@@ -93,10 +89,10 @@ const chipOn = (canvasId: string) => store.getComponents(canvasId).find((def) =>
 let edition = 0
 /** The library moves its Chip on and publishes again: every canvas using it has an update
  *  waiting. Answers the text the Chip now shows. */
-function publishNewChip() {
+async function publishNewChip() {
   const text = `Chip ${++edition}`
-  updateComponent(libraryId, 'Chip', { html: `<span class="chip">${text}</span>` }, user)
-  publishToLibrary(libraryId, undefined, user, OWNER)
+  await updateComponent(libraryId, 'Chip', { html: `<span class="chip">${text}</span>` }, user)
+  await publishToLibrary(libraryId, undefined, user, OWNER)
   return text
 }
 
@@ -143,7 +139,7 @@ describe('the workspace library through the canvas write entry', () => {
     /* the token its CSS names came along */
     expect(tokensOn(consumerId)).toEqual(['--brand'])
 
-    const edited = publishNewChip()
+    const edited = await publishNewChip()
     const synced = await runCanvasWrite(consumerId, {
       type: 'sync-component',
       component: 'Chip',
@@ -163,20 +159,20 @@ describe('the workspace library through the canvas write entry', () => {
       updated: [],
       frames: [],
     })
-    publishNewChip()
+    await publishNewChip()
     const all = await runCanvasWrite(consumerId, { type: 'sync-library-updates', readable: [], actor: user })
     expect(all.waiting).toBe(1)
     expect(all.updated.map((def) => def.name)).toEqual(['Chip'])
     expect(all).not.toHaveProperty('frames')
 
-    publishNewChip()
+    await publishNewChip()
     const pulled = await runCanvasWrite(consumerId, { type: 'pull-library', library: libraryId, actor: user })
     expect(pulled.update).toMatchObject({ canvas_id: consumerId, updated: ['Chip'] })
     expect(pulled.refusal).toBeUndefined()
 
     /* a pull commits nothing by itself: undone with the operation that sent it */
     const before = chipOn(consumerId)!.rev
-    publishNewChip()
+    await publishNewChip()
     const request = openTransaction()
     await request.run(() => runCanvasWrite(consumerId, { type: 'pull-library', library: libraryId, actor: user }))
     expect(chipOn(consumerId)!.rev).toBeGreaterThan(before)
@@ -207,7 +203,7 @@ describe('the workspace library through the canvas write entry', () => {
       { name: 'Hero', html: '<main><doop-use component="Chip"></doop-use></main>' },
       user,
     )!
-    await Promise.resolve()
+    await new Promise((resolve) => setImmediate(resolve))
     refused.mockRestore()
     expect(String(logged.mock.calls[0]?.[0])).toContain('could not carry the tokens')
     expect(store.getFrame(second.id)?.html).toContain('data-doop-instance')
@@ -244,7 +240,7 @@ describe('the workspace library through the canvas write entry', () => {
   it('a rejected library command inside an MCP tool call is undone, earlier writes too, and tells nobody', async () => {
     await runCanvasWrite(consumerId, { type: 'import-component', from: libraryId, component: 'Chip', actor: agent })
     const before = chipOn(consumerId)!.rev
-    publishNewChip()
+    await publishNewChip()
     sent = []
     const refused = vi.spyOn(store, 'saveComponent').mockImplementation(() => {
       throw new Error('storage refused')
@@ -301,7 +297,7 @@ describe('update everywhere, one write per canvas', () => {
     thirdId = await workspaceCanvas('About')
     for (const id of [consumerId, secondId, thirdId])
       await runCanvasWrite(id, { type: 'import-component', from: libraryId, component: 'Chip', actor: user })
-    edited = publishNewChip()
+    edited = await publishNewChip()
     sent = []
   })
 

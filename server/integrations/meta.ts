@@ -1,14 +1,14 @@
 import { env } from '../env.ts'
 import { createHmac, timingSafeEqual } from 'node:crypto'
-import { and, eq } from 'drizzle-orm'
-import { nanoid } from 'nanoid'
-import { db } from '../db/index.ts'
-import { integrations } from '../db/schema.ts'
 import { createAsset, fetchRemote } from '../assets/assets.ts'
 import { store } from '../canvas/store.ts'
 import { landImportFrame } from '../canvas/canvasWrites.ts'
+import { fromMetaAd, META_AD_META } from '../canvas/frames/importMarker.ts'
+import { frameImportedFrom } from '../canvas/frames/storedText.ts'
+import type { IntegrationsStatus } from '../../shared/api/integrations.ts'
 import type { Actor, Frame } from '../../shared/types.ts'
 import type { PullFilter } from '../../shared/automations.ts'
+import { type Connection, readConnection, removeConnection, saveConnection } from './connections.ts'
 
 /**
  * The Meta integration: a user-level OAuth connection to Meta (scope
@@ -149,19 +149,9 @@ async function fetchIdentity(token: string): Promise<{ name: string; accounts: A
 }
 
 /* ------------------------------------------------------------------ */
-/* Connection rows                                                     */
+/* The connection                                                      */
 
-export type MetaConnection = typeof integrations.$inferSelect
-
-export interface MetaConnectionInfo {
-  connected: boolean
-  accountName?: string
-  accounts?: AdAccount[]
-  connectedAt?: number
-  expiresAt?: number | null
-}
-
-export function connectionInfo(row: MetaConnection | undefined): MetaConnectionInfo {
+export function connectionInfo(row: Connection | undefined): Omit<IntegrationsStatus['meta'], 'enabled'> {
   if (!row) return { connected: false }
   return {
     connected: true,
@@ -172,44 +162,22 @@ export function connectionInfo(row: MetaConnection | undefined): MetaConnectionI
   }
 }
 
-export async function getConnection(userId: string): Promise<MetaConnection | undefined> {
-  const [row] = await db
-    .select()
-    .from(integrations)
-    .where(and(eq(integrations.userId, userId), eq(integrations.provider, 'meta')))
-  return row ?? undefined
-}
+export const getConnection = (userId: string) => readConnection(userId, 'meta')
 
 /** Finish the OAuth round-trip: swap the code, learn who this is and which
- *  ad accounts they can read, and (re)place the one Meta row for the user. */
-export async function connect(userId: string, code: string): Promise<MetaConnection> {
+ *  ad accounts they can read, and save the connection. */
+export async function connect(userId: string, code: string): Promise<void> {
   const { token, expiresAt } = await exchangeCode(code)
   const identity = await fetchIdentity(token)
-  const now = Date.now()
-  const fresh = {
+  await saveConnection(userId, 'meta', {
     accessToken: token,
     expiresAt,
     accountName: identity.name,
     accounts: identity.accounts,
-    updatedAt: now,
-  }
-  /* one row per user and provider, enforced by the unique index: two
-     callbacks racing each other both land on the same row, last token wins */
-  const [row] = await db
-    .insert(integrations)
-    .values({ id: nanoid(8), userId, provider: 'meta', connectedAt: now, ...fresh })
-    .onConflictDoUpdate({ target: [integrations.userId, integrations.provider], set: fresh })
-    .returning()
-  return row!
+  })
 }
 
-export async function disconnect(userId: string): Promise<boolean> {
-  const gone = await db
-    .delete(integrations)
-    .where(and(eq(integrations.userId, userId), eq(integrations.provider, 'meta')))
-    .returning({ id: integrations.id })
-  return gone.length > 0
-}
+export const disconnect = (userId: string) => removeConnection(userId, 'meta')
 
 /* ------------------------------------------------------------------ */
 /* Pulling creatives                                                   */
@@ -416,7 +384,6 @@ async function fetchAds(token: string, accountId: string, filter: PullFilter): P
 /* ------------------------------------------------------------------ */
 /* Frames                                                              */
 
-const MARKER = 'doop-meta-ad'
 const FRAME_W = 480
 /** the copy block under the image; the image adds its own height */
 const COPY_H = 190
@@ -438,12 +405,6 @@ function escapeHtml(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 }
 
-/** The ad id a pulled frame carries, if it is one. */
-export function metaFrameMarker(html: string): string | undefined {
-  const m = html.match(new RegExp(`<meta name="${MARKER}" content="([^"]+)"`))
-  return m?.[1]
-}
-
 /** A plain, faithful card: the creative's image with its headline, body and
  *  CTA underneath — a reference for agents to iterate on, not a redesign. */
 export function creativeHtml(ad: AdCreative, imageSrc: string | null): string {
@@ -453,7 +414,7 @@ export function creativeHtml(ad: AdCreative, imageSrc: string | null): string {
     : `<div class="art blank">No image on this creative</div>`
   return `<!doctype html>
 <html><head><meta charset="utf-8">
-<meta name="${MARKER}" content="${escapeHtml(ad.adId)}">
+<meta name="${META_AD_META}" content="${escapeHtml(ad.adId)}">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
   html,body{margin:0;background:#fff;font-family:Inter,-apple-system,Segoe UI,Helvetica,Arial,sans-serif;color:#111}
@@ -505,7 +466,7 @@ export interface PullResult {
  *  whatever is already there. Ads already present (by marker) are skipped,
  *  so a weekly pull only adds what's new. */
 export async function pullCreatives(input: {
-  connection: MetaConnection
+  connection: Connection
   accountId: string
   filter: PullFilter
   canvasId: string
@@ -517,12 +478,8 @@ export async function pullCreatives(input: {
   if (!input.connection.accounts.some((a) => a.id === input.accountId))
     throw new Error('that ad account is not part of the Meta connection')
   const ads = await fetchAds(input.connection.accessToken, input.accountId, input.filter)
-  const present = new Set<string>()
-  for (const f of canvas.frames) {
-    const id = metaFrameMarker(f.html)
-    if (id) present.add(id)
-  }
-  const fresh = ads.filter((ad) => !present.has(ad.adId))
+  const present = new Set(canvas.frames.map(frameImportedFrom))
+  const fresh = ads.filter((ad) => !present.has(fromMetaAd(ad.adId)))
   const bottom = canvas.frames.reduce((my, f) => Math.max(my, f.y + f.height), 0)
   const startY = canvas.frames.length ? bottom + 80 : 120
   const created: Frame[] = []

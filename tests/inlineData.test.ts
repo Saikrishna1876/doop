@@ -2,9 +2,11 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CustomFont } from '../shared/fonts'
+import { streamChunk } from './support/streamChunk.ts'
 
 /* access reads from the server's memory: there is no database here */
 vi.mock('../server/workspaces/accessReads.ts', () => import('./memoryAccess.ts'))
+vi.mock('../server/workspaces/customAgents.ts', () => import('./support/shippedAgents.ts'))
 vi.mock('../server/db/persist.ts', async () => (await import('./support/persistStandIn.ts')).persistStandIn())
 
 /* the library itself is tested in fontLibrary.server.test.ts: here, what reaches it */
@@ -14,7 +16,7 @@ vi.mock('../server/assets/fonts.ts', async (importOriginal) => {
   return {
     ...real,
     fontsForCanvas: () => [],
-    canUseScope: (scope: { workspaceId?: string }, userId: string) => !scope.workspaceId || userId === 'member',
+    canUseScope: async (scope: { workspaceId?: string }, userId: string) => !scope.workspaceId || userId === 'member',
     addFont: async (scope: unknown, user: { id: string }, buf: Buffer, fileName: string): Promise<CustomFont> => {
       added.push({ scope, user, fileName, size: buf.length })
       return {
@@ -532,7 +534,7 @@ describe('over MCP', () => {
     await call('create_frame', { canvas_id: canvasId, name: 'Stream', html: doc('') })
     const frameId = frames().find((frame) => frame.name === 'Stream')!.id
     const person = actions.resolveActor({ name: 'Kevin', kind: 'user' })
-    actions.appendFrameHtml(frameId, openCardDoc, person, { start: true, done: true })
+    await streamChunk(frameId, openCardDoc, person, { start: true, done: true })
     expect(actions.isFrameMidStream(frameId)).toBe(false)
     expect(actions.takeComponentIssues(frameId).map((issue) => issue.code)).toContain('unclosed_use')
   })
@@ -647,7 +649,9 @@ describe('over MCP', () => {
   })
 
   it('streams past a component whose image expands into the frame', async () => {
-    ;(await import('../server/canvas/components/componentActions.ts')).createComponentFromHtml(
+    await (
+      await import('../server/canvas/frames/frameComponents.ts')
+    ).createComponentFromHtml(
       canvasId,
       { name: 'Badge', html: `<div><img src="${PNG}"></div>` },
       actions.resolveActor({ name: 'Kevin', kind: 'user' }),
@@ -675,11 +679,13 @@ describe('over MCP', () => {
 
   it('lets a component keep a picture its template already has', async () => {
     const badge = `<div><img src="${PNG}"></div>`
-    const def = (await import('../server/canvas/components/componentActions.ts')).createComponentFromHtml(
+    const { component: def } = await (
+      await import('../server/canvas/frames/frameComponents.ts')
+    ).createComponentFromHtml(
       canvasId,
       { name: 'Badge', html: badge },
       actions.resolveActor({ name: 'Kevin', kind: 'user' }),
-    ).component
+    )
     const result = await call('update_component', {
       canvas_id: canvasId,
       component: def.name,
@@ -689,11 +695,13 @@ describe('over MCP', () => {
   })
 
   it('checks the edited template once when find and replace both name a legacy image', async () => {
-    const def = (await import('../server/canvas/components/componentActions.ts')).createComponentFromHtml(
+    const { component: def } = await (
+      await import('../server/canvas/frames/frameComponents.ts')
+    ).createComponentFromHtml(
       canvasId,
       { name: 'Badge', html: `<div><img src="${PNG}"></div>` },
       actions.resolveActor({ name: 'Editor', kind: 'user' }),
-    ).component
+    )
     const update = (replace: string, css?: string) =>
       call('update_component', { canvas_id: canvasId, component: def.name, find: `src="${PNG}"`, replace, css })
     const keep = await update(`src="${PNG}" alt="Badge"`)

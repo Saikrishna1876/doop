@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Actor, ServerMessage } from '../shared/types'
+import { streamChunk } from './support/streamChunk.ts'
 
 /* persistence is not under test: what the canvas write entry does with an import's writes is.
    Frame rows are only counted, to show what an undone write never stored */
@@ -53,11 +54,11 @@ const framesOn = (id: string) => store.getCanvas(id)?.frames ?? []
 
 /** The store refuses the `nth` frame it is asked to make from now on, as storage might. */
 function refuseCreate(nth: number) {
-  const create = store.createFrame.bind(store)
+  const insert = store.insertFrame.bind(store)
   let calls = 0
-  return vi.spyOn(store, 'createFrame').mockImplementation((...args) => {
+  return vi.spyOn(store, 'insertFrame').mockImplementation((...args) => {
     if (++calls === nth) throw new Error('storage refused')
-    return create(...args)
+    return insert(...args)
   })
 }
 
@@ -138,7 +139,7 @@ describe('an import that lands frame after frame in the background', () => {
           input: { name: 'One' },
           actor: person,
         })
-        vi.spyOn(store, 'createFrame').mockImplementationOnce(() => {
+        vi.spyOn(store, 'insertFrame').mockImplementationOnce(() => {
           throw new WorkBudgetError('test', canvasId, 'bytes')
         })
         await landImportFrame('website import', canvasId, {
@@ -184,7 +185,7 @@ describe('the element-id backfill command', () => {
 
   it('refuses a frame that is being streamed into', async () => {
     const frame = actions.createFrame(canvasId, { name: 'Streaming', html: page }, person)!
-    actions.appendFrameHtml(frame.id, '<main><p>one</p>', person, { start: true })
+    await streamChunk(frame.id, '<main><p>one</p>', person, { start: true })
     const html = store.getFrame(frame.id)!.html
     expect(
       await runCanvasWrite(canvasId, {

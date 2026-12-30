@@ -46,6 +46,7 @@ import { setCropEditing } from './cropVisibility'
 import { imageCropTarget, replaceImage } from './images'
 import { inspect, rootFill } from './inspect'
 import { editGeometry } from './move'
+import { whenRevealed } from './morph'
 import { pathInfo, setMovingDrawing, setPathEditing } from './paths'
 import { protoHtmlChanged, type ProtoMessageType } from './proto'
 import type { EditorMessage, EditorMessageOf } from './protocol'
@@ -81,9 +82,7 @@ function notifyFrameUpdated(): void {
   postToEditor({ type: 'doop:frame-updated' })
 }
 
-/* The editor then asks about every element it outlines or pins, so a page of
-   images that come in one after the other is told of once, and one that never
-   stops loading them twice a second. */
+/* Coalesce load events because each notification triggers new measurements for the whole selection. */
 function notifyLoaded(): void {
   clearTimeout(settledTimer)
   settledTimer = setTimeout(notifyFrameUpdated, LOADS_SETTLE_MS)
@@ -199,10 +198,7 @@ function setVisibility(selector: unknown, hidden: unknown): boolean {
   return !!hideEl
 }
 
-/* a lock set from the Layers panel lands on the live element at once: a
-   save made before the new document is shown here serializes this one, and
-   would drop the attribute. A lock over the element being typed in closes
-   that text. */
+/* Apply the lock immediately so an intervening save cannot overwrite it. */
 function setLock(selector: unknown, locked: unknown): boolean {
   const lockEl = styleTarget(selector)
   if (lockEl) {
@@ -238,10 +234,7 @@ function locate(d: EditorMessageOf<'doop:locate'>): void {
   })
 }
 
-/* A frame-updated message only means the DOM changed. Wait for two
-   animation callbacks with recent timestamps, ignoring older ticks queued
-   while the overview was rendering. This estimates readiness, not paint
-   completion. A newer request supersedes any outstanding sample. */
+/* A DOM update does not imply a paint. Wait two animation callbacks before sampling. */
 let zoomSample = 0
 function zoomReady({ since, timeout, reqId }: EditorMessageOf<'doop:zoom-ready'>) {
   cancelAnimationFrame(zoomSample)
@@ -267,10 +260,6 @@ function inspectUnlocked(selectors: string[]): InspectedLayer[] {
    replay.ts's; everything else the editor sends is handled here. */
 type CommandType = Exclude<EditorMessage['type'], ProtoMessageType | 'doop:replay'>
 
-/* One handler per message the editor sends (protocol.ts): a message added
-   there without a handler here is a type error. The fields are the editor's
-   (frameBridge posts them typed); the checks some handlers make on them are
-   the ones they always made. */
 const handlers: { [T in CommandType]: (d: EditorMessageOf<T>, ev: MessageEvent) => void } = {
   'doop:runtime-port': (_d, ev) => {
     if (!runtimePort && ev.ports && ev.ports[0]) adoptRuntimePort(ev.ports[0])
@@ -482,6 +471,11 @@ const handlers: { [T in CommandType]: (d: EditorMessageOf<T>, ev: MessageEvent) 
   },
   'doop:locate': locate,
   'doop:zoom-ready': zoomReady,
+  /* the second callback comes after the frame the first one was for has been drawn */
+  'doop:painted': ({ reqId }) =>
+    whenRevealed(() =>
+      requestAnimationFrame(() => requestAnimationFrame(() => answer('doop:painted-result', reqId, {}))),
+    ),
 }
 
 function handle(d: EditorMessage, ev: MessageEvent): void {

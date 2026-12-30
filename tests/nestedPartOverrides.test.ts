@@ -3,10 +3,10 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../server/workspaces/accessReads.ts', () => import('./memoryAccess.ts'))
+vi.mock('../server/workspaces/customAgents.ts', () => import('./support/shippedAgents.ts'))
 vi.mock('../server/db/persist.ts', async () => (await import('./support/persistStandIn.ts')).persistStandIn())
 
 import * as actions from '../server/canvas/actions.ts'
-import { changeInstances } from '../server/canvas/components/componentActions.ts'
 import { restingHtml, wakingHtml } from '../server/canvas/frames/frameRest.ts'
 import { buildMcpServer } from '../server/agents/mcp.ts'
 import { store } from '../server/canvas/store.ts'
@@ -14,6 +14,7 @@ import * as propagation from '../server/canvas/frames/propagation.ts'
 import { ComponentError, type InstanceChange } from '../shared/componentCommands.ts'
 import type { PartOverride } from '../shared/components.ts'
 import { renderedHtml } from './rendered.ts'
+import { changeInstances } from '../server/canvas/frames/frameInstances.ts'
 
 /* An override on a part of a component that is itself a `<doop-use>` (NavBar's Logo) applies to
    the element that nested instance renders as its root, as it does on a plain element part.
@@ -90,7 +91,7 @@ const LOGO_WITH_CLICK = /<a class="logo"[^>]*data-doop-on="click"/
 // with the command below that check. All reads and later edits go through the tools.
 async function legacyOverrides(canvasId: string, frameId: string, overrides: InstanceChange['overrides']) {
   try {
-    changeInstances(canvasId, frameId, [{ instanceId: 'nav111', overrides }], ADA)
+    await changeInstances(canvasId, { frameId, changes: [{ instanceId: 'nav111', overrides }], actor: ADA })
   } catch (error) {
     if (!(error instanceof ComponentError)) throw error
     return { isError: true, text: error.message }

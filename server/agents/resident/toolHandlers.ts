@@ -11,6 +11,7 @@ import { inspectFrameInstances } from '../../canvas/frames/frameRead.ts'
 import { inlineDataRefusal, storedHtmlOf } from '../../canvas/frames/inlineData.ts'
 import { webFontFamilies } from '../../../shared/webFonts.ts'
 import * as actions from '../../canvas/actions.ts'
+import { readComment } from '../../db/persist.ts'
 import { captureFeature } from '../../ops/featureEvents.ts'
 import { inspectFrame } from '../../render/screenshot.ts'
 import { fitNotes, readFitAxes, updateFrameMetaWithFit } from '../frameFit.ts'
@@ -159,7 +160,7 @@ export async function runResidentTool(
         if (!canvas) return fail('canvas not found')
         const pageId = typeof raw.pageId === 'string' && raw.pageId.trim() ? raw.pageId.trim() : undefined
         if (pageId && !canvasPages(canvas).some((page) => page.id === pageId))
-          return fail(frameMetaError({ unknownPage: pageId }, canvas))
+          return fail(frameMetaError({ kind: 'unknown_page', pageId }, canvas))
         const html = completeHtml(raw.html)
         if (!html) return fail(`Invalid create_frame HTML. ${DOCUMENT_HINT}`)
         /* the inline-data guidance before the size refusal, as this tool always answered: the
@@ -447,15 +448,11 @@ export async function runResidentTool(
         ])
       }
       case 'list_backgrounds': {
-        if (!backgrounds.backgroundsEnabled())
-          return fail(
-            'the background library is empty on this server — draw the background as layered CSS gradients instead',
-          )
         const raw = block.input as { query?: string; tone?: string; style?: string; slot?: string; count?: number }
         const query = String(raw.query || '').trim() || undefined
         const pick = <T extends string>(list: readonly T[], v: unknown): T | undefined =>
           list.includes(v as T) ? (v as T) : undefined
-        const listing = backgrounds.browseBackgrounds(
+        const listing = await backgrounds.browseBackgrounds(
           {
             query,
             tone: pick(backgrounds.BACKGROUND_TONES, raw.tone),
@@ -465,6 +462,10 @@ export async function runResidentTool(
           },
           env.BETTER_AUTH_URL,
         )
+        if (!listing)
+          return fail(
+            'the background library is empty on this server — draw the background as layered CSS gradients instead',
+          )
         const { results } = listing
         if (results.length === 0)
           return ok('no backgrounds match the tone/style/slot filters you set — drop one and call again')
@@ -636,10 +637,9 @@ export async function runResidentTool(
       case 'reply_to_comment': {
         const awaiting = (block.input as { awaiting_answer?: unknown }).awaiting_answer === true
         const commentId = String(input.comment_id ?? '')
-        /* a run about a card may answer a thread whose comments are not in memory yet: read here */
-        const thread = await actions.comment(commentId)
+        const thread = await readComment(commentId)
         const canvas = store.getCanvas(canvasId)
-        const people = canvas && thread ? await commentPeople(canvas, threadAuthorIds(thread)) : []
+        const people = canvas && thread ? await commentPeople(canvas, await threadAuthorIds(thread)) : []
         const posted = await replyInThread(
           canvasId,
           commentId,

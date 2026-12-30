@@ -564,7 +564,7 @@ ${LEAN_FRAMES}
 
 Canvases can carry named style guides: markdown packs of brand and style rules
 (palettes, fonts, layout recipes, asset URLs) that every frame on the canvas must
-follow. Humans see them as pinned cards on the canvas itself. get_canvas lists them
+follow. People can read and edit them in the Memory panel. get_canvas lists them
 with one-line summaries; list_guidelines shows the same list on demand.
 
 - Before creating or restyling frames on a canvas that has style guides, call
@@ -836,7 +836,7 @@ commit to directions, then deliver a choice:
   'comments-and-agents': `# Comments and the Doop Agent
 
 Every canvas has a built-in Doop Agent: a set of roles that live in the server and pick
-work up on their own. Humans queue board cards addressed to them, and can route a card
+work up on their own. Humans queue prompts addressed to them, and can route a prompt
 through several in order — design, then copy, then brand, then accessibility:
 
 ${AGENT_ROLES.map((r) => `- **${r.name}** (@${r.id}) — ${r.blurb}`).join('\n')}
@@ -844,7 +844,7 @@ ${AGENT_ROLES.map((r) => `- **${r.name}** (@${r.id}) — ${r.blurb}`).join('\n')
 A canvas's team can have more specialists of its own (its workspace's, or its owner's):
 get_canvas lists them as \`customAgents\`, each with the @mention that reaches it.
 
-They only take work addressed to them: a board card at their stage, an element comment
+They only take work addressed to them: a prompt at their stage, an element comment
 that @mentions them, or feedback on a task they ran. Anything left unaddressed is open
 to you. If a human asks you for something one of these roles owns, just do it — the
 routing is for their benefit, not a lock on your work.

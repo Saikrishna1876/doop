@@ -34,10 +34,12 @@ vi.mock('../server/assets/fonts.ts', () => ({ fontsForCanvas: () => [] }))
 
 const actions = await import('../server/canvas/actions.ts')
 const { store } = await import('../server/canvas/store.ts')
+const { renderableFrame } = await import('../server/canvas/frames/unloadedFrames.ts')
+const { createComponentFromHtml, updateComponent } = await import('../server/canvas/frames/frameComponents.ts')
+const { changeInstances } = await import('../server/canvas/frames/frameInstances.ts')
 const propagation = await import('../server/canvas/frames/propagation.ts')
 const { prepareFrameHtml } = await import('../server/canvas/components/components.ts')
-const { changeInstances, createComponentFromHtml, deleteComponent, detachAllInstances, updateComponent } =
-  await import('../server/canvas/components/componentActions.ts')
+const { deleteComponent, detachAllInstances } = await import('../server/canvas/components/componentActions.ts')
 const { sourceHtml, stampRender } = await import('../server/canvas/frames/frameCompose.ts')
 const { forgetKeptReferences, restingHtml, wakingHtml } = await import('../server/canvas/frames/frameRest.ts')
 const { forgetKeptTemplates, lostUsePlaceholder, reviveLostUses } =
@@ -48,6 +50,8 @@ const { runOperation, usage } = await import('../server/canvas/workBudget.ts')
 const { newElementId, withIdStream } = await import('../shared/elementId.ts')
 const { readStored } = await import('../shared/frameWake.ts')
 const { canvasPages } = await import('../shared/pages.ts')
+const { annotatedFields } = await import('../shared/frameFields.ts')
+const { frameFields } = await import('../server/canvas/frames/frameHtml.ts')
 
 /* the canvases stay in memory, as with someone in their room (their rows are not in this stand-in
    database): only their pages leave when idle */
@@ -88,10 +92,10 @@ const BUTTON = '<button class="btn"><span data-doop-prop="label">Buy</span><i cl
 const CARD =
   '<div class="card"><h2 data-doop-prop="title">Title</h2><div class="body" data-doop-slot="body"><p>Default</p></div><doop-use component="Button" label="Inside"></doop-use></div>'
 
-function setup(name = 'at rest') {
+async function setup(name = 'at rest') {
   const canvas = store.createCanvas(name, 'kevin')
-  createComponentFromHtml(canvas.id, { name: 'Button', html: BUTTON, css: '.btn { padding: 8px }' }, human)
-  createComponentFromHtml(canvas.id, { name: 'Card', html: CARD, css: '.card { border: 1px solid }' }, human)
+  await createComponentFromHtml(canvas.id, { name: 'Button', html: BUTTON, css: '.btn { padding: 8px }' }, human)
+  await createComponentFromHtml(canvas.id, { name: 'Card', html: CARD, css: '.card { border: 1px solid }' }, human)
   const frame = (body: string, pageId?: string) =>
     actions.createFrame(canvas.id, { name: 'Page', html: doc(body), ...(pageId ? { pageId } : {}) }, human)!
   return { canvas, frame }
@@ -124,8 +128,8 @@ afterEach(async () => {
 })
 
 describe('a frame at rest', () => {
-  it('holds each instance as a reference by id, and reads back to the same bytes', () => {
-    const { canvas, frame } = setup()
+  it('holds each instance as a reference by id, and reads back to the same bytes', async () => {
+    const { canvas, frame } = await setup()
     const page = frame(
       [
         '  <!-- a comment <doop-use component="Button"></doop-use> stays a comment -->',
@@ -152,8 +156,8 @@ describe('a frame at rest', () => {
     expect(stored).toContain('<script>const text = \'<doop-use component="Button"></doop-use>\'</script>')
   })
 
-  it('keeps overrides of every kind: a prop, a part’s style and attribute, a hidden part, rewritten children', () => {
-    const { canvas, frame } = setup()
+  it('keeps overrides of every kind: a prop, a part’s style and attribute, a hidden part, rewritten children', async () => {
+    const { canvas, frame } = await setup()
     const page = frame(
       '<doop-use component="Button" label="A"></doop-use><doop-use component="Button"></doop-use><doop-use component="Card"></doop-use>',
     )
@@ -163,10 +167,9 @@ describe('a frame at rest', () => {
       (match) => match[1]!,
     )
     const [rootPart, labelPart, iconPart] = parts
-    changeInstances(
-      canvas.id,
-      page.id,
-      [
+    await changeInstances(canvas.id, {
+      frameId: page.id,
+      changes: [
         {
           instanceId: first!,
           props: { label: 'Changed' },
@@ -177,8 +180,8 @@ describe('a frame at rest', () => {
         },
         { instanceId: second!, overrides: { [labelPart!]: { style: { 'font-weight': '600' } } } },
       ],
-      human,
-    )
+      actor: human,
+    })
     /* rewritten children: an `html` override on that one element */
     const card = def(canvas.id, 'Card')
     actions.updateFrame(
@@ -195,12 +198,16 @@ describe('a frame at rest', () => {
     expect(awake(canvas.id, stored)).not.toMatch(new RegExp(`${first}"[^>]*>.*?class="ico"[^<]*<\\/i>.*?${second}`))
   })
 
-  it('keeps slot content, nested instances with their derived ids, and an override inside a nested one', () => {
-    const { canvas, frame } = setup()
+  it('keeps slot content, nested instances with their derived ids, and an override inside a nested one', async () => {
+    const { canvas, frame } = await setup()
     const page = frame('<doop-use component="Card" title="T"><ul><li>one</li></ul></doop-use>')
     const button = def(canvas.id, 'Button')
     const nestedId = instanceIds(html(page.id), button.id)[0]!
-    changeInstances(canvas.id, page.id, [{ instanceId: nestedId, props: { label: 'Nested changed' } }], human)
+    await changeInstances(canvas.id, {
+      frameId: page.id,
+      changes: [{ instanceId: nestedId, props: { label: 'Nested changed' } }],
+      actor: human,
+    })
     expect(html(page.id)).toContain('Nested changed')
     const stored = expectLossless(page.id)
     /* the nested instance is the template's: its id is not stored, and comes back the same */
@@ -209,10 +216,10 @@ describe('a frame at rest', () => {
     expect(stored).toContain('<ul><li>one</li></ul>')
   })
 
-  it('draws nothing from a command’s id stream when it renders a nested instance, or reads a frame', () => {
+  it('draws nothing from a command’s id stream when it renders a nested instance, or reads a frame', async () => {
     /* a canvas actor reads a frame from storage while a command runs, the server reads it from
        memory: what a read mints must not move the command's stream along */
-    const { canvas, frame } = setup()
+    const { canvas, frame } = await setup()
     const page = frame('<doop-use component="Card" title="T"></doop-use>')
     const stored = atRest(page.id)
     const first = (read?: () => unknown) =>
@@ -228,9 +235,9 @@ describe('a frame at rest', () => {
     expect(readStored(stored, defsOf(canvas.id), 'test', { ownIds: true }).html).toBe(awake(canvas.id, stored))
   })
 
-  it('derives a keyless nested instance’s id from where it sits, drawing nothing', () => {
+  it('derives a keyless nested instance’s id from where it sits, drawing nothing', async () => {
     /* a main saved before nested uses were keyed: its <doop-use> wears no part key */
-    const { canvas, frame } = setup()
+    const { canvas, frame } = await setup()
     const page = frame('<doop-use component="Card" title="T"></doop-use>')
     const stored = atRest(page.id)
     const keyless = defsOf(canvas.id).map((each) =>
@@ -250,8 +257,8 @@ describe('a frame at rest', () => {
     expect(instanceIds(once.woken, def(canvas.id, 'Button').id)).toHaveLength(1)
   })
 
-  it('leaves a reference alone that is text of an attribute: rewritten children holding a nested instance', () => {
-    const { canvas, frame } = setup()
+  it('leaves a reference alone that is text of an attribute: rewritten children holding a nested instance', async () => {
+    const { canvas, frame } = await setup()
     const page = frame('<doop-use component="Card" title="T"></doop-use>')
     /* the Card's children reordered: an `html` override on its root, kept in the marker as
        markup, with the nested Button in it as <doop-use> */
@@ -273,7 +280,7 @@ describe('a frame at rest', () => {
   })
 
   it('keeps element ids stamped inside an instance, where comments and links point', async () => {
-    const { canvas, frame } = setup()
+    const { canvas, frame } = await setup()
     const page = frame('<doop-use component="Button" label="A"></doop-use><doop-use component="Card"></doop-use>')
     const inButton = await actions.ensureElementId(page.id, 'body > button > span', 'Kevin')
     const inNested = await actions.ensureElementId(page.id, 'body > div > button > i', 'Kevin')
@@ -289,8 +296,8 @@ describe('a frame at rest', () => {
     expect(restingHtml(back, defsOf(canvas.id))).toBe(stored)
   })
 
-  it('keeps the key and the element id of an instance inside a main', () => {
-    const { canvas } = setup()
+  it('keeps the key and the element id of an instance inside a main', async () => {
+    const { canvas } = await setup()
     const card = def(canvas.id, 'Card')
     const button = def(canvas.id, 'Button')
     const main = store.getFrame(card.mainFrameId!)!
@@ -304,11 +311,15 @@ describe('a frame at rest', () => {
     )
   })
 
-  it('leaves a detached element and its frozen stylesheet as they are', () => {
-    const { canvas, frame } = setup()
+  it('leaves a detached element and its frozen stylesheet as they are', async () => {
+    const { canvas, frame } = await setup()
     const page = frame('<doop-use component="Button" label="Kept"></doop-use><doop-use component="Button"></doop-use>')
     const [first] = instanceIds(html(page.id), def(canvas.id, 'Button').id)
-    changeInstances(canvas.id, page.id, [{ instanceId: first!, detach: true }], human)
+    await changeInstances(canvas.id, {
+      frameId: page.id,
+      changes: [{ instanceId: first!, detach: true }],
+      actor: human,
+    })
     expect(html(page.id)).toContain(DOOP_ATTR.detachedFrom)
     const stored = expectLossless(page.id)
     expect(stored).toContain(DOOP_ATTR.detachedFrom)
@@ -316,15 +327,19 @@ describe('a frame at rest', () => {
   })
 
   it('reads back at the component’s current markup, as a propagation would have rewritten it', async () => {
-    const { canvas, frame } = setup()
+    const { canvas, frame } = await setup()
     const page = frame('<doop-use component="Button" label="A"></doop-use><doop-use component="Card"></doop-use>')
     const [first] = instanceIds(html(page.id), def(canvas.id, 'Button').id)
-    changeInstances(canvas.id, page.id, [{ instanceId: first!, props: { label: 'Mine' } }], human)
+    await changeInstances(canvas.id, {
+      frameId: page.id,
+      changes: [{ instanceId: first!, props: { label: 'Mine' } }],
+      actor: human,
+    })
     const storedBefore = atRest(page.id)
     const renderedBefore = html(page.id)
 
     stubEnv('DOOP_DEFER_COMPONENT_PROPAGATION', 'true')
-    updateComponent(canvas.id, 'Button', { find: 'class="btn"', replace: 'class="btn big"' }, human)
+    await updateComponent(canvas.id, 'Button', { find: 'class="btn"', replace: 'class="btn big"' }, human)
     await propagation.whenIdle()
     expect(html(page.id)).toBe(renderedBefore)
 
@@ -345,8 +360,8 @@ describe('a frame at rest', () => {
     expect(awake(canvas.id, mixed)).toBe(expected)
   })
 
-  it('takes a frame that needs nothing as it is stored, without parsing it', () => {
-    const { canvas, frame } = setup()
+  it('takes a frame that needs nothing as it is stored, without parsing it', async () => {
+    const { canvas, frame } = await setup()
     const page = frame('<doop-use component="Button"></doop-use><p>text</p>')
     const rendered = html(page.id)
     const plain = doc('<p>no components</p>')
@@ -375,7 +390,7 @@ describe('the round trip, for frames made at random through the real write paths
     const next = random(20261118)
     const pick = <T>(list: readonly T[]) => list[Math.floor(next() * list.length)]!
     const words = ['Buy', 'Go & see', 'Ünïcode ✓', 'a "quoted" one', "it's", '<b>not markup</b>', '   spaced   ']
-    const { canvas, frame } = setup('random')
+    const { canvas, frame } = await setup('random')
     const uses = () =>
       Array.from({ length: 1 + Math.floor(next() * 6) }, () => {
         const kind = next()
@@ -397,17 +412,28 @@ describe('the round trip, for frames made at random through the real write paths
       )
       for (const instanceId of ids) {
         const roll = next()
-        if (roll < 0.25) changeInstances(canvas.id, page.id, [{ instanceId, props: { label: pick(words) } }], human)
+        if (roll < 0.25)
+          await changeInstances(canvas.id, {
+            frameId: page.id,
+            changes: [{ instanceId, props: { label: pick(words) } }],
+            actor: human,
+          })
         else if (roll < 0.45)
-          changeInstances(
-            canvas.id,
-            page.id,
-            [{ instanceId, overrides: { [pick(parts)]: { style: { color: 'red' }, attrs: { title: pick(words) } } } }],
-            human,
-          )
+          await changeInstances(canvas.id, {
+            frameId: page.id,
+            changes: [
+              { instanceId, overrides: { [pick(parts)]: { style: { color: 'red' }, attrs: { title: pick(words) } } } },
+            ],
+            actor: human,
+          })
         else if (roll < 0.55)
-          changeInstances(canvas.id, page.id, [{ instanceId, overrides: { [parts[2]!]: { hidden: true } } }], human)
-        else if (roll < 0.6) changeInstances(canvas.id, page.id, [{ instanceId, detach: true }], human)
+          await changeInstances(canvas.id, {
+            frameId: page.id,
+            changes: [{ instanceId, overrides: { [parts[2]!]: { hidden: true } } }],
+            actor: human,
+          })
+        else if (roll < 0.6)
+          await changeInstances(canvas.id, { frameId: page.id, changes: [{ instanceId, detach: true }], actor: human })
       }
       /* an inline edit in the editor: the document comes back with something changed inside */
       if (next() < 0.5)
@@ -429,8 +455,8 @@ describe('the round trip, for frames made at random through the real write paths
     /* the components move on, and no frame hears of it: what was stored reads back as the
        pipeline would have brought each frame up to date */
     stubEnv('DOOP_DEFER_COMPONENT_PROPAGATION', 'true')
-    updateComponent(canvas.id, 'Button', { find: 'class="ico"', replace: 'class="ico arrow" hidden' }, human)
-    updateComponent(canvas.id, 'Card', { find: 'class="card"', replace: 'class="card raised"' }, human)
+    await updateComponent(canvas.id, 'Button', { find: 'class="ico"', replace: 'class="ico arrow" hidden' }, human)
+    await updateComponent(canvas.id, 'Card', { find: 'class="card"', replace: 'class="card raised"' }, human)
     await propagation.whenIdle()
     for (const page of frames) {
       const { stored, rendered } = before.get(page.id)!
@@ -449,8 +475,8 @@ describe('a definition that is damaged or gone', () => {
   const without = (canvas: Canvas, name: string): ComponentDef[] =>
     (canvas.components ?? []).filter((each) => each.name !== name)
 
-  it('never becomes a reference at rest: unknown, deleted, hollow, not stored yet, or without an element id', () => {
-    const { canvas, frame } = setup()
+  it('never becomes a reference at rest: unknown, deleted, hollow, not stored yet, or without an element id', async () => {
+    const { canvas, frame } = await setup()
     const page = frame('<doop-use component="Button" label="A"></doop-use><doop-use component="Card"></doop-use>')
     const rendered = html(page.id)
     const all = defsOf(canvas.id)
@@ -482,8 +508,8 @@ describe('a definition that is damaged or gone', () => {
     expect(awake(canvas.id, afterDelete)).toBe(rendered)
   })
 
-  it('keeps a reference it cannot render as a visible placeholder, stores it back as it was, and renders it once repaired', () => {
-    const { canvas, frame } = setup()
+  it('keeps a reference it cannot render as a visible placeholder, stores it back as it was, and renders it once repaired', async () => {
+    const { canvas, frame } = await setup()
     const page = frame('<p>before</p><doop-use component="Button" label="Kept"></doop-use><p>after</p>')
     const stored = atRest(page.id)
     const reference = /<doop-use [^>]*><\/doop-use>/.exec(stored)![0]
@@ -515,9 +541,9 @@ describe('a definition that is damaged or gone', () => {
     expect(sourceHtml(canvas.id, written)).toBe(html(page.id))
   })
 
-  it('renders a hollow definition’s references from its newest kept revision, and says so', () => {
-    const { canvas, frame } = setup()
-    updateComponent(canvas.id, 'Button', { find: 'class="btn"', replace: 'class="btn v2"' }, human)
+  it('renders a hollow definition’s references from its newest kept revision, and says so', async () => {
+    const { canvas, frame } = await setup()
+    await updateComponent(canvas.id, 'Button', { find: 'class="btn"', replace: 'class="btn v2"' }, human)
     const page = frame('<doop-use component="Button" label="Kept"></doop-use>')
     const stored = atRest(page.id)
     const button = def(canvas.id, 'Button')
@@ -541,8 +567,8 @@ describe('a definition that is damaged or gone', () => {
     expect(restingHtml(lost, hollowed([]))).toBe(stored)
   })
 
-  it('renders a reference to a component deleted since the frame was stored, frozen as it was', () => {
-    const { canvas, frame } = setup()
+  it('renders a reference to a component deleted since the frame was stored, frozen as it was', async () => {
+    const { canvas, frame } = await setup()
     const page = frame('<doop-use component="Button" label="Kept"></doop-use>')
     const stored = atRest(page.id)
     const rendered = html(page.id)
@@ -550,8 +576,8 @@ describe('a definition that is damaged or gone', () => {
     expect(awake(canvas.id, stored)).toBe(rendered)
   })
 
-  it('keeps a reference whole when a component its template is built from is missing', () => {
-    const { canvas, frame } = setup()
+  it('keeps a reference whole when a component its template is built from is missing', async () => {
+    const { canvas, frame } = await setup()
     const page = frame('<doop-use component="Card" title="Outer"><p>slot</p></doop-use>')
     const stored = atRest(page.id)
     vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -573,8 +599,8 @@ describe('a definition that is damaged or gone', () => {
 })
 
 describe('what reading and storing cost', () => {
-  it('parses a template once however many instances are read, and nothing again for an unchanged save', () => {
-    const { canvas, frame } = setup()
+  it('parses a template once however many instances are read, and nothing again for an unchanged save', async () => {
+    const { canvas, frame } = await setup()
     const page = frame(
       Array.from({ length: 200 }, (_, index) => `<doop-use component="Button" label="No ${index}"></doop-use>`).join(
         '',
@@ -600,7 +626,7 @@ describe('what reading and storing cost', () => {
   })
 
   it('opens the page with placeholders, loudly, for a frame it could not render within its budget', async () => {
-    const { canvas, frame } = setup()
+    const { canvas, frame } = await setup()
     const big = `<p>${'x'.repeat(1_200_000)}</p>`
     const page = frame(`<doop-use component="Card" title="Big">${big}</doop-use>`)
     await propagation.whenIdle()
@@ -626,7 +652,7 @@ describe('what reading and storing cost', () => {
 describe('a main that changes its markup', () => {
   /** Two pages using the Button; the second is not in memory when the Button changes. */
   async function twoPages() {
-    const { canvas, frame } = setup('two pages')
+    const { canvas, frame } = await setup('two pages')
     const first = canvasPages(canvas)[0]!
     const second = actions.createCanvasPage(canvas.id, 'Second', human)!.page
     const open = frame('<doop-use component="Button" label="Open"></doop-use><p>open</p>', first.id)
@@ -645,7 +671,7 @@ describe('a main that changes its markup', () => {
     const { canvas, open, closed, plain, second, release } = await twoPages()
     const main = (await store.loadFrame(def(canvas.id, 'Button').mainFrameId!))!
     const stampBefore = stampRender(renderStamp(store.getFrame(open.id)!), store.getFrame(open.id)!)
-    const closedStamp = stampRender(renderStamp(store.getFrame(closed.id)!), (await store.renderableFrame(closed.id))!)
+    const closedStamp = stampRender(renderStamp(store.getFrame(closed.id)!), (await renderableFrame(closed.id))!)
     expect(stampCurrent(store.getFrame(closed.id)!, closedStamp)).toBe(true)
     const versions = { open: store.getFrame(open.id)!.updatedAt, closed: store.getFrame(closed.id)!.updatedAt }
     const rowsBefore = { open: rows.frames.get(open.id), closed: rows.frames.get(closed.id) }
@@ -684,7 +710,7 @@ describe('a main that changes its markup', () => {
     /* renders made before the change are retired, of the frame that is not in memory too */
     expect(stampCurrent(store.getFrame(open.id)!, stampBefore)).toBe(false)
     expect(stampCurrent(store.getFrame(closed.id)!, closedStamp)).toBe(false)
-    const fresh = (await store.renderableFrame(closed.id))!
+    const fresh = (await renderableFrame(closed.id))!
     expect(fresh.html).toContain('btn fresh')
     expect(store.isPageLoaded(canvas.id, second.id)).toBe(false)
 
@@ -698,11 +724,11 @@ describe('a main that changes its markup', () => {
   })
 
   it('writes the frame, as before, where what it stores changed too: an instance kept written out', async () => {
-    const { canvas, frame } = setup()
+    const { canvas, frame } = await setup()
     const page = frame('<doop-use component="Button" label="A"></doop-use>')
     /* without an element id the instance is not a reference at rest */
     const anonymous = html(page.id).replace(new RegExp(` ${DOOP_ATTR.id}="[^"]+"`), '')
-    store.updateFrame(page.id, { html: anonymous }, 'Kevin', { annotation: true })
+    store.keepFrame(page, annotatedFields(frameFields(page)), { html: anonymous, annotation: true })
     await propagation.whenIdle()
     const before = store.getFrame(page.id)!.updatedAt
     rows.saved.length = 0
@@ -739,9 +765,9 @@ describe('what a review of compact storage found', () => {
     (canvas.components ?? []).filter((each) => each.name !== name)
   const CHIP = '<span class="chip" data-doop-prop="label">Chip</span>'
 
-  it('keeps an instance written out while a component placed in its slot is not stored yet', () => {
-    const { canvas, frame } = setup('slot durability')
-    createComponentFromHtml(canvas.id, { name: 'Chip', html: CHIP }, human)
+  it('keeps an instance written out while a component placed in its slot is not stored yet', async () => {
+    const { canvas, frame } = await setup('slot durability')
+    await createComponentFromHtml(canvas.id, { name: 'Chip', html: CHIP }, human)
     const page = frame(
       '<doop-use component="Card"><div slot="body"><doop-use component="Chip" label="New"></doop-use></div></doop-use>',
     )
@@ -760,8 +786,8 @@ describe('what a review of compact storage found', () => {
   })
 
   it('stores the frames using a deleted component again, its instances written out and frozen', async () => {
-    const { canvas, frame } = setup('deleted frozen')
-    createComponentFromHtml(
+    const { canvas, frame } = await setup('deleted frozen')
+    await createComponentFromHtml(
       canvas.id,
       { name: 'Tile', html: '<div class="tile"><doop-use component="Button" label="Go"></doop-use></div>' },
       human,
@@ -777,15 +803,15 @@ describe('what a review of compact storage found', () => {
     const frozen = html(page.id)
     /* the Button it was built from changes: the deleted Tile's instance does not follow, in
        memory or read back from its row */
-    updateComponent(canvas.id, 'Button', { html: BUTTON.replace('→', '↗') }, human)
+    await updateComponent(canvas.id, 'Button', { html: BUTTON.replace('→', '↗') }, human)
     await propagation.whenIdle()
     expect(awake(canvas.id, rows.frames.get(page.id)!)).toBe(html(page.id))
     expect(html(page.id)).toBe(frozen)
   })
 
-  it('keeps an instance written out while a deleted component’s instance sits in its slot', () => {
-    const { canvas, frame } = setup('deleted in a slot')
-    createComponentFromHtml(canvas.id, { name: 'Chip', html: CHIP }, human)
+  it('keeps an instance written out while a deleted component’s instance sits in its slot', async () => {
+    const { canvas, frame } = await setup('deleted in a slot')
+    await createComponentFromHtml(canvas.id, { name: 'Chip', html: CHIP }, human)
     const page = frame(
       '<doop-use component="Card"><div slot="body"><doop-use component="Chip" label="Old"></doop-use></div></doop-use>',
     )
@@ -797,7 +823,7 @@ describe('what a review of compact storage found', () => {
 
   it('counts a frame’s instances again once its page is read back rendering something else', async () => {
     const { usageOf } = await import('../server/canvas/components/componentUsage.ts')
-    const { canvas, frame } = setup('usage after reload')
+    const { canvas, frame } = await setup('usage after reload')
     const page = frame('<doop-use component="Button" label="A"></doop-use>')
     const two = frame(
       '<doop-use component="Button" label="B"></doop-use><doop-use component="Button" label="C"></doop-use>',
@@ -814,8 +840,8 @@ describe('what a review of compact storage found', () => {
     expect(counted()).toBe(2)
   })
 
-  it('keeps a placeholder through a write while a component its reference nests is still missing', () => {
-    const { canvas, frame } = setup('placeholder through a write')
+  it('keeps a placeholder through a write while a component its reference nests is still missing', async () => {
+    const { canvas, frame } = await setup('placeholder through a write')
     const page = frame('<doop-use component="Card" title="Kept"></doop-use>')
     const whole = html(page.id)
     const all = canvas.components!
@@ -835,18 +861,18 @@ describe('what a review of compact storage found', () => {
   })
 
   it('brings a re-rendered frame’s asset references up to date, though no row is written', async () => {
-    const { canvas, frame } = setup('assets after a re-render')
+    const { canvas, frame } = await setup('assets after a re-render')
     const page = frame('<doop-use component="Button" label="A"></doop-use>')
     rows.saved.length = 0
     rows.refreshed.length = 0
-    updateComponent(canvas.id, 'Button', { html: BUTTON.replace('→', '<img src="/a/new.png">') }, human)
+    await updateComponent(canvas.id, 'Button', { html: BUTTON.replace('→', '<img src="/a/new.png">') }, human)
     await propagation.whenIdle()
     expect(rows.saved).not.toContain(page.id)
     expect(rows.refreshed).toContain(page.id)
   })
 
-  it('still expands a reference that follows text a stray `<` and an apostrophe make look like an open tag', () => {
-    const { frame } = setup('stray tag')
+  it('still expands a reference that follows text a stray `<` and an apostrophe make look like an open tag', async () => {
+    const { frame } = await setup('stray tag')
     const page = frame(`<pre>if (a<b) print('don't')</pre><doop-use component="Button" label="After"></doop-use>`)
     expect(html(page.id)).toContain(DOOP_ATTR.instance)
     expect(html(page.id)).not.toContain('<doop-use')
