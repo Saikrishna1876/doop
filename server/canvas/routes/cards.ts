@@ -3,10 +3,8 @@ import * as actions from '../actions.ts'
 import * as persist from '../../db/persist.ts'
 import * as allowance from '../../workspaces/allowance.ts'
 import { Refusal, refuse, routesOn, type SessionUser } from '../../http/apiRoute.ts'
-import { charged } from '../../workspaces/chargedWork.ts'
 import { detached, stand, transaction } from '../../db/writes/journal.ts'
-import { loadCanvas } from '../../http/middleware/canvasLoading.ts'
-import { admitTo, canvas } from '../../http/middleware/gates.ts'
+import { canvas } from '../../http/middleware/gates.ts'
 
 /** A new press gets a new id. Keep just the card ids for recent HTTP replays, including
  *  replays arriving after the work has already failed or finished. */
@@ -64,39 +62,18 @@ async function runSubmission(canvasId: string, { id, name }: SessionUser, input:
   return plan
 }
 
-/** The canvas of the task or reply in the path: checked before an answer to it is charged. */
-const canvasOf = (what: 'task' | 'feedback', find: (id: string) => Promise<string | undefined>) => ({
-  admit: async (req: express.Request<{ id: string }>, res: express.Response) => {
-    const canvasId = await find(req.params.id)
-    return canvasId ? admitTo(req, res, canvasId, 'edit') : refuse(404, `${what} not found`)
-  },
-})
-
-const taskCanvas = canvasOf('task', (id) => persist.taskCanvasId(id))
-const feedbackCanvas = canvasOf('feedback', async (id) => (await persist.readFeedbackEntry(id))?.canvasId)
-
 export function mountCardRoutes(app: express.Express): void {
   const on = routesOn(app)
 
-  on('POST /api/canvases/:id/cards', canvas('edit', loadCanvas), ({ canvas, user, body: { requestId, ...card } }) =>
+  on('POST /api/canvases/:id/cards', canvas('edit'), ({ canvas, user, body: { requestId, ...card } }) =>
     submit(canvas.id, user, requestId, { ...card, userId: user.id }),
   )
 
-  on('POST /api/canvases/:canvasId/cards/:id/retry', canvas('edit', loadCanvas), ({ canvas, user, params, body }) =>
+  on('POST /api/canvases/:canvasId/cards/:id/retry', canvas('edit'), ({ canvas, user, params, body }) =>
     submit(canvas.id, user, body.requestId, { retry: params.id }),
   )
 
-  on('POST /api/canvases/:canvasId/cards/:id/stop', canvas('edit', loadCanvas), async ({ canvas, params, user }) => {
+  on('POST /api/canvases/:canvasId/cards/:id/stop', canvas('edit'), async ({ canvas, params, user }) => {
     return (await actions.stopCard(canvas.id, params.id, user.name)) ?? refuse(404, 'card not found')
-  })
-
-  on('POST /api/tasks/:id/feedback', taskCanvas, async ({ canvas, params, user, body: { text } }) => {
-    const reply = () => actions.addTaskFeedback(canvas.id, params.id, user.name, text, user.id)
-    return (await charged(user.id, reply)) ?? refuse(404, 'task not found')
-  })
-
-  on('POST /api/feedback/:id/retry', feedbackCanvas, async ({ params, user }) => {
-    const retry = () => actions.retryTaskFeedback(params.id, user.name)
-    return (await charged(user.id, retry)) ?? refuse(404, 'feedback not found')
   })
 }

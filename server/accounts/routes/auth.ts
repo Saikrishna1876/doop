@@ -5,27 +5,17 @@ import { analyticsConfig } from '../../ops/analytics.ts'
 import { anyone, redirect, routesOn } from '../../http/apiRoute.ts'
 import express from 'express'
 import { eq } from 'drizzle-orm'
-import { toNodeHandler, fromNodeHeaders } from 'better-auth/node'
+import { toNodeHandler } from 'better-auth/node'
 import { firstCanvasOf } from '../../canvas/canvasRows.ts'
 import { auth, loginProvidersConfig } from '../auth.ts'
+import { readSession } from '../sessions.ts'
 import { getInstanceSettings, loginPolicy } from '../instanceSettings.ts'
 import { legacyOAuthRequest, OAuthRequestError } from '../mcpOAuth.ts'
 import { db } from '../../db/index.ts'
 import * as authSchema from '../../db/authSchema.ts'
 
 export function mountAuthRoutes(app: express.Express): void {
-  /* better-auth handles /api/auth/* — mounted before express.json (it reads
-     the raw body itself) and before the session gate below. Being mounted
-     earlier means it also escapes the read-only rule on /api, so an admin
-     who is viewing as someone else is filtered here instead:
-       - the MCP OAuth flow authorises off the browser session, so it would
-         mint a long-lived agent token belonging to the person being viewed,
-         outliving the 15-minute view-as session entirely;
-       - every other write (update-user, change-email, revoke-sessions, …)
-         would edit the account of the person being viewed while the banner
-         says "read only".
-     An allowlist, not a blocklist: whatever endpoints a future better-auth
-     plugin adds are refused by default rather than discovered later. */
+  /* These routes run before the read-only guard. An OAuth grant could outlive impersonation. */
   const MCP_OAUTH_PATHS = /^\/api\/auth\/(mcp\/|oauth2\/(authorize|consent|continue|token))/
   const VIEW_AS_ALLOWED = /^\/api\/auth\/(sign-out|admin\/stop-impersonating)$/
   /* What better-auth's OAuth provider and its jwt plugin serve that Doop has no use for: client,
@@ -56,7 +46,7 @@ export function mountAuthRoutes(app: express.Express): void {
     }
     const restricted = MCP_OAUTH_PATHS.test(req.path) || (req.method !== 'GET' && !VIEW_AS_ALLOWED.test(req.path))
     if (restricted) {
-      const session = await auth.api.getSession({ headers: fromNodeHeaders(req.headers) }).catch(() => null)
+      const session = await readSession(req).catch(() => null)
       if (session && (session.session as { impersonatedBy?: string | null }).impersonatedBy) {
         return res.status(403).json({ error: 'viewing as another user — read only' })
       }
@@ -76,7 +66,7 @@ export function mountPublicAccountRoutes(app: express.Express): void {
      own any more, the dashboard will do. Ahead of the /api session guard:
      a browser arrives here, so a missing session is a redirect, not a 401. */
   on('GET /api/welcome', anyone, async ({ req, query: { connect, signup } }) => {
-    const session = await auth.api.getSession({ headers: fromNodeHeaders(req.headers) }).catch(() => null)
+    const session = await readSession(req).catch(() => null)
     /* ?connect=1 rides along: the lifecycle emails link here with a static URL
        and the canvas page opens the Connect AI modal on it. Signed out (an
        email opened in a fresh browser), the sign-in page gets this URL as its

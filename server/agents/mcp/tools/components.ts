@@ -1,3 +1,4 @@
+import { reportCaughtToolError } from '../diagnostics.ts'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
 import { canvasesFor } from '../../../workspaces/access.ts'
@@ -16,7 +17,7 @@ import { text, textWithNudge, withComponentNotes, err } from '../responses.ts'
 import { agentName, type ToolContext } from '../context.ts'
 
 export function registerComponentTools(server: McpServer, ctx: ToolContext): void {
-  const { ownerId, actorFrom, roleOn, canvasFor, noCanvas, withFeedback, withFeedbackNotice, arrive } = ctx
+  const { ownerId, actorFrom, roleOn, canvasFor, noCanvas, withRepoCardsNotice, arrive } = ctx
 
   for (const tool of COMPONENT_TOOLS) {
     server.registerTool(
@@ -54,9 +55,7 @@ export function registerComponentTools(server: McpServer, ctx: ToolContext): voi
         if (libraryEvent) captureFeature(ownerId, libraryEvent, 'mcp', { canvas_id: canvasId })
         const result = note ? textWithNudge(data, note) : text(data)
         for (const frame of frames ?? []) withComponentNotes(result, frame)
-        return tool.readOnly
-          ? await withFeedbackNotice(result, canvasId, agent ? actor : undefined)
-          : await withFeedback(result, canvasId, actor)
+        return tool.readOnly ? await withRepoCardsNotice(result, canvasId) : result
       }) as never,
     )
   }
@@ -93,6 +92,7 @@ export function registerComponentTools(server: McpServer, ctx: ToolContext): voi
           ],
         }
       } catch (e) {
+        reportCaughtToolError(e)
         return err(e instanceof Error ? e.message : 'render failed')
       }
     },

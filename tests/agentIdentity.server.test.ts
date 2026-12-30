@@ -50,8 +50,7 @@ async function roomState(): Promise<{ agents: Presence[]; open: AgentTask[] }> {
 }
 
 beforeAll(async () => {
-  /* room for the feedback a person leaves (it counts against the resident allowance) */
-  server = await startServer({ RESIDENT_TASK_LIMIT: '100' })
+  server = await startServer()
   owner = await new Client(server).signUp('identity-owner@test.dev', 'Ana')
   visitor = await new Client(server).signUp('identity-visitor@test.dev', 'Ben')
   canvasId = (await (await owner.post('/api/canvases', { name: 'Shared' })).json()).id
@@ -73,7 +72,7 @@ it('reports working tabs only while a visible canvas has an agent with a status'
   const id = (await (await owner.post('/api/canvases', { name: 'Private' })).json()).id
   await owner.patch(`/api/canvases/${id}`, { linkAccess: 'none' })
   const working = async (client: Client) =>
-    (await client.post('/api/desktop/working-canvases', { canvasIds: [canvasId, id] })).json()
+    (await client.post('/api/desktop/working-canvases', { canvasIds: [canvasId, id] })).json() as Promise<string[]>
   const set = (agent_name: string, status: string) =>
     agent.callTool({ name: 'set_status', arguments: { canvas_id: id, agent_name, status } })
   await set('One', 'Drawing')
@@ -111,15 +110,4 @@ it('knows one account’s connections going by one name as one agent', async () 
   const { agents: faces, open } = await roomState()
   expect(faces.filter((p) => p.name === 'Scout')).toHaveLength(1)
   expect(open.filter((t) => t.agentName === 'Scout').map((t) => t.status)).toEqual(['Checking spacing'])
-})
-
-it('tells an agent the feedback it claims is another Claude’s work', async () => {
-  const { open } = await roomState()
-  const bens = open.find((t) => t.status === 'Building the footer')!
-  expect((await owner.post(`/api/tasks/${bens.id}/feedback`, { text: 'Darker, please' })).status).toBe(200)
-  /* Ben's Claude gets first pick; Ana's would wait out OWNER_FIRST_MS */
-  const ben = await connect(visitorKey)
-  const result = await ben.callTool({ name: 'get_feedback', arguments: { canvas_id: canvasId, agent_name: 'Claude' } })
-  const body = JSON.parse((result.content as { text: string }[])[0]!.text) as { feedback: { about?: string }[] }
-  expect(body.feedback.map((f) => f.about)).toEqual(['your work: “Building the footer”'])
 })

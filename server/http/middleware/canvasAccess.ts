@@ -1,3 +1,4 @@
+import { recordOf } from '../../../shared/isRecord.ts'
 import type express from 'express'
 import { NO_PAGES, store } from '../../canvas/store.ts'
 import * as actions from '../../canvas/actions.ts'
@@ -20,7 +21,7 @@ import { holdForResponse } from './canvasLoading.ts'
  *  browser's own writes from everyone else's (the remote-edit flash), and so is
  *  `actor.tab`, which tells the pages open in it apart (server/canvas/frames/contentVersion.ts). */
 export function userActor(req: express.Request) {
-  const { clientId, tab } = req.body?.actor ?? {}
+  const { clientId, tab } = recordOf(recordOf(req.body).actor)
   return actions.resolveActor({
     name: req.user!.name,
     kind: 'user',
@@ -59,7 +60,7 @@ export async function requireReader(req: express.Request, res: express.Response,
 }
 
 /** The canvas opened (store.open) and kept in memory until the response is done. */
-async function openForResponse(res: express.Response, canvasId: string): Promise<Canvas | undefined> {
+export async function openForResponse(res: express.Response, canvasId: string): Promise<Canvas | undefined> {
   const canvas = await store.open(canvasId)
   if (canvas) holdForResponse(res, canvasId, NO_PAGES)
   return canvas

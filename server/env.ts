@@ -14,22 +14,8 @@ import {
 import { FALLBACK_LOCALE, LOCALES } from '../shared/locales.ts'
 
 /**
- * Every environment variable the server reads, declared once with its type
- * and default and parsed at boot. A bad value (a port that is not a number, a
- * boolean that is neither true nor false, a missing production secret) fails
- * the process on startup with a message naming the variable, instead of
- * surfacing later as odd behaviour on whichever request first touches it.
- *
- * Call sites read `env.X` and get a typed value. Keep reads where they are:
- * a module-level constant stays module-level, a read inside a function stays
- * inside the function — the second kind is what lets unit tests flip a
- * variable at runtime (see tests/envStub.ts).
- *
- * `.env.example` is the human-facing documentation; tests/env.test.ts checks
- * that every key declared here is listed there.
- *
- * The Gemini cloud worker (server/models/geminiCloudWorkerMain.ts) is a separate
- * process with its own three variables and does not load this schema.
+ * Keep runtime reads inside functions where tests override individual settings. See .env.example for operator
+ * documentation.
  */
 
 /* ------------------------------------------------------------------ */
@@ -214,7 +200,6 @@ const schema = {
      The platform's stop grace must be above this. */
   SHUTDOWN_LIMIT_MS: positiveInt({ default: 15_000 }),
   DOOP_AGENT_MODEL: str({ default: 'claude-opus-5-5' }),
-  DOOP_DISTILL_MODEL: str({ default: 'claude-haiku-5-5' }),
   DOOP_AGENT_OPENAI_MODEL: str({ default: 'gpt-6.2-sol' }),
   DOOP_AGENT_OPENAI_EFFORT: str({ default: 'medium' }),
   DOOP_AGENT_OPENROUTER_MODEL: str({ default: DEFAULT_OPENROUTER_MODEL }),
@@ -223,9 +208,6 @@ const schema = {
   DOOP_AGENT_KIMI_MODEL: str({ default: DEFAULT_KIMI_MODEL }),
   DOOP_AGENT_KIMI_CODE_MODEL: str({ default: DEFAULT_KIMI_CODE_MODEL }),
   DOOP_AGENT_MISTRAL_MODEL: str({ default: DEFAULT_MISTRAL_MODEL }),
-  /* JSON; parsed and shape-checked where it is used so a parse error never
-     echoes the worker secrets it contains */
-  DOOP_GEMINI_CLOUD_WORKERS: str({ default: undefined }),
   CHATGPT_CONNECT_DISABLED: bool({ default: false }),
   CHATGPT_OAUTH_ISSUER: origin({ default: 'https://auth.openai.com' }),
   CHATGPT_OAUTH_CLIENT_ID: str({ default: 'app_EMoamEEZ73f0CkXaXp7hrann' }),
@@ -351,15 +333,12 @@ const schema = {
   POSTHOG_INGEST_HOST: origin({ default: 'https://us.i.posthog.com' }),
   POSTHOG_ASSETS_HOST: origin({ default: 'https://us-assets.i.posthog.com' }),
 
-  /* Optional agent feedback and tool signals. */
-  GLASSRAY_API_KEY: str({ default: undefined }),
-  GLASSRAY_ENDPOINT: str({ default: undefined }),
-
   /* ---------------------------------------------------- backgrounds */
   BACKGROUNDS_ORIGIN: origin({ default: undefined }),
 
   /* ---------------------------------------------------- rate limits */
-  MCP_UPLOADS_PER_MIN: perMinute({ default: 15 }),
+  MCP_UPLOADS_PER_MIN: perMinute({ default: 120 }),
+  MCP_UPLOAD_MIB_PER_MIN: perMinute({ default: 512 }),
   MCP_SEARCHES_PER_MIN: perMinute({ default: 12 }),
   MCP_GENERATIONS_PER_MIN: perMinute({ default: 6 }),
   MCP_IMPORTS_PER_MIN: perMinute({ default: 5 }),
@@ -394,9 +373,7 @@ export const ENV_KEYS: readonly string[] = Object.keys(schema)
 /* parsing                                                             */
 /* ------------------------------------------------------------------ */
 
-/** A variable set to the empty string (`X=` in a .env file, an empty
- *  compose `environment:` entry) means unset, not "the empty string":
- *  it takes the default like a missing variable would. */
+/** Treat empty or whitespace-only values as unset so defaults still apply. */
 function presentVars(source: NodeJS.ProcessEnv): Record<string, string> {
   const present: Record<string, string> = {}
   for (const [key, value] of Object.entries(source)) {
@@ -405,9 +382,7 @@ function presentVars(source: NodeJS.ProcessEnv): Record<string, string> {
   return present
 }
 
-/** Throws one error naming every bad variable, instead of envalid's default
- *  of printing and calling process.exit — an exception carries the message
- *  through tests and through whatever supervises the server process. */
+/** Throw instead of exiting so tests and supervisors can inspect all validation failures. */
 function reporter({ errors }: ReporterOptions<unknown>): void {
   const lines = Object.entries(errors).map(([key, error]) => {
     if (!(error instanceof Error)) return `  ${key}: invalid`
@@ -419,9 +394,7 @@ function reporter({ errors }: ReporterOptions<unknown>): void {
 
 function parse() {
   const source = presentVars(process.env)
-  /* envalid applies devDefault only when NODE_ENV is explicitly set to
-     something other than production; doop treats an unset NODE_ENV as
-     development (bun run dev, the test harness), so say so */
+  /* envalid needs an explicit non-production NODE_ENV to apply development defaults. */
   source.NODE_ENV ??= 'development'
   const parsed = cleanEnv(source, schema, { reporter })
   /* the stall line names what is in flight before the process is ended: a log threshold

@@ -51,10 +51,10 @@ Who can open a canvas and what they may do on it. Sign-in, accounts and plans ar
   `frame:drag` need `edit`, and so does any message the function does not name, so a new type is closed until it is
   placed. A join below edit starts neither the demo nor the resident agent's waiting cards.
 - MCP (`canvasFor` and `frameFor` in `server/agents/mcp/context.ts`): `need` is required here too. Reads take `view`,
-  comment threads `comment`, every other write `edit`, including `set_status`, `save_decision` and `get_feedback`.
-  Waiting feedback is claimed into results, and the `set_status` nudge added, only for an agent that can edit. A refusal
+  comment threads `comment`, every other write `edit`, including `set_status` and `save_decision`.
+  The `set_status` nudge is added only for an agent that can edit. A refusal
   on a canvas the account can read names the role it has. The run-scoped MCP of resident runs
-  (`server/models/routes/localAgent.ts`, `geminiCloudMcp.ts`) takes `edit` and an account that is not banned.
+  (`server/models/routes/localAgent.ts`) takes `edit` and an account that is not banned.
 - The editor below edit (`roleOf`, `canEditOpenCanvas`, `canCommentOpenCanvas`, `toolAllowed` in `src/lib/store.ts`) is
   read-only: Select and Hand, plus Comment for `comment`; frames select but do not move, resize or take text edits.
   Import, the Inspector and element panel, the agent composer, Connect AI and onboarding are gone, and the panel offers
@@ -97,18 +97,22 @@ Who can open a canvas and what they may do on it. Sign-in, accounts and plans ar
   (`joinAsGuest` in `server/realtime/join.ts`) and `GET /api/canvases/:id/frame-views`
   (`server/canvas/routes/frameViews.ts`). The rest of REST and MCP need a session.
 - A guest is silent: no presence, and nothing it sends is relayed. It gets the frames without the team's conversation.
-  `init` has no comments, tasks, feedback, activity, decisions or proposals, no `guidelines`, `memberIds` or
+  `init` has no comments, tasks, activity or decisions, no `guidelines`, `memberIds` or
   `memberRoles`, and presences without their `status` line, since an agent's status is its task's summary. `broadcast`
   skips the matching messages (`GUEST_HIDDEN` in `server/realtime/broadcast.ts`) and strips `status` from
   `presence:join`.
 - A private canvas and a missing one close the join with the same 4401, so a guest cannot tell them apart; turning the
   link off closes a guest with 4403. On either the client sets `signInRequired` and `App.tsx` shows the sign-in form at
   the same URL.
+- Only a page that opened signed out joins as a guest. One with an account open says so (`signedIn` on the join): when
+  its session is gone the room closes it with 4401, whatever the link allows, and the browser goes to the sign-in page
+  and back to the canvas after. A session that could not be read closes with 1011, and the browser tries again.
 - `App.tsx` renders `CanvasPage guest` for `/c/<id>` and `PrototypePage guest` for its prototype player. There is no
   Share, Import, Export, settings or side panel, and `AccessBanner` offers Sign in and Sign up (`MobileGuestSheet` on a
   phone). A signup started there lands back on the link (`signupLanding` in `shared/firstCanvas.ts`), not on the
   account's first canvas.
 - Tests: `guestCanvas.server.test.ts` (refusal, the view cap, what is withheld, silence, link off),
+  `sessionRenewal.server.test.ts` and `lostSession.test.ts` (a signed-in page whose session is gone),
   `mobileGuestSheet.browser.test.ts`, `signupLanding.fast.test.ts`.
 
 ## Where access is read

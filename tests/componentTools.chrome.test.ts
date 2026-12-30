@@ -76,7 +76,7 @@ async function button(canvasId: string) {
     css: CSS,
     props: [{ name: 'tone', type: 'enum', options: ['solid', 'ghost'] }],
   })
-  return data
+  return data as { ok: boolean; component: { id: string; signature: string; usage: string }; main_frame_id: string }
 }
 
 async function framed(canvasId: string, body: string, name = 'Screen') {
@@ -316,6 +316,31 @@ describe('an agent working with components', () => {
     expect(html.match(/ data-doop-instance=/g)).toHaveLength(20)
     /* the other nineteen did not change, down to their ids */
     expect(html).toContain(/data-doop-id="[a-z0-9]{6}"/.exec(full)![0])
+  })
+
+  it('finds an editable instance by label without sending the entire screen or its instance list', async () => {
+    const canvas = newCanvas()
+    await button(canvas.id)
+    const screen = '<doop-use component="Button" label="Another"></doop-use>'.repeat(100)
+    const frame_id = await framed(
+      canvas.id,
+      `${screen}<doop-use component="Button" tone="ghost" label="Continue"></doop-use>${screen}`,
+    )
+    const { data: full } = await call('get_frame', { frame_id })
+    expect(full.instances).toHaveLength(201)
+    const { data: read } = await call('get_frame', { frame_id, query: 'Continue' })
+    expect(Object.keys(read).sort()).toEqual(['matches', 'next_offset', 'total_chars', 'version'])
+    expect(read.version).toBe(full.version)
+    const [match] = read.matches as { html: string; offset: number }[]
+    expect(match!.html).toHaveLength(1000)
+    expect(match!.html).toBe((full.html as string).slice(match!.offset, match!.offset + 1000))
+    const tag = /<doop-use component="Button" id="[a-z0-9]+" label="Continue" tone="ghost"><\/doop-use>/.exec(
+      match!.html,
+    )![0]
+    const change = await call('edit_frame_html', { frame_id, old_str: tag, new_str: tag.replace('Continue', 'Next') })
+    expect(change.isError).toBe(false)
+    const rendered = await call('get_frame', { frame_id, expand_components: true, query: '>Next<' })
+    expect(rendered.data.matches[0].html).toContain('>Next</span>')
   })
 
   it('edits text copied from the full form, also where it runs into what Doop supplied', async () => {
@@ -987,7 +1012,8 @@ describe('setting up a component system in one call', () => {
       { name: 'Icon', html: '<div class="icon"></div>', width: 64, height: 70 },
       { name: 'Panel', html: '<div class="panel"></div>' },
     ])
-    const [icon, panel] = made.data.results.map((result: { main_frame_id: string }) => {
+    const results: { main_frame_id: string }[] = made.data.results
+    const [icon, panel] = results.map((result) => {
       const { width, height } = store.getFrame(result.main_frame_id)!
       return { width, height }
     })
@@ -1009,22 +1035,19 @@ describe('setting up a component system in one call', () => {
     ])
     expect(made.isError).toBe(false)
     expect(made.data).toMatchObject({ ok: true, created: 3, failed: 0 })
-    expect(made.data.results.map((result: { component: { name: string } }) => result.component.name)).toEqual([
-      'Button',
-      'Badge',
-      'Card',
-    ])
+    const results: { main_frame_id: string; component: { name: string } }[] = made.data.results
+    expect(results.map((result) => result.component.name)).toEqual(['Button', 'Badge', 'Card'])
     expect(made.text).toContain('<doop-use component="Card"')
     const canvasNow = store.getCanvas(canvas.id)!
-    const mains = made.data.results.map((result: { main_frame_id: string }) => store.getFrame(result.main_frame_id)!)
+    const mains = results.map((result) => store.getFrame(result.main_frame_id)!)
     const page = canvasNow.pages?.find((candidate) => candidate.name === 'Components')
-    expect(mains.every((main: { pageId?: string }) => main.pageId === page?.id)).toBe(true)
+    expect(mains.every((main) => main.pageId === page?.id)).toBe(true)
     /* the card's main renders the nested ones as linked instances */
-    const card = mains[2]
+    const card = mains[2]!
     for (const nested of ['Badge', 'Button'])
       expect(card.html).toMatch(new RegExp(`<[a-z]+[^>]*data-doop-instance="${findComponent(canvas.id, nested)!.id}"`))
     /* and the mains do not sit on top of each other */
-    const boxes = mains.map((main: { x: number; y: number }) => `${main.x},${main.y}`)
+    const boxes = mains.map((main) => `${main.x},${main.y}`)
     expect(new Set(boxes).size).toBe(3)
   })
 

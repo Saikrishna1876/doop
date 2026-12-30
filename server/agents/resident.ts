@@ -25,12 +25,10 @@ import type { Actor, AgentTask } from '../../shared/types.ts'
 import { executeGuardedBatch } from './guardedBatch.ts'
 import { runRepoCards } from '../integrations/githubRecon.ts'
 import { retryModelTurn } from '../models/modelTurnRetry.ts'
-import { ToolFailures, signalsEnabled, userReaction } from './glassray.ts'
 import { getConnection as getPostHogConnection } from '../integrations/posthog/connection.ts'
 import { crashReason, failureDetail } from './runFailure.ts'
 import {
   systemFor,
-  type FeedbackItem,
   earlierInThread,
   requestedSkillsPrompt,
   REDESIGN_RE,
@@ -66,45 +64,16 @@ export { replyInThread, type CommentOutcome, settleComments } from './resident/c
 export { RESIDENT_TOOLS, RESIDENT_TOOL_NAMES } from './resident/toolSchemas.ts'
 export { execTool } from './resident/execTool.ts'
 
-/**
- * The resident design team: a server-side Claude tool loop, run once per
- * agent role that has work waiting. Doop builds; the specialists (UX, copy,
- * brand, accessibility, polish) each own one pass. A card names an
- * ordered pipeline of roles and moves down it one stage at a time, so a
- * single card can go design → copy → brand → a11y without a human in between.
- *
- * Everything each agent does flows through the same actions the MCP tools
- * use, so users see the full show: presence, set_status in the working-now
- * strip, a task in the panel, and edits playing back through the reveal.
- *
- * Which model each run uses is server/models/agentModel.ts's decision: the server
- * tier (Anthropic by default, or an Azure OpenAI deployment via
- * DOOP_AGENT_PROVIDER) covers the free tasks, and past that the run moves onto
- * the model account the requesting human connected (their ChatGPT
- * subscription or OpenAI key). With neither, the queue behaves as it always
- * did — the work waits for the next agent to connect over MCP.
- */
-
-/* A run on the person's own connection has no turn limit: a cap of 60 stopped
-   runs that had written up to 34 frames mid-work. What stops one that never
-   ends is time, the same 30 minutes the desktop relay gives a run
-   (localAgentRuns.ts). */
+/* A turn cap can interrupt valid work on a personal account. Bound elapsed time instead. */
 const RUN_TIME_LIMIT_MS = 30 * 60_000
-/* A run on Doop's own key keeps a turn backstop, so no runaway is billed to
-   us: a model that calls one tool per turn (ChatGPT's) spends a dozen turns
-   reading the canvas and searching before it writes anything. At 24, ordinary
-   runs finished at 20-23 and verified work was failed. */
+/* Limit runaway spend on the server's key. */
 const SERVER_MAX_TURNS = 60
-/* a redesign card delivers an audit doc plus TWO draft frames in one run */
+/* Redesign cards need more turns to deliver both the audit and drafts. */
 const SERVER_MAX_REDESIGN_TURNS = 80
-/* A harness job still names a turn count: desktop shells before this release
-   pass it to Claude Code (clamped to 80), and the Gemini cloud worker's schema
-   takes at most 200. Current desktop shells pass Claude Code no turn limit. */
+/* Older desktop shells still expect a turn count. */
 const HARNESS_MAX_TURNS = 200
-/* the agent's closing words when the limit stopped a run whose work was done */
 const CAPPED_SUMMARY = 'Done. The run ended before my write-up, so look at the canvas for what changed.'
-/* a sweep hands a card down its pipeline in place; the cap is a backstop
-   against a card that somehow keeps requeueing itself */
+/* Guard against a card cycling through the pipeline. */
 const MAX_SWEEP_RUNS = 24
 
 /* one run per canvas at a time; feedback arriving mid-run queues a re-run */
@@ -132,31 +101,19 @@ export function onFeedback(canvasId: string) {
     queued.add(canvasId)
     return
   }
-  /* detached: a sweep outlives whatever asked for it (a request, a tool call) and is never
-     part of that one's write boundary (server/db/writes/journal.ts) */
   detached(() => {
     sweep(canvasId).catch((err) => console.error('[resident] sweep failed', err))
   })
 }
 
-/** Work every agent that has something waiting, one at a time. Re-checking the
- *  queue between runs is what carries a card into its next pipeline stage. */
 async function sweep(canvasId: string) {
   running.add(canvasId)
-  /* Requesters with no usable model right now. A run bills one person, so
-     without this a requester who cannot pay would be re-picked forever and
-     block everyone queued behind them. */
+  /* Skip stalled requesters so another person's work can proceed. */
   const stalled = new Set<string>()
-  /* Agents whose whole queue is stalled. Skipped rather than breaking the
-     sweep, so one unpayable queue cannot hide another agent's runnable work. */
   const idle = new Set<string>()
-  /* the canvas stays loaded for every run of the sweep, however long a
-     model turn takes (store.evictIdle) */
+  /* A model turn can outlast the canvas eviction timeout. */
   let release = () => {}
   try {
-    /* only a canvas with work is loaded (wake() asks the table which canvases have work before it
-       sweeps them). It is opened first (a timer or a job may name one left idle: store.open); its
-       tasks are read by asking */
     await store.open(canvasId)
     if (!(await actions.pendingWorkAgents(canvasId)).length) return
     await store.load(canvasId)
@@ -171,8 +128,7 @@ async function sweep(canvasId: string) {
         idle.add(next)
         continue
       }
-      /* a completed run can hand a card down its pipeline, which may put
-         payable work in front of an agent that had nothing a moment ago */
+      /* A handoff can unblock an agent skipped earlier in this sweep. */
       idle.clear()
     }
   } finally {
@@ -195,11 +151,6 @@ const orNone = <T>(claim: Promise<T[]>): Promise<T[]> =>
     return []
   })
 
-/**
- * Work one requester's queue for one agent. A run bills exactly one person:
- * the account behind the oldest claimable item, resolved BEFORE anything is
- * claimed so a server with no model at all leaves the queue untouched.
- */
 async function runAgent(
   canvasId: string,
   agentName: string,
@@ -207,17 +158,13 @@ async function runAgent(
   watch: CardWatch,
 ): Promise<RunOutcome> {
   const roster = await actions.canvasRoster(canvasId)
-  /* the default agent is never switched off, but the built-in one stands in
-     should a team's roster lack it */
   const role = roleByAgentName(agentName, roster) ?? roleById(DEFAULT_ROLE_ID, roster) ?? AGENT_ROLES[0]!
   const work = await actions.nextWork(canvasId, role.name, stalled)
   if (work === undefined) return 'idle'
   const { payer, runner, key } = work
-  /* the run claims only work that agrees on the connection: a card sent to
-     the Claude Plan and one sent to ChatGPT are two runs */
+  /* A run can claim only cards that agree on the connection paying for it. */
   const runnerFilter = runnerKey(runner)
-  /* Only work that predates per-user attribution falls back to the canvas
-     owner — a real requester never bills a collaborator or the owner. */
+  /* Only legacy work with no attribution may bill the canvas owner. */
   const canvasOwner = store.getCanvas(canvasId)?.ownerId
   const model = await pickModel(payer || canvasOwner, runner)
   if (!model) {
@@ -234,31 +181,26 @@ async function runAgent(
      shows up in presence. Each claim is stored by itself. One that Postgres does not take is
      tried again until it does (`unattended`): in an outage the run waits, since it could store
      nothing either. After any other failure that work waits, and the run goes on with the rest */
-  const claimed = await orNone(actions.takeResidentFeedbackFor(canvasId, role.name, payer, runnerFilter))
   const allCards = await orNone(actions.takeQueuedCardsFor(canvasId, role.name, payer, runnerFilter))
   const comments = await orNone(actions.takeAgentCommentsFor(canvasId, role.name, payer, runnerFilter))
   if (!model.userId && RESIDENT_TASK_LIMIT <= 0) {
     const reason =
       'The Doop Agent needs a connected account — connect your ChatGPT subscription or an OpenAI, OpenRouter, Gemini, DeepSeek, Kimi or Claude API key in Settings, then retry.'
-    for (const f of claimed) await actions.failTaskFeedback(f.id, reason)
     for (const c of comments) await actions.failComment(c.id, reason)
     for (const c of allCards) await actions.failCard(canvasId, c.id, reason)
     stalled.add(key)
     return 'no-model'
   }
-  if (claimed.length === 0 && comments.length === 0 && allCards.length === 0) {
+  if (comments.length === 0 && allCards.length === 0) {
     /* nothing actually claimable for this payer — do not re-pick them */
     stalled.add(key)
     return 'no-model'
   }
-  /* structured repo cards (the GitHub import) have their own runner with
-     repo-reading tools; only prompt cards go through the chat loop below */
   const repoCards = allCards.filter((c) => c.kind)
   const cards = allCards.filter((c) => !c.kind)
   const canceled = () => cards.length > 0 && cards.every(watch.isOver)
 
-  /* presence otherwise only refreshes on tool activity, and the sweep's TTL
-     is shorter than a big generation turn */
+  /* Tool activity alone cannot keep presence alive during a long model turn. */
   const heartbeat = setInterval(() => actions.heartbeatAgent(canvasId, actor), 15_000)
   const abort = new AbortController()
   /* a run left with nothing to do drops the turn it is waiting on instead of finishing it */
@@ -270,46 +212,23 @@ async function runAgent(
     try {
       await runRepoCards(canvasId, repoCards, model, actor, watch.isOver)
     } catch (err) {
-      /* the runner fails cards one by one; this is the backstop for a
-         failure outside any card, so none stays claimed forever */
+      /* Fail any remaining cards if the runner fails outside an individual card. */
       console.error('[resident] repo cards errored', err)
       for (const c of repoCards)
         await actions.failCard(canvasId, c.id, 'Doop hit a snag before finishing. Retry when you are ready.')
     }
-    if (claimed.length === 0 && comments.length === 0 && cards.length === 0) {
+    if (comments.length === 0 && cards.length === 0) {
       clearInterval(heartbeat)
       await actions.setAgentStatus(canvasId, actor, '')
       return 'ran'
     }
   }
 
-  /* set once the run has a state: what it tells Glassray on its way out, however it ends */
-  let sendSignals = () => {}
   try {
-    const tasks = await persist.readTasks(canvasId)
-    const items: FeedbackItem[] = claimed.map((f) => ({
-      from: f.from,
-      text: f.text,
-      about: tasks.find((t) => t.id === f.taskId)?.status ?? 'a task on this canvas',
-    }))
-
-    await actions.setAgentStatus(
-      canvasId,
-      actor,
-      items.length + comments.length > 0 ? 'Reading feedback…' : 'Picking up a card…',
-    )
+    await actions.setAgentStatus(canvasId, actor, comments.length > 0 ? 'Reading feedback…' : 'Picking up a card…')
 
     const canvas = store.getCanvas(canvasId)
     const sections: string[] = []
-    if (items.length > 0) {
-      sections.push(
-        `New human feedback on this canvas:\n` +
-          items.map((i, n) => `${n + 1}. ${i.from} (about the work "${i.about}"): "${i.text}"`).join('\n') +
-          (signalsEnabled()
-            ? `\nFor each one that says the earlier work is wrong, misses something they had asked for, or is not what they wanted, call mark_correction with its number before you start. A request for something new or more needs no call.`
-            : ''),
-      )
-    }
     function describeScope(scope: AgentTask['scope']): string {
       if (!scope) return ''
       const targets: string[] = []
@@ -368,8 +287,6 @@ async function runAgent(
         `New comments addressed to you (each is pinned to a specific element inside a frame, or to a point on the canvas):\n` +
           conversations
             .map(({ comment: c, earlier }) => {
-              /* a reply carries the conversation it answers, so "make it
-                 bigger" reads against what was said before */
               const said = earlier.map((x) => `    ${x.from}: "${x.text}"`).join('\n')
               const thread = said ? `\n  earlier in this thread:\n${said}` : ''
               return `- comment ${c.id} from ${c.from}, ${describeCommentAnchor(c, canvas)}${thread}\n  comment: "${c.text}"`
@@ -377,13 +294,8 @@ async function runAgent(
             .join('\n'),
       )
     }
-    const workText = [
-      ...items.map((item) => item.text),
-      ...cards.map((card) => card.status),
-      ...comments.map((comment) => comment.text),
-    ].join('\n')
+    const workText = [...cards.map((card) => card.status), ...comments.map((comment) => comment.text)].join('\n')
     const unscopedRedesign =
-      items.some((item) => REDESIGN_RE.test(item.text)) ||
       comments.some((comment) => REDESIGN_RE.test(comment.text)) ||
       cards.some((card) => !card.scope && REDESIGN_RE.test(card.status))
     const urls = referencedUrls(workText)
@@ -394,7 +306,6 @@ async function runAgent(
       requireMutation &&
       !automated &&
       cards.length === 1 &&
-      !claimed.length &&
       !comments.length &&
       actions.pipelineOf(cards[0]!).length === 1
     const kickoff =
@@ -417,7 +328,7 @@ async function runAgent(
         : '')
 
     console.log(
-      `[resident] run start canvas=${canvasId} agent=${role.name} model=${model.label}${model.userId ? ` on=${model.userId}` : ''} feedback=${claimed.length} comments=${comments.length} cards=${cards.length}`,
+      `[resident] run start canvas=${canvasId} agent=${role.name} model=${model.label}${model.userId ? ` on=${model.userId}` : ''} comments=${comments.length} cards=${cards.length}`,
     )
     const messages: Anthropic.MessageParam[] = [{ role: 'user', content: kickoff }]
     const runState = newRunState({
@@ -427,44 +338,13 @@ async function runAgent(
       ...(payer ? { requesterId: payer } : {}),
       /* a run about a comment delivers on that comment's page */
       ...(comments[0] ? { placement: placementFor(comments[0], canvas) } : {}),
-      ...(signalsEnabled() && {
-        signals: {
-          feedbackCount: items.length,
-          failures: new ToolFailures(),
-          searchMisses: new Set<string>(),
-          corrections: new Set<number>(),
-        },
-      }),
       automated,
     })
     const missingWork = () => requireMutation && !deliveredWork(runState) && !runState.noChange?.answer
-    /* What Glassray hears from the run, once: each distinct tool failure, and
-       each reply the agent marked as a correction, in the person's own words.
-       A reply it did not mark asks for something more, which is no complaint
-       and is not sent: a missed mark never invents one. Sent from the cleanup
-       below, so a run that is stopped, crashes or runs out of turns still
-       says what it hit, since the person wrote either way. */
-    sendSignals = () => {
-      if (!runState.signals) return
-      runState.signals.failures.send({ canvasId, ...(runState.requesterId ? { userId: runState.requesterId } : {}) })
-      claimed.forEach((reply, n) => {
-        if (!reply.fromUserId || !runState.signals?.corrections.has(n + 1)) return
-        userReaction('correction', {
-          /* a failed or stopped run's replies are retried and would be heard twice */
-          id: `doop-reply-${reply.id}`,
-          canvasId,
-          userId: reply.fromUserId,
-          message: reply.text,
-          context: { task: reply.taskId },
-        })
-      })
-    }
     let refused = false
     let crashed = false
     let staleAccount = false
     let accountError: string | undefined
-    /* what the connection said when the run crashed: the desktop CLI's result
-       or the provider's error, shown on the card instead of a bare "snag" */
     let crashDetail: string | undefined
     const connectionErrors = new WeakSet<object>()
     /* a harness failure the relay itself worded (the desktop went away, the
@@ -478,13 +358,12 @@ async function runAgent(
     let turnsUsed = 0
 
     try {
-      /* PostHog reads go through the requester's own connection; without one
-         the tools are left out rather than offered and refused */
+      /* Expose PostHog tools only through the requester's connection. */
       const postHogConnected =
         !!runState.requesterId && !!(await getPostHogConnection(runState.requesterId).catch(() => undefined))
       const runTools = toolsForRun(postHogConnected, allowNoChange)
       const said = conversations.flatMap(({ comment, earlier }) => [comment, ...earlier])
-      const skillsPrompt = canvas && (await requestedSkillsPrompt(canvas, { items, cards, comments: said }, role))
+      const skillsPrompt = canvas && (await requestedSkillsPrompt(canvas, { cards, comments: said }, role))
       const system = [{ text: systemFor(role, roster), cache: true }]
       if (skillsPrompt) system.push({ text: skillsPrompt, cache: true })
       const noVisionBlock = runState.vision
@@ -494,16 +373,13 @@ async function runAgent(
               text: 'Note: your model cannot view images. screenshot_frame returns a text confirmation, not pixels, and image search results describe rather than show. Verify layout by re-reading get_frame_html and checking inspect_frame instead.',
             },
           ]
-      /* no turn limit on the person's own connection; a server-tier run is
-         paid by Doop and keeps the turn backstop. Both stop at the time limit. */
       const maxTurns = model.userId
         ? Infinity
         : REDESIGN_RE.test(workText)
           ? SERVER_MAX_REDESIGN_TURNS
           : SERVER_MAX_TURNS
       const deadline = Date.now() + RUN_TIME_LIMIT_MS
-      /* the model call's own failures, the only errors a card may quote as the
-         connection's words; anything else in the run is ours */
+      /* Only model failures may be attributed to the connection. */
       const runModel = (request: AgentTurnRequest) =>
         model.run(request).catch((err: unknown) => {
           if (err && typeof err === 'object') connectionErrors.add(err)
@@ -514,8 +390,7 @@ async function runAgent(
           canvasId,
           prompt: kickoff,
           system: system.map((block) => block.text).join('\n\n'),
-          // Image generation uses a separate paid model account; the local CLI
-          // connection must never imply that the user's subscription covers it.
+          // The local CLI connection cannot pay for image generation.
           tools: runTools.filter((tool) => tool.name !== 'generate_image'),
           maxTurns: HARNESS_MAX_TURNS,
           isCanceled: canceled,
@@ -548,8 +423,6 @@ async function runAgent(
       } else
         for (let turn = 0; turn < maxTurns && Date.now() < deadline; turn++) {
           if (canceled()) return 'ran'
-          /* the status showing when the connection dropped, so a recovered
-             run picks its narration back up instead of staying "reconnecting" */
           let interruptedStatus: string | undefined
           /* the retries' status lines, in the order they happen */
           let retried = Promise.resolve()
@@ -599,15 +472,9 @@ async function runAgent(
             `[resident] response canvas=${canvasId} turn=${turnsUsed} stop=${res.stop_reason} tools=${toolBlocks.map((block) => block.name).join(',') || 'none'}`,
           )
 
-          /* A response can contain a complete tool_use block even when its stop
-         reason is max_tokens. The Messages protocol still requires an
-         immediate tool_result for every emitted tool id, so content blocks —
-         not stop_reason — are authoritative for tool execution. */
+          /* A token limit can still leave complete tool calls to answer. */
           if (toolBlocks.length > 0) {
-            /* Models may emit an import and design mutations in one parallel
-             batch. Run imports first and defer every other call to the next
-             turn, when the model can inspect the imported source. Results
-             retain protocol order. */
+            /* Skip edits batched with an import. The model must inspect the imported design first. */
             const importInBatch = toolBlocks.some((block) => block.name === 'import_webpage')
             let importFailureInBatch: string | undefined
             const results = await executeGuardedBatch<Anthropic.ToolUseBlockParam, Anthropic.ToolResultBlockParam>(
@@ -697,23 +564,13 @@ async function runAgent(
           break
         }
     } catch (err) {
-      /* a stopped run's cards are already failed; whatever its last turn
-         threw is noise, not a crash to report */
       if (canceled()) return 'ran'
       /* An API/tool crash becomes a visible, manually retryable failure. */
       crashed = true
-      /* a dead credential is the one crash a human can actually fix, so it
-         gets its own wording all the way through to the card — but only when
-         the credential is theirs: a server-tier run has no account to
-         reconnect, whatever error class its transport leaks */
       accountError = err instanceof ModelConfigurationError && model.userId ? err.message : undefined
       staleAccount = err instanceof ModelAuthError && !!model.userId
-      /* likewise a model the account cannot run yet (Astra not on the plan): the
-         fix is a different tier in Settings, and a retry on the same one
-         would only fail the same way */
       unavailableModel = err instanceof ModelUnavailableError && !!model.userId
-      /* only the person's own connection: a server-tier error is about our
-         account (its billing, its limits), not one they can act on */
+      /* Server account failures must not prompt the requester to reconnect. */
       if (model.userId && err instanceof Error && connectionErrors.has(err)) crashDetail = err.message
       console.error('[resident] run errored', err)
       await actions.setAgentStatus(
@@ -729,26 +586,19 @@ async function runAgent(
       )
     }
 
-    /* only a NATURALLY finished run completes its work — refused, crashed,
-       or out-of-turns runs pause so nothing gets a false Done or auto-retry */
     const deliverableFrames = deliverableFrameIds(runState)
-    /* a website it could not reach fails only that call: the run carries on and is
-       judged by its work. It names the failure of a run that delivered nothing after it,
-       which stopped there to ask for screenshots as the website error tells it to. */
     const workNow = workKey(runState)
     const blockedWebsiteAccess = [...runState.blockedWebsites.values()]
       .filter((blocked) => blocked.workThen === workNow)
       .pop()?.reason
-    /* the cap stopping a run whose work is delivered and checked (often on
-       a re-check after the last fix) is a finished run without its closing
-       words, not a failure. Only for a run about one piece of work, since
-       delivered work cannot say which of several cards it answers; with no
-       rewrite left half-written; and a frame counts as checked only once the
-       model has seen its screenshot and nothing has changed it since. */
+    /*
+     * A capped run can still finish a single card when the model saw the final result. With several cards we
+     * cannot tell which one the work satisfies.
+     */
     const capped = !finished && !refused && !crashed
     const cappedDone =
       capped &&
-      cards.length + claimed.length + comments.length === 1 &&
+      cards.length + comments.length === 1 &&
       runState.rewriteDrafts.size === 0 &&
       deliveredWork(runState) &&
       !blockedWebsiteAccess &&
@@ -772,8 +622,7 @@ async function runAgent(
     )
     let summary = ''
     if (finished) {
-      /* The closing summary remains useful when a no-op card is returned to
-         the queue: it tells the human why no deliverable was accepted. */
+      /* Keep the closing explanation when returning a card to the queue. */
       const last = messages[messages.length - 1]
       if (cappedDone || (last?.role === 'assistant' && Array.isArray(last.content))) {
         /* A desktop shell may supply placeholder text when the agent ends after its last tool. */
@@ -790,7 +639,7 @@ async function runAgent(
         /* the agent's answer in the Agents tab's chat, beside the prompt */
         await actions.recordWorkReply(
           canvasId,
-          { cardIds: cards.map((c) => c.id), feedbackIds: claimed.map((f) => f.id) },
+          cards.map((c) => c.id),
           summary,
           model.label,
         )
@@ -798,7 +647,6 @@ async function runAgent(
     }
     if (canceled()) return 'ran'
     if (finished && !blockedWebsiteAccess && !noMutation && !unverifiedMutation) {
-      for (const f of claimed) await actions.completeTaskFeedback(f.id)
       await settleComments(canvasId, comments, actor, { ok: true, summary }, runState)
       /* a card moves to the next agent in its pipeline, or finishes here */
       for (const c of cards) await actions.advanceCard(canvasId, c.id, actor)
@@ -827,14 +675,12 @@ async function runAgent(
       } else {
         reason = `${role.name} changed a frame but could not verify it. Retry when you are ready.`
       }
-      for (const f of claimed) await actions.failTaskFeedback(f.id, reason)
       await settleComments(canvasId, comments, actor, { ok: false, reason }, runState)
       for (const c of cards) {
         await actions.failCard(canvasId, c.id, reason)
       }
     }
   } finally {
-    sendSignals()
     clearInterval(heartbeat)
     /* clear the status — this completes the agent's task in the panel */
     await actions.setAgentStatus(canvasId, actor, '')

@@ -1,4 +1,4 @@
-import { reportError } from '../../ops/errorReports.ts'
+import { recordOf } from '../../../shared/isRecord.ts'
 import { createHash } from 'node:crypto'
 import { eq } from 'drizzle-orm'
 import { db } from '../../db/index.ts'
@@ -12,6 +12,7 @@ import { MCP_SCOPES, mcpGrant } from '../../accounts/mcpOAuth.ts'
 import { getUserName, isBanned } from '../../accounts/auth.ts'
 import { agentConnectionEvent } from '../../extensions.ts'
 import { captureDaily, captureThrottled } from '../../ops/analytics.ts'
+import { observeMcpRequest, type McpDiagnostics } from './diagnostics.ts'
 
 /** Stateless streamable-HTTP MCP endpoint. */
 
@@ -62,8 +63,9 @@ async function oauthClientName(clientId: string): Promise<string | undefined> {
 export async function serveMcpRequest(
   req: Request,
   res: Response,
-  buildMcpServer: (owner?: string, ownerId?: string, clientName?: string) => McpServer,
+  buildMcpServer: (owner?: string, ownerId?: string, clientName?: string, diagnostics?: McpDiagnostics) => McpServer,
 ) {
+  const diagnostics = observeMcpRequest(req, res)
   if (req.method !== 'POST') {
     res.status(405).json({
       jsonrpc: '2.0',
@@ -94,7 +96,7 @@ export async function serveMcpRequest(
   } else {
     /* OAuth gate: the 401 + WWW-Authenticate header is what triggers the
        browser approval flow in MCP clients (RFC 9728 discovery). */
-    const grant = bearer ? await mcpGrant(bearer).catch(() => null) : null
+    const grant = bearer ? await mcpGrant(bearer).catch(diagnostics.grantFailed) : null
     if (grant) touchMcpToken(grant.id)
     session = grant
   }
@@ -127,6 +129,7 @@ export async function serveMcpRequest(
       })
     return
   }
+  if (session?.userId) diagnostics.identify(session.userId)
   /* banning revokes browser sessions, but an already-issued MCP token keeps
      validating until it expires — refuse it here so a ban is total */
   if (session?.userId && (await isBanned(session.userId))) {
@@ -142,11 +145,13 @@ export async function serveMcpRequest(
      the only message carrying the client's name), counted once a day per
      person and client. Tool calls mark actual use,
      throttled because one design task is dozens of calls. */
+  let firstTool: unknown
   if (session?.userId) {
-    const msgs = Array.isArray(req.body) ? req.body : [req.body]
+    const msgs: unknown[] = Array.isArray(req.body) ? req.body : [req.body]
     for (const msg of msgs) {
-      if (msg?.method === 'initialize') {
-        const agentClient = msg.params?.clientInfo?.name
+      const { method, params } = recordOf(msg)
+      if (method === 'initialize') {
+        const { name: agentClient, version } = recordOf(recordOf(params).clientInfo)
         if (bearer) rememberClientName(bearer, agentClient)
         const event = agentConnectionEvent()
         captureDaily(
@@ -155,12 +160,12 @@ export async function serveMcpRequest(
           {
             ...(event && { kind: 'mcp' }),
             agent_client: agentClient,
-            agent_client_version: msg.params?.clientInfo?.version,
+            agent_client_version: version,
           },
           String(agentClient ?? ''),
         )
-      } else if (msg?.method === 'tools/call') {
-        captureThrottled(session.userId, 'custom_agent_used', { first_tool: msg.params?.name })
+      } else if (method === 'tools/call') {
+        firstTool ??= recordOf(params).name ?? 'unknown'
       }
     }
   }
@@ -169,13 +174,21 @@ export async function serveMcpRequest(
   const clientName =
     (bearer ? clientNamesByCredential.get(credentialKey(bearer)) : undefined) ??
     (oauthClientId ? await oauthClientName(oauthClientId) : undefined)
-  const server = buildMcpServer(owner, session?.userId ?? undefined, clientName)
+  const server = buildMcpServer(owner, session?.userId ?? undefined, clientName, diagnostics)
+  if (session?.userId && firstTool !== undefined) {
+    captureThrottled(session.userId, 'custom_agent_used', { first_tool: diagnostics.toolName(firstTool) })
+  }
   /* Stateless, and plain JSON rather than an SSE stream per response: no
      tool here sends notifications mid-call, so a stream carries nothing a
      JSON body does not, and JSON is what every client — including ChatGPT's
      narrower template-fetch path, whose Accept the SDK would otherwise
      refuse with 406 — can read. The header is normalised to match. */
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true })
+  const send = transport.send.bind(transport)
+  transport.send = (message, options) => {
+    diagnostics.reply(message)
+    return send(message, options)
+  }
   req.headers.accept = 'application/json, text/event-stream'
   res.on('close', () => {
     /* the client is gone; there is nobody left to report a close failure to */
@@ -186,7 +199,7 @@ export async function serveMcpRequest(
     await server.connect(transport)
     await transport.handleRequest(req, res, req.body)
   } catch (e) {
-    reportError(e, { where: 'mcp.request', req })
+    diagnostics.requestFailed(e)
     if (!res.headersSent) {
       res.status(500).json({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal server error' }, id: null })
     }

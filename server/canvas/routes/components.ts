@@ -5,7 +5,7 @@ import { activeComponents, wireComponent, type ComponentDef } from '../../../sha
 import { COMPOSES_HEADER } from '../../../shared/frameCompose.ts'
 import { maxFrameViewBytes } from '../../../shared/frameViews.ts'
 import type { Canvas } from '../../../shared/types.ts'
-import { canEditCanvas, canvasRole, canvasesAllowing, canvasesFor, canvasesHeld } from '../../workspaces/access.ts'
+import { canEditCanvas, canvasRole, canvasesAllowing, canvasesFor } from '../../workspaces/access.ts'
 import { Refusal, refuse, routesOn, type Gate } from '../../http/apiRoute.ts'
 import * as billing from '../../workspaces/billing.ts'
 import { readableSources, runCanvasWrite, runPropertyWrite } from '../canvasWrites.ts'
@@ -18,7 +18,6 @@ import {
   importableEntry,
   libraryEntry,
   LibraryPlanError,
-  consumersAmong,
   libraryConsumers,
   LibraryPublisherError,
   libraryStatus,
@@ -27,14 +26,7 @@ import {
   unpublishFromLibrary,
   waitingLibraryUpdates,
 } from '../components/componentActions.ts'
-import {
-  isLibrary,
-  libraryBlock,
-  librariesForCanvas,
-  librariesOfWorkspace,
-  snapshotAsDef,
-  workspaceCanvases,
-} from '../components/componentLibrary.ts'
+import { isLibrary, libraryBlock, librariesForCanvas, snapshotAsDef } from '../components/componentLibrary.ts'
 import { placementsOf } from '../components/componentPlacements.ts'
 import { previewDocument } from '../../render/componentPreview.ts'
 import { componentThumbnail } from '../../render/componentThumbnails.ts'
@@ -44,16 +36,17 @@ import { frameMeta, htmlLoaded, loadedHtmlLength, residentDigest } from '../fram
 import { loadOutlines } from '../frames/frameOutlines.ts'
 import { transaction } from '../../db/writes/journal.ts'
 import { updateLibraryConsumers } from '../components/libraryUpdates.ts'
-import { holdForResponse, loadCanvas, loadCanvasContent } from '../../http/middleware/canvasLoading.ts'
+import { librariesOfWorkspace } from '../components/workspaceLibraries.ts'
+import { holdForResponse, loadWholeCanvas } from '../../http/middleware/canvasLoading.ts'
 import { canvas, frame } from '../../http/middleware/gates.ts'
 import { workspace } from '../../workspaces/workspaces.ts'
 import { store } from '../store.ts'
 
-const viewer = canvas('view', loadCanvasContent)
-const editor = canvas('edit', loadCanvas)
+const viewer = canvas('view')
+const editor = canvas('edit', loadWholeCanvas)
 
 /** Someone who edits the canvas, and the listed community canvas they pick components from. */
-const picking = (load: typeof loadCanvas) => {
+const picking = (load?: typeof loadWholeCanvas) => {
   const target = canvas('edit', load)
   return {
     ...target,
@@ -118,50 +111,46 @@ export function mountComponentRoutes(app: express.Express): void {
   /* the other canvases are listed newest edit first, one with no components too (the panel shows
      it greyed), so the list reads like Home. Importing takes edit, and this walks every canvas
      the person can read, so a viewer gets no such scan */
-  on(
-    'GET /api/canvases/:id/component-libraries',
-    canvas('edit', loadCanvasContent),
-    async ({ canvas, query, user }) => {
-      const shared = librariesForCanvas(canvas)
-      const published = shared.map((library) => ({
-        id: library.canvasId,
-        name: library.name,
-        library: true,
-        components: library.components.map((entry) => ({ ...libraryEntry(entry), instances: 0 })),
-      }))
-      if (query.published) return published
-      const sharedIds = new Set(shared.map((library) => library.canvasId))
-      const others = (await canvasesFor(user.id))
-        .filter((meta) => meta.id !== canvas.id && !sharedIds.has(meta.id))
-        .sort((a, b) => b.updatedAt - a.updatedAt)
-      /* every one of them is listed with its components; one that cannot be read just now says so */
-      const unavailable = await store.content.loadOthers(
-        others.map((meta) => meta.id),
-        { tolerant: true },
-      )
-      return [
-        ...published,
-        ...others.flatMap((meta) => {
-          const other = store.canvasIfLoaded(meta.id)
-          if (!other) return []
-          return [
-            {
-              id: other.id,
-              name: other.name,
-              updatedAt: meta.updatedAt,
-              ...(meta.previewFrameId ? { previewFrameId: meta.previewFrameId } : {}),
-              ...(meta.shared ? { shared: true } : {}),
-              ...(unavailable.has(other.id) ? { unavailable: true } : {}),
-              components: activeComponents(store.componentsIfLoaded(other.id) ?? []).map((def) => ({
-                ...importableEntry(def),
-                instances: 0,
-              })),
-            },
-          ]
-        }),
-      ]
-    },
-  )
+  on('GET /api/canvases/:id/component-libraries', canvas('edit'), async ({ canvas, query, user }) => {
+    const shared = librariesForCanvas(canvas)
+    const published = shared.map((library) => ({
+      id: library.canvasId,
+      name: library.name,
+      library: true,
+      components: library.components.map((entry) => ({ ...libraryEntry(entry), instances: 0 })),
+    }))
+    if (query.published) return published
+    const sharedIds = new Set(shared.map((library) => library.canvasId))
+    const others = (await canvasesFor(user.id))
+      .filter((meta) => meta.id !== canvas.id && !sharedIds.has(meta.id))
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+    /* every one of them is listed with its components; one that cannot be read just now says so */
+    const unavailable = await store.content.loadOthers(
+      others.map((meta) => meta.id),
+      { tolerant: true },
+    )
+    return [
+      ...published,
+      ...others.flatMap((meta) => {
+        const other = store.canvasIfLoaded(meta.id)
+        if (!other) return []
+        return [
+          {
+            id: other.id,
+            name: other.name,
+            updatedAt: meta.updatedAt,
+            ...(meta.previewFrameId ? { previewFrameId: meta.previewFrameId } : {}),
+            ...(meta.shared ? { shared: true } : {}),
+            ...(unavailable.has(other.id) ? { unavailable: true } : {}),
+            components: activeComponents(store.componentsIfLoaded(other.id) ?? []).map((def) => ({
+              ...importableEntry(def),
+              instances: 0,
+            })),
+          },
+        ]
+      }),
+    ]
+  })
 
   on('GET /api/canvases/:id/library', viewer, async ({ canvas, query: { summary }, user, res }) => {
     const block = libraryBlock(canvas)
@@ -247,36 +236,9 @@ export function mountComponentRoutes(app: express.Express): void {
   )
 
   /* members only, like its fonts */
-  on('GET /api/workspaces/:id/libraries', workspace(), async ({ workspace, user }) => {
-    /* a library serves the canvases of its workspace: those are the ones asked what they use.
-       One that cannot be read just now is not counted */
-    const inWorkspace = await workspaceCanvases(workspace.id)
-    /* the ones this person can open: a library in a private folder is listed to the people inside */
-    const libraries = librariesOfWorkspace(workspace.id)
-    const held = await canvasesHeld(
-      user.id,
-      libraries.map((library) => library.canvasId),
-      'view',
-    )
-    return libraries.flatMap((library) => {
-      const source = store.getCanvas(library.canvasId)
-      if (!source || !held.has(library.canvasId)) return []
-      return [
-        {
-          id: library.canvasId,
-          name: library.name,
-          components: library.components.length,
-          publishedAt: Math.max(...library.components.map((entry) => entry.publishedAt)),
-          usedBy: inWorkspace.filter((other) =>
-            (store.componentsIfLoaded(other.id) ?? []).some(
-              (def) => def.source?.library && def.source.canvasId === library.canvasId,
-            ),
-          ).length,
-          behind: consumersAmong(source, inWorkspace).filter((consumer) => consumer.update_waiting).length,
-        },
-      ]
-    })
-  })
+  on('GET /api/workspaces/:id/libraries', workspace(), ({ workspace, user }) =>
+    librariesOfWorkspace(workspace.id, user.id),
+  )
 
   on('POST /api/canvases/:id/components', editor, ({ canvas, body, actor }) =>
     asUnit(async () => {
@@ -297,16 +259,19 @@ export function mountComponentRoutes(app: express.Express): void {
     }),
   )
 
-  on('GET /api/canvases/:id/community-components/:listing', picking(loadCanvasContent), ({ picker, res }) => {
+  on('GET /api/canvases/:id/community-components/:listing', picking(), ({ picker, res }) => {
     res.set('Cache-Control', 'private, no-store')
     return { components: picker.components, version: picker.version }
   })
 
-  on('POST /api/canvases/:id/community-components/:listing', picking(loadCanvas), ({ canvas, picker, body, actor }) =>
-    asUnit(async () => {
-      const command = picker.copy(body.selected, body.version)
-      return { count: (await runCanvasWrite(canvas.id, { ...command, actor })).length }
-    }),
+  on(
+    'POST /api/canvases/:id/community-components/:listing',
+    picking(loadWholeCanvas),
+    ({ canvas, picker, body, actor }) =>
+      asUnit(async () => {
+        const command = picker.copy(body.selected, body.version)
+        return { count: (await runCanvasWrite(canvas.id, { ...command, actor })).length }
+      }),
   )
 
   on('POST /api/canvases/:id/components/import', editor, async ({ canvas, body, actor, user }) => {

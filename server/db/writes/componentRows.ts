@@ -1,9 +1,10 @@
 import { and, eq, lt } from 'drizzle-orm'
 import { MAX_COMPONENT_HISTORY, type ComponentDef, type ComponentSnapshot } from '../../../shared/components.ts'
 import type { Canvas } from '../../../shared/types.ts'
-import { componentRow, revisionRows } from '../contentRows.ts'
+import { actorComponentRow, componentRow, revisionRows } from '../contentRows.ts'
 import { db, type Db } from '../index.ts'
 import * as t from '../schema.ts'
+import { chunksOf } from '../../lib/chunks.ts'
 import { queueComponentWrite } from './componentQueue.ts'
 
 /* Definitions the database holds as they stand: what a canvas's read found, and every one whose
@@ -17,24 +18,15 @@ export const isStored = (def: ComponentDef) => storedDefs.has(def)
 export const noteStored = (def: ComponentDef) => void storedDefs.add(def)
 
 /*
- * A component's earlier revisions are rows of component_revisions, written once each: a
- * save sends the small `components` row and only the revisions not yet filed, where the
- * row used to carry all twenty and was rewritten whole on every change (2026-11: 1 GB of
- * table for 135 MB of content). `revisionsFiled` is the newest revision of each component
- * known to be a row (what was read when its canvas's revisions were loaded, then every write
- * that landed); the inserts are ON CONFLICT DO NOTHING besides, so a revision is never
- * written over.
- *
- * Revisions are read per canvas when something needs them (`readComponentRevisions`, through
- * `store.revisions.load`), not at boot. Until a canvas's are read, memory's history of its
- * components holds only what was added since, and the store says so (`historyWhole` false): a
- * save then files what it carries and nothing else. It neither prunes the older rows nor drops
- * them for a definition made again under its id, both of which judge by a whole history.
+ * Revisions are immutable. Until the full history is loaded, memory can contain only recent additions. Never use
+ * a partial history to decide which older rows to prune.
  */
 const revisionsFiled = new Map<string, number>()
 
 /** most revision rows in one insert: nine parameters each, well under the protocol's 65,535 */
 const REVISION_INSERT_BATCH = 500
+/** Deleted components stay as rows and have no limit: all of them may not fit one statement's parameters. */
+const COMPONENT_INSERT_BATCH = 500
 
 const componentKey = (canvasId: string, id: string) => `${canvasId}\0${id}`
 
@@ -78,24 +70,26 @@ export async function readComponentRevisions(canvasId: string): Promise<Map<stri
 const ofComponent = (canvasId: string, id: string) =>
   and(eq(t.componentRevisions.canvasId, canvasId), eq(t.componentRevisions.componentId, id))
 
+function upsertRow(on: Pick<Db, 'insert'>, row: ReturnType<typeof componentRow>) {
+  const { canvasId: _canvasId, id: _id, createdAt: _createdAt, ...set } = row
+  return on
+    .insert(t.components)
+    .values(row)
+    .onConflictDoUpdate({ target: [t.components.canvasId, t.components.id], set })
+}
+
 /** `historyWhole`: the definition's history holds every revision the table keeps (its canvas's
  *  revisions were read, or it has none); false files what it carries and leaves the rest. */
 export function saveComponent(canvasId: string, def: ComponentDef, historyWhole: boolean) {
   const row = componentRow(canvasId, def)
-  const { canvasId: _canvasId, id: _id, createdAt: _createdAt, ...set } = row
   const { history } = def
   const key = componentKey(canvasId, def.id)
   /* inside the row's queue, so revisions are filed in the order their saves were made */
   queueComponentWrite(canvasId, def.id, async () => {
-    const upsert = (on: Pick<typeof db, 'insert'>) =>
-      on
-        .insert(t.components)
-        .values(row)
-        .onConflictDoUpdate({ target: [t.components.canvasId, t.components.id], set })
     if (!historyWhole) {
       /* the canvas's revisions are not in memory: what this history added is filed, the rest left as it is */
       await db.transaction(async (tx) => {
-        await upsert(tx)
+        await upsertRow(tx, row)
         if (history.length)
           await tx
             .insert(t.componentRevisions)
@@ -111,12 +105,12 @@ export function saveComponent(canvasId: string, def: ComponentDef, historyWhole:
     const restarted = filed !== undefined && def.rev <= filed
     const added = restarted || filed === undefined ? history : history.filter((entry) => entry.rev > filed)
     if (!added.length && !restarted) {
-      await upsert(db)
+      await upsertRow(db, row)
       storedDefs.add(def)
       return
     }
     await db.transaction(async (tx) => {
-      await upsert(tx)
+      await upsertRow(tx, row)
       if (restarted) await tx.delete(t.componentRevisions).where(ofComponent(canvasId, def.id))
       if (!added.length) return
       await tx
@@ -144,10 +138,30 @@ export function deleteComponent(canvasId: string, id: string) {
   })
 }
 
+/** A component its canvas's actor has committed. */
+export function saveActorComponent(canvasId: string, def: ComponentDef) {
+  const row = actorComponentRow(canvasId, def)
+  queueComponentWrite(canvasId, def.id, () => upsertRow(db, row))
+}
+
+/** The components of an actor canvas that has no rows of them yet. One written meanwhile is newer, and stays. */
+export async function insertActorComponents(
+  tx: Pick<Db, 'insert'>,
+  canvasId: string,
+  defs: readonly ComponentDef[] = [],
+): Promise<void> {
+  for (const batch of chunksOf(defs, COMPONENT_INSERT_BATCH))
+    await tx
+      .insert(t.components)
+      .values(batch.map((def) => actorComponentRow(canvasId, def)))
+      .onConflictDoNothing()
+}
+
 /** A copied canvas's components and their revisions, in the transaction that makes the copy. */
 export async function insertCopiedComponents(tx: Pick<Db, 'insert'>, { id, components }: Canvas): Promise<void> {
   if (!components?.length) return
-  await tx.insert(t.components).values(components.map((def) => componentRow(id, def)))
+  for (const batch of chunksOf(components, COMPONENT_INSERT_BATCH))
+    await tx.insert(t.components).values(batch.map((def) => componentRow(id, def)))
   const revisions = components.flatMap((def) => revisionRows(id, def.id, def.history))
   for (let at = 0; at < revisions.length; at += REVISION_INSERT_BATCH) {
     await tx

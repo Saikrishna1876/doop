@@ -17,19 +17,8 @@ import { hostIconLinks } from './hostedIcons.ts'
 import { refuseUnclosedUses } from './writeRefusal.ts'
 
 /**
- * A whole write of a mapped frame, prepared from what it changes. A browser saves the whole
- * document for every edit, and shared/framePipeline.ts prepares one by expanding, parsing,
- * reconciling and rendering every instance in it. Here the instances the write left alone stay
- * the references they were stored as (shared/frameMap.ts), and the same passes run over the
- * small document that leaves: a reference is only ever stored where it renders what the
- * pipeline would hold for its instance, so running it again could not change it.
- *
- * It answers what `prepareFrameDocument` answers, with the frame's new source (none when an
- * instance has to be stored written out), or undefined for a write that is not only about what it changes:
- *
- *  - one that touches a component's main, which is derived from the whole frame around it
- *  - one that puts an element's id on an earlier one, so that the later has to be given another
- *  - one that leaves markup open, or holds a placeholder for a reference that did not render
+ * Keep unchanged instances as references during a whole-document save to avoid reparsing them. Fall back to full
+ * preparation when reuse is unsafe.
  */
 
 export interface PatchOptions extends PrepareOptions {
@@ -69,6 +58,8 @@ export function prepareFramePatch(
   if (!taken || instances.some(({ el, start }) => (taken.get(attrOf(el, DOOP_ATTR.id) ?? '') ?? -1) > start))
     return undefined
   const edits = instanceEdits(expanded.html, ctx, { uniqueIds: true, instances, taken: new Set(taken.keys()) })
+  // Only the whole write can check a retired value against the instance it came from.
+  if (ctx.issues.some((issue) => issue.code === 'invalid_prop_value')) return undefined
   const rendered = realigned(splice(expanded.html, edits), expanded.kept, source)
   if (!rendered) return undefined
 
@@ -138,7 +129,7 @@ function realigned(html: string, kept: readonly KeptReference[], source: string)
   return { html, kept: found }
 }
 
-/* as `useMarkup` writes one: its component, its place in a main, its id */
+/* as `instanceMarkup` writes one: its component, its place in a main, its id */
 const REFERENCE_ID = new RegExp(`^<${USE_TAG} component="[^"]*"(?: ${DOOP_ATTR.part}="[^"]*")? id="([^"]*)"`)
 
 /** Where each kept reference's element id stands. Undefined when one has none to go by. */
@@ -152,12 +143,7 @@ function idsOf(kept: readonly KeptReference[], source: string): Map<string, numb
   return ids
 }
 
-/**
- * The text the kept references stand for, as the scans for fonts and tokens have to see it:
- * their components' markup, and their overrides without the escapes JSON puts in front of a
- * quote. It can name what no instance shows (every one overrides it), which declares a face
- * nothing downloads (shared/fonts.ts `usesFamily`), never less than the frame does.
- */
+/** Include markup and decoded overrides behind retained references when scanning for fonts and tokens. */
 function namedBy(used: readonly ComponentDef[], { html, kept }: MixedDocument, iconOrigin?: string): string {
   const templates = used.map(({ template }) => (iconOrigin ? hostIconLinks(template, iconOrigin) : template))
   const overrides = kept

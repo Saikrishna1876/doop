@@ -53,9 +53,9 @@ the issuer (`iss`) in authorization responses. Doop does not pin ChatGPT's egres
 ### Annotation policy
 
 - `readOnlyHint: true` only for tools that change nothing anywhere: reads, searches,
-  screenshots, export URLs (`export_frame` returns a link). A read-only tool never claims human
-  feedback: `withFeedbackNotice` only says requests are waiting and points to `get_feedback`,
-  which claims them (a stored write, so not read-only), as do the tools that change the canvas.
+  screenshots, export URLs (`export_frame` returns a link). A read-only tool only says that repo cards are
+  waiting (`withRepoCardsNotice`) and points to `take_repo_cards`, which claims them (a stored write, so not
+  read-only).
 - `destructiveHint: true` for anything that can remove or overwrite content: `delete_frame`,
   `set_canvas_pages` (can delete pages), `set_frame_html`, `set_guidelines` and
   `restore_frame_version` (replace), `append_frame_html` (`start: true` clears the frame) and
@@ -155,8 +155,7 @@ the package; the dashboard rejects them.
 
 ## Updating published MCP tools
 
-1. Run `bun run test tests/mcpTools.test.ts tests/glassraySignals.test.ts` to check the local
-   tool definitions, including the configuration with Glassray enabled.
+1. Run `bun run test tests/mcpTools.test.ts` to check the local tool definitions.
 2. After deploying changes to `/mcp`, check the published plugin's **MCP** tab. If the scan
    reports an OAuth error, reconnect the review account. Use **Rescan** to check the deployed tools.
 3. Verify that each changed definition is published. A scan can discover a tool and leave it

@@ -10,7 +10,7 @@ export interface PublicAddress {
   family: 4 | 6
 }
 
-interface ResolvedPublicUrl {
+export interface ResolvedPublicUrl {
   url: URL
   addresses: PublicAddress[]
 }
@@ -101,7 +101,7 @@ export async function assertPublicNetworkUrl(raw: string | URL): Promise<URL> {
 
 /** Resolve and retain the approved addresses so the subsequent connection can
  * use exactly those IPs instead of performing a second, rebindable lookup. */
-async function resolvePublicNetworkUrl(raw: string | URL): Promise<ResolvedPublicUrl> {
+export async function resolvePublicNetworkUrl(raw: string | URL): Promise<ResolvedPublicUrl> {
   const url = parsePublicHttpUrl(String(raw))
   const host = url.hostname.replace(/^\[|\]$/g, '')
   const literalFamily = net.isIP(host)
@@ -138,7 +138,7 @@ export function createPinnedLookup(expectedHost: string, addresses: PublicAddres
   }
 }
 
-async function fetchResolvedPublicUrl(
+export async function fetchResolvedPublicUrl(
   resolved: ResolvedPublicUrl,
   init: Omit<UndiciRequestInit, 'dispatcher'> = {},
 ): Promise<Response> {
@@ -232,17 +232,7 @@ function browserResponseHeaders(response: Response, document: boolean): Record<s
   return headers
 }
 
-/** Chromium requests are fulfilled through pinned Node connections. Merely
- * validating and then calling request.continue() would let Chromium resolve an
- * attacker-controlled hostname again after a DNS rebind.
- *
- * `offNetwork` is a browser that cannot reach the server's private network
- * (REMOTE_BROWSER_ISOLATED, a hosted provider): no address it can resolve is
- * one of ours, so the pinned proxy protects nothing, and shipping every
- * response body back to it over the DevTools socket made heavy pages time
- * out. Its public http(s) requests continue in the browser; other schemes are
- * still refused. Being remote is not enough: a self-hosted renderer may sit on
- * the same private network, so this is an explicit declaration. */
+/* Pin public requests to prevent DNS rebinding. A remote browser may still share our private network. */
 export async function guardPublicPageRequests(
   page: Page,
   options: {

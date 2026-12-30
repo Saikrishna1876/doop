@@ -42,7 +42,7 @@ page: [INDEX.md](INDEX.md).
   refused write leaves the canvas's rows as they were, one that lands survives a reboot).
 - Commits (`server/db/writes/commitQueue.ts`): the rows an operation changed are in Postgres before its caller is answered and
   before the room hears of it. Those are the canvas's own row, activity, tasks, guidelines and
-  their versions, tokens, library components, decisions and proposals. The commit puts each as it is by then into one
+  their versions, tokens, library components and decisions. The commit puts each as it is by then into one
   `RowBatch` (`server/db/writes/rowBatch.ts`), a single statement: all of them land or none, and no transaction is
   held open (PGlite has one connection). The HTTP middleware holds the response back meanwhile
   (`startWhenStored` in `server/http/middleware/operation.ts`); a `transaction` of async work resolves after it.
@@ -107,14 +107,17 @@ page: [INDEX.md](INDEX.md).
   `refusedCommit.test.ts` (requests that overlap one that is refused), and `writeBoundary.server.test.ts` (a refused
   row, a killed server, two quick changes, a canvas deleted while it is worked on).
 
-- Background writes: frames, frame versions and components are written behind the answer, each through a queue of
-  its own in `server/db/writes/`. Frames use `frameQueue.ts` for debounce and the idle sweep's retry
-  (`retryFrameWrite`). Frame versions serialize by frame in `versionQueue.ts`. In `componentQueue.ts` only a
+- Background writes: frames and components are written behind the answer, through queues in `server/db/writes/`.
+  `frameWrites.ts` has one queue per frame, for everything the tables hold of it: its row with its asset refs, its
+  versions, and its deletion, which removes all of them in one transaction. They go one at a time, in the order they
+  were asked for, so a deletion waits for a save on its way, which could otherwise reach Postgres after it and put the
+  row back. `frameQueue.ts` in front of it has a frame's debounce and the idle sweep's retry (`retryFrameWrite`). A
+  deleted canvas is swept once its frames' queues are empty. In `componentQueue.ts` only a
   component's latest state waits, and a write that fails is tried again after 0.5, 5 and 30 s (a shutdown cuts the
   waits short). A frame's page repair, its delete and its asset refs are not retried: a late retry could undo a
   newer save. Every failed try is counted by table on `/healthz/store` under `writeFailures`
   (`{ components: { failed, gaveUp } }`), and the writes that failed their last try (now only in memory) apart.
-  Tests: `persistShutdown.test.ts`, `componentPersistOrder.test.ts`.
+  Tests: `frameWriteOrder.test.ts`, `persistShutdown.test.ts`, `componentPersistOrder.test.ts`.
 - Writes stored before they are answered (`mustSave(where, write)` in `server/db/writes/notSaved.ts`): resolves once Postgres has
   the write, and only then does the caller change memory and tell the room. One that fails is reported under `where`
   and rejects with `NotSaved` ("Couldn't save that change. Try again."): over REST a 503 with `code: 'not_saved'` (the

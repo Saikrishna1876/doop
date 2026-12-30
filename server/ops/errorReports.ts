@@ -3,19 +3,6 @@ import { analyticsEnabled, capture } from './analytics.ts'
 import { pathOf, segmentsOf } from '../../shared/pathPattern.ts'
 import { routePattern } from '../../shared/routePattern.ts'
 
-/* Unexpected failures, where people can see them. An error a person's request ran into, or a
-   background failure that loses work, was a line in stdout and nothing else; `reportError` still
-   writes that line (now naming the route, the person and the canvas) and also sends the error to
-   PostHog error tracking as an `$exception` event.
-
-   What is sent: the error's name, its message cut short and its stack, with where it happened.
-   Never a request body, a header, a cookie, a query string or frame HTML: the route is the
-   pattern (`/api/canvases/:id/pages/:pageId/duplicate`), not the address asked for.
-
-   An expected refusal is not an error (a 4xx, a spent work budget, a busy renderer): it is logged
-   by whoever answers it, if at all, and never reported. One error repeating is reported once per
-   `REPORT_WINDOW_MS`, with the number left out since, so a loop cannot flood PostHog. */
-
 /** What the server's reports are filed under when no signed-in person is involved. */
 export const SERVER_DISTINCT_ID = 'doop-server'
 
@@ -51,6 +38,7 @@ export interface ErrorContext {
   /** the person it happened to, when there is no request to read them from */
   userId?: string
   canvasId?: string
+  mcp?: { requestId: string; tool?: string; durationMs: number }
   /** the status the request was answered with; anything under 500 is a refusal and is not reported */
   status?: number
   /** false for what nothing caught (an unhandled rejection) */
@@ -69,7 +57,7 @@ const takeReportSlot = reportLimiter()
 export function reportError(error: unknown, context: ErrorContext): void {
   try {
     const request = requestFields(context)
-    console.error(logLine(context.where, request), error)
+    console.error(logLine(context, request), error)
     if (isExpectedRefusal(error, context.status) || !analyticsEnabled()) return
     const suppressed = takeReportSlot(fingerprint(error, context.where), Date.now())
     if (suppressed === null) return
@@ -82,7 +70,12 @@ export function reportError(error: unknown, context: ErrorContext): void {
       source: 'server',
       where: context.where,
       handled: context.handled ?? true,
-      status: context.status ?? 500,
+      ...(context.mcp && context.status === undefined ? {} : { status: context.status ?? 500 }),
+      ...(context.mcp && {
+        request_id: context.mcp.requestId,
+        tool: context.mcp.tool,
+        duration_ms: context.mcp.durationMs,
+      }),
       ...(request.method ? { method: request.method, route: request.route } : {}),
       ...(request.canvasId ? { canvas_id: request.canvasId } : {}),
       ...(suppressed > 0 ? { occurrences_suppressed: suppressed } : {}),
@@ -102,16 +95,7 @@ export function isExpectedRefusal(error: unknown, status?: number): boolean {
   return typeof name === 'string' && REFUSAL_NAMES.has(name)
 }
 
-/** The whole route a request failed on, as Express matched it
- *  (`/api/canvases/:id/pages/:pageId/duplicate`), never the query string.
- *
- *  `req.baseUrl` cannot be trusted for it: when an error leaves a mounted router Express puts
- *  `baseUrl` (and `params`) back and keeps only the router-relative `route.path`, so in the last
- *  error handler `/api/workspaces/:id/folders` would read `/:id/folders`. The route is instead
- *  laid over the end of the path that was asked for, and what is in front of it (the mounts) has
- *  its ids taken out. A route that does not fit the path (one that passed the request on before
- *  something else failed), one with a wildcard or an optional part, and no route at all are the
- *  path with its ids taken out. Answers the route's segments, one for each of the path's. */
+/* Express may have reset baseUrl by the time an error reaches us. Keep raw IDs and query strings out of route labels. */
 function routeSegments(req: express.Request, asked: string[]): string[] {
   const unmatched = segmentsOf(routePattern(`/${asked.join('/')}`))
   const matched: unknown = (req.route as { path?: unknown } | undefined)?.path
@@ -158,11 +142,16 @@ function canvasIdOf(route: string[], asked: string[]): string | undefined {
   }
 }
 
-function logLine(where: string, request: RequestFields): string {
+function logLine({ where, mcp, status }: ErrorContext, request: RequestFields): string {
   const parts = [`[error] ${where}`]
   if (request.method) parts.push(`${request.method} ${request.route}`)
   if (request.userId) parts.push(`user=${request.userId}`)
   if (request.canvasId) parts.push(`canvas=${request.canvasId}`)
+  if (mcp) {
+    parts.push(`request=${mcp.requestId}`, `duration_ms=${mcp.durationMs}`)
+    if (mcp.tool) parts.push(`tool=${mcp.tool}`)
+    if (status !== undefined) parts.push(`status=${status}`)
+  }
   return parts.join(' ')
 }
 

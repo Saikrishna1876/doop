@@ -1,3 +1,4 @@
+import { recordOf } from '../../shared/isRecord.ts'
 import { frameSyncMarker } from '../canvas/frames/storedText.ts'
 import { SYNC_PAGE_META } from '../canvas/frames/syncMarker.ts'
 import { env } from '../env.ts'
@@ -17,19 +18,7 @@ import { MAX_FRAME_HTML_BYTES } from '../lib/limits.ts'
 import { placeInHead } from '../../shared/htmlSlots.ts'
 import { rateLimiter } from '../http/rateLimit.ts'
 
-/**
- * Design sync: a PostHog-style snippet (public/doop-sync.js) embedded in an
- * app posts serialized DOM snapshots of its screens here, and each distinct
- * screen becomes (or refreshes) a frame on one canvas. The bearer secret in
- * the URL is the whole credential — write-only, scoped to a single canvas —
- * so apps behind VPNs/SSO that the server-side importer can never reach can
- * still push their designs in from the user's own browser.
- *
- * Snapshots are scrubbed of scripts like importer snapshots are, but that is
- * hygiene (the app's JS must not run again inside the canvas), not the
- * security boundary — frames always render in a sandboxed iframe without
- * same-origin, exactly like agent-authored HTML that may carry scripts.
- */
+/* Protect the write credential in the URL. Keep the frame sandbox even after removing scripts. */
 
 export interface SyncKey {
   id: string
@@ -264,8 +253,9 @@ export async function handleIngest(req: express.Request, res: express.Response) 
   const canvas = await store.load(key.canvasId)
   if (!canvas) return res.status(410).json({ error: 'the canvas this key points at no longer exists' })
 
-  const page = cleanPage(req.body?.page)
-  const html = typeof req.body?.html === 'string' ? req.body.html : ''
+  const body = recordOf(req.body)
+  const page = cleanPage(body.page)
+  const html = typeof body.html === 'string' ? body.html : ''
   if (!page) return res.status(400).json({ error: 'page (a rooted path) is required' })
 
   if (!ingests.take(key.id)) {
@@ -273,7 +263,7 @@ export async function handleIngest(req: express.Request, res: express.Response) 
     return res.status(429).json({ error: 'sync rate limit — slow down' })
   }
 
-  const edgesRecorded = await recordEdges(key.id, req.body?.edges)
+  const edgesRecorded = await recordEdges(key.id, body.edges)
   /* From here on, edges from this request are in the database — every
      response (including the page-throttle 429 below) carries this marker so
      the snippet knows not to requeue them. The rate-limit 429 above returns
@@ -293,11 +283,11 @@ export async function handleIngest(req: express.Request, res: express.Response) 
   }
   /* hotspots persist only once the frame write they describe lands (below) —
      a 429'd snapshot must not leave coordinates for content nobody sees */
-  const links = cleanLinks(req.body?.links, page)
+  const links = cleanLinks(body.links, page)
 
   let baseUrl: string | undefined
   try {
-    const url = new URL(String(req.body?.url ?? ''))
+    const url = new URL(String(body.url ?? ''))
     if (url.protocol === 'http:' || url.protocol === 'https:') baseUrl = url.href
   } catch {
     /* no usable base — same-origin assets just won't resolve */
@@ -305,9 +295,9 @@ export async function handleIngest(req: express.Request, res: express.Response) 
 
   const marker = `${key.id}${page}`
   const wrapped = wrapSnapshotHtml(html, marker, baseUrl)
-  const title = typeof req.body?.title === 'string' && req.body.title.trim() ? req.body.title.trim() : page
-  const width = Math.min(3840, Math.max(320, Math.round(Number(req.body?.width) || 1280)))
-  const height = Math.min(8000, Math.max(400, Math.round(Number(req.body?.height) || 900)))
+  const title = typeof body.title === 'string' && body.title.trim() ? body.title.trim() : page
+  const width = Math.min(3840, Math.max(320, Math.round(Number(body.width) || 1280)))
+  const height = Math.min(8000, Math.max(400, Math.round(Number(body.height) || 900)))
   const actor = actions.resolveActor({ name: key.name, kind: 'user' })
 
   db.update(syncKeys)

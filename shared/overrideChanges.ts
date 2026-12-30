@@ -5,7 +5,7 @@ import {
   normalizedAssignments,
   partsOf,
   stateFromUseAttrs,
-  useMarkup,
+  instanceMarkup,
 } from './componentEngine.ts'
 import type { ComponentDef } from './components.ts'
 import { DOOP_ATTR } from './doopAttrs.ts'
@@ -40,8 +40,8 @@ export function editedReference(
 ) {
   const { def, ref, reference } = current
   const ctx = contextOfDefs(() => defs)
-  const state = stateFromUseAttrs(ref.el, def, ctx)
-  const render = () => useMarkup(def.id, state, def, attrOf(ref.el, DOOP_ATTR.part), true)
+  const state = stateFromUseAttrs(ref.el, def, { ...ctx, enumValues: 'stored' })
+  const render = () => instanceMarkup(def.id, state, def, attrOf(ref.el, DOOP_ATTR.part), true)
   if (ctx.issues.length || !sameStored(render(), reference)) return
   if (newInlineData(JSON.stringify(changes.parts), current.expanded).length) return
   const template = partsOf(def.template)

@@ -59,6 +59,8 @@ page: [INDEX.md](INDEX.md).
   types go through `ShellRuntime`. Run it with `bun run dev:chromium` or `build:chromium` in
   `desktop/` (Tauri 3 CLI, needs cmake + ninja); see `desktop/README.md`.
   On macOS the release build uses its own `doop Safe Storage` keychain item for cookies.
+  On Linux `src/pinch.rs` replays touchpad pinches on the page as Ctrl+wheel events, since Chromium
+  before 160 ignores them under X11.
 - The prototype player requests native full screen in the desktop shell
   (`src/lib/fullScreen.ts`, Tauri's `setFullscreen` and `core:window:allow-set-fullscreen`).
   In browsers and shells without that grant the player requests full screen on the document
@@ -86,7 +88,8 @@ page: [INDEX.md](INDEX.md).
   stored shows its most recently edited frame; one worked out with nothing to show (every frame hidden or a
   standalone shape) is stored as '' and shows no preview. The web app shows no frame count; `/api/canvases` keeps `frameCount` for the shipped iOS and Android apps, MCP `list_canvases` dropped it. Tests: `canvasPreview.fast.test.ts`,
   `canvasThumbnail.server.test.ts`, `canvasThumbnailMcp.test.ts`.
-- Home (`src/pages/Home.tsx`, `src/components/HomeHero.tsx`): a 12.5px rail (canvases, workspaces,
+- Home (`src/pages/Home.tsx`, its lists, dialogs and canvas actions in `src/components/home/`,
+  `src/components/HomeHero.tsx`): a 12.5px rail (canvases, workspaces,
   explore, resources, agents, an Ask Doop pill bound to ⌘/), Import + New canvas in the top bar, and
   a hero over the brand's gradient wave: the hopping Disc-D, a greeting, a strip of suggestion chips
   (the "on" chip wears the drifting color beam from `src/styles.css`) and a composer. A prompt makes
@@ -125,9 +128,9 @@ page: [INDEX.md](INDEX.md).
   `useUrlParam` reads these choices on reload, Back and Forward. Picking a different section adds a history
   entry, correcting a stale link replaces it (`tests/dashboardNavigation.browser.test.ts`).
   The rail keeps the last lists it drew (`lastLists`), so a page change does not
-  blink its rows out, and fades only when collapsed or expanded. Home warms the Workspace page's
-  detail while a workspace's canvases are in view (`src/lib/workspaceCache.ts`), so its panes draw on
-  the first frame instead of a skeleton; the page refetches on arrival.
+  blink its rows out, and fades only when collapsed or expanded. Home reads the Workspace page's
+  detail ahead while a workspace's canvases are in view (`prefetchQuery`), so its panes draw on
+  the first frame instead of a skeleton; the page reads it again on arrival.
 - Error boundaries (`src/components/ui/error-boundary.tsx`): a render error unmounts everything up to the nearest
   `ErrorBoundary`, which shows one line in the failed area's place ("This couldn't be shown", Retry) and reports it:
   to the console and to PostHog (`captureCaughtError`, with the component that threw), once per repeated failure.

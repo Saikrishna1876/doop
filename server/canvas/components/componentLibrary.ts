@@ -18,22 +18,13 @@ import {
   type LibraryOrigin,
 } from '../../../shared/libraryCommands.ts'
 import { topFolder } from '../../../shared/folders.ts'
-import { workspaceCanvasIds } from '../../workspaces/accessReads.ts'
+import { workspaceCanvasIds, type WorkspaceFolders } from '../../workspaces/accessReads.ts'
 import * as persist from '../../db/persist.ts'
 import { recordUndo, storeRow } from '../../db/writes/journal.ts'
 import { store } from '../store.ts'
 import { heldWorkspace, holdWorkspace } from '../heldWorkspaces.ts'
 import { billingEnabled } from '../../workspaces/billing.ts'
 import { publicationOf, setPublication } from '../../db/publication.ts'
-
-/**
- * Workspace component libraries: what each library canvas has published, and
- * how a canvas in the same workspace takes a published component up. A canvas
- * is a library while it has published snapshots; it serves the workspace it is
- * in, unless it sits in a private folder: then only that folder (`serves`).
- * Read with the canvas (server/db/publication.ts), since frame writes need it midway.
- * See .context/reference/component-libraries.md.
- */
 
 /** Journaled like every store write (server/db/writes/journal.ts): undone with the operation, its
  *  rows written at the commit. */
@@ -57,12 +48,7 @@ export function isLibrary(canvasId: string): boolean {
   return publishedOn(canvasId).length > 0
 }
 
-/** The other canvases reading this canvas's components and tokens reaches into
- *  (`store.loadContent` has theirs in memory with its own): the canvases its linked
- *  components came from, and its workspace's libraries. Not the canvases that use it when it
- *  is a library: the few answers that read those load them where they are asked
- *  (`workspaceCanvases`). A library is told by its canvas in memory: one that is not is of
- *  another workspace, or is read in by `openWorkspaceLibraries` before this is asked. */
+/** Loading a library does not require loading its consumers. Include only canvases this one reads from. */
 export function contentReachOf(canvas: Canvas): Set<string> {
   const reach = new Set<string>()
   for (const def of canvas.components ?? []) if (def.source) reach.add(def.source.canvasId)
@@ -75,17 +61,13 @@ export function contentReachOf(canvas: Canvas): Set<string> {
   return reach
 }
 
-/** Has the libraries of the canvas's workspace in memory (store.content.loadOthers), so `contentReachOf` and
- *  `librariesForCanvas` find them. Answers the ones that could not be read, for the store to ask
- *  again next time. */
+/** Return unavailable libraries so a later load can retry them. */
 export async function openWorkspaceLibraries(canvas: Pick<Canvas, 'workspaceId'>): Promise<ReadonlySet<string>> {
   if (!canvas.workspaceId) return new Set()
   return store.content.loadOthers(await persist.libraryCanvasIds(canvas.workspaceId), { tolerant: true })
 }
 
-/** Every canvas of a workspace, listed from Postgres, with its components in memory: the
- *  canvases asked whether they use one of its libraries (server/canvas/components/componentActions.ts
- *  `libraryConsumers`). One whose actor is away has no components to show, so it uses nothing. */
+/** Unavailable canvases are absent, so the usage list can be incomplete. */
 export async function workspaceCanvases(workspaceId: string): Promise<Canvas[]> {
   const [ids] = await Promise.all([workspaceCanvasIds(workspaceId), holdWorkspace(workspaceId)])
   const unavailable = await store.content.loadOthers(ids, { tolerant: true })
@@ -122,49 +104,42 @@ export interface Library {
 
 type LibraryUser = Pick<Canvas, 'id' | 'workspaceId' | 'folderId'>
 
-/** The top-level folder a canvas is filed under: null on its workspace's top
- *  level, undefined when its folder is gone or was never read. */
-function rootOf(canvas: Pick<Canvas, 'workspaceId' | 'folderId'>) {
-  if (!canvas.folderId) return null
-  const held = heldWorkspace(canvas.workspaceId ?? '')
-  return held && topFolder(held.folders, canvas.folderId)
+/** Where a canvas is filed: of one in memory, or as its row says. */
+interface Filed {
+  workspaceId?: string | null
+  folderId?: string | null
 }
 
-/** Does this library canvas serve that one? Only inside one workspace, and
- *  never past the folder that hides it: a library the whole workspace can open
- *  (its top level, or a top-level folder open to everyone) serves all of it,
- *  one in a private folder only the canvases under that same folder, so its
- *  components never reach people the folder keeps it from. It goes by the
- *  canvas, like fonts, so a guest editing a canvas has its libraries too. */
-export function serves(source: Pick<Canvas, 'workspaceId' | 'folderId'>, canvas: LibraryUser): boolean {
+type Folders = WorkspaceFolders['folders']
+
+/** The top-level folder a canvas is filed under: null on its workspace's top
+ *  level, undefined when its folder is gone or was never read. */
+function rootOf(canvas: Filed, folders: Folders | undefined) {
+  if (!canvas.folderId) return null
+  return folders && topFolder(folders, canvas.folderId)
+}
+
+/** Access follows the consuming canvas. A private library may only serve canvases under the same folder root.
+ *  `folders` are the workspace's: those held in memory unless the caller read them. */
+export function serves(
+  source: Filed,
+  canvas: Filed,
+  folders: Folders | undefined = heldWorkspace(canvas.workspaceId ?? '')?.folders,
+): boolean {
   if (!canvas.workspaceId || source.workspaceId !== canvas.workspaceId) return false
-  const root = rootOf(source)
+  const root = rootOf(source, folders)
   if (root === null) return true
   if (!root) return false
-  return root.access !== 'none' || rootOf(canvas)?.id === root.id
+  return root.access !== 'none' || rootOf(canvas, folders)?.id === root.id
 }
 
 /** The libraries a canvas designs with: every other canvas of its workspace
  *  that has published and serves it (`serves`). */
 export function librariesForCanvas(canvas: LibraryUser): Library[] {
   if (libraryBlock(canvas)) return []
-  return libraries(canvas.workspaceId, (source) => source.id !== canvas.id && serves(source, canvas))
-}
-
-/** Every library of a workspace, wherever it is filed, for its settings page,
- *  which shows each person the ones they can open. */
-export function librariesOfWorkspace(workspaceId: string): Library[] {
-  if (libraryBlock({ workspaceId })) return []
-  return libraries(workspaceId, () => true)
-}
-
-/** Over the library canvases in memory: the workspace's are, once its canvas is open (its
- *  reach, `contentReachOf`) or its canvases are read (`workspaceCanvases`); those of other
- *  workspaces may not be. */
-function libraries(workspaceId: string | undefined, keep: (source: Canvas) => boolean): Library[] {
   const found: Library[] = []
   for (const source of store.canvases.values()) {
-    if (source.workspaceId !== workspaceId || !publicationOf(source).length || !keep(source)) continue
+    if (source.id === canvas.id || !publicationOf(source).length || !serves(source, canvas)) continue
     /* its components are not in memory (its actor did not answer when this canvas was
        opened): the library is left out until it does, rather than failing this canvas */
     const defs = store.componentsIfLoaded(source.id)
@@ -236,12 +211,7 @@ export function publishable(def: ComponentDef): boolean {
   return ownDesign(def) && !isDeleted(def)
 }
 
-/** Everything a publication of this canvas holds: the components it can publish, and the
- *  deleted ones those are built from. A deleted component is frozen, not gone: a published
- *  Card that nests a deleted Button still renders that Button, so a canvas using the Card
- *  needs the Button's snapshot too. It rides along as a dependency only (never offered on
- *  its own, see `librariesForCanvas`), and leaves the publication when nothing in use is
- *  built from it any more. */
+/** Frozen dependencies must travel with their parents even after soft deletion. */
 function publication(canvas: Canvas): ComponentDef[] {
   const inUse = (canvas.components ?? []).filter(publishable)
   const frozen = withDependencies(
@@ -285,10 +255,7 @@ function withDependencies(canvas: Canvas, ids: readonly string[]): ComponentDef[
   return [...seen.values()]
 }
 
-/** `previous` is what was published before: a publication's `rev` only ever
- *  rises, since a change that leaves the canvas's own revision alone (a
- *  description, the code mapping, head tags) must still reach the canvases
- *  using it, and they tell an update by a higher `rev`. */
+/** Publication revisions must advance even for changes that leave the component revision unchanged. */
 function snapshotOf(
   canvasId: string,
   def: ComponentDef,
@@ -320,9 +287,7 @@ export interface PublishResult {
   removed: LibraryChangeEntry[]
 }
 
-/** Publish the chosen components (all publishable ones when none are named),
- *  each with what it is built from. A published component the canvas no longer
- *  has stops being offered. Entitlement is the caller's check. */
+/** The caller must check publication rights. */
 export function publishLibrary(canvas: Canvas, ids: readonly string[] | undefined, by: string): PublishResult {
   const all = publication(canvas)
   /* the chosen ones and what they are built from, deleted dependencies included */
@@ -378,12 +343,7 @@ export function snapshotAsDef(snapshot: LibraryComponent): ComponentDef {
   return linkedDef(snapshot, snapshot.name, snapshot.publishedBy, Date.now())
 }
 
-/** A nested component its own library does not publish: a library can be built
- *  out of another's components (a Plan card around the design system's Button).
- *  The publication recorded which library each of those came from, and that is
- *  the one resolved against. An id alone would not do, since a copied canvas
- *  shares ids and two libraries can publish different designs under one; nor
- *  would the library canvas's link as it is today, which can have moved since. */
+/** Resolve nested dependencies against the recorded source library. Copies can share IDs. */
 function publishedElsewhere(entry: LibraryComponent, ref: string): LibraryComponent | undefined {
   const from = entry.nested?.[ref]
   if (!from) return undefined
