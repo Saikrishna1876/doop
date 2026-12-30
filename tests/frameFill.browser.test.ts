@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import type { Page } from 'puppeteer-core'
 import { chooseSizing } from './imageSizing'
 import { findBrowserPath } from '../server/render/screenshot'
-import { fixtureUrl, pagePerTest } from './browser'
+import { elementRect, fixtureUrl, pagePerTest } from './browser'
 import type { Frame } from '../shared/types'
 import type { DesignToken } from '../shared/designTokens'
 
@@ -13,7 +13,7 @@ interface FillHarness {
   tokens: (tokens: DesignToken[]) => void
   undo: () => Promise<void>
 }
-type FillWindow = { elementPanelHarness: FillHarness }
+declare const window: typeof globalThis.window & { elementPanelHarness: FillHarness }
 
 const FILL = 'input[aria-label="Fill color"]'
 const OPACITY = 'input[aria-label="Fill opacity"]'
@@ -40,10 +40,10 @@ describe.skipIf(!findBrowserPath())('frame fill', () => {
       updatedBy: 'Tester',
       html,
     }
-    await page.evaluate((frame) => (window as unknown as FillWindow).elementPanelHarness.seed(frame), saved)
-    const frame = (await (await page.waitForSelector('iframe'))!.contentFrame())!
+    await page.evaluate((frame) => window.elementPanelHarness.seed(frame), saved)
+    const frame = await (await page.waitForSelector('iframe'))!.contentFrame()
     await frame.waitForSelector('#content')
-    await page.evaluate(() => (window as unknown as FillWindow).elementPanelHarness.inspectFrame())
+    await page.evaluate(() => window.elementPanelHarness.inspectFrame())
     await page.waitForSelector(`${FILL}, [aria-label="Add fill"], [aria-label="Remove fill"]`)
     return frame
   }
@@ -101,7 +101,7 @@ describe.skipIf(!findBrowserPath())('frame fill', () => {
     await expect.poll(gradient).toMatch(/rgba\(0, 255, 0, 0.4\).*rgb\(0, 0, 255\)/)
     await format('Hex')
     await page.waitForSelector('input[aria-label="Hex color"]')
-    expect(await page.$eval('input[aria-label="Hex color"]', (el) => (el as HTMLInputElement).value)).toBe('#00ff00')
+    expect(await page.$eval('input[aria-label="Hex color"]', (el) => el.value)).toBe('#00ff00')
     const opacity = await page.waitForSelector(
       '[role="dialog"][aria-label="Pick stop color"] input[aria-label="Stop opacity"]',
     )
@@ -139,7 +139,7 @@ describe.skipIf(!findBrowserPath())('frame fill', () => {
     await frame.waitForFunction(() => getComputedStyle(document.body).backgroundColor === 'rgb(255, 0, 0)')
     await expect.poll(() => saved.html).toMatch(/<body style="background-color: (rgb\(255, 0, 0\)|#ff0000);?"/)
     await page.waitForFunction((sel) => (document.querySelector(sel) as HTMLInputElement).value === '#ff0000', {}, FILL)
-    expect(await page.$eval(OPACITY, (el) => (el as HTMLInputElement).value)).toBe('100')
+    expect(await page.$eval(OPACITY, (el) => el.value)).toBe('100')
 
     await page.click(OPACITY, { count: 3 })
     await page.keyboard.type('50')
@@ -148,7 +148,7 @@ describe.skipIf(!findBrowserPath())('frame fill', () => {
     await expect.poll(() => saved.html).toContain('rgba(255, 0, 0, 0.5)')
 
     /* edits a moment apart coalesce into one undo step, as an element's styles do */
-    await page.evaluate(() => (window as unknown as FillWindow).elementPanelHarness.undo())
+    await page.evaluate(() => window.elementPanelHarness.undo())
     await frame.waitForFunction(() => getComputedStyle(document.body).backgroundColor === 'rgba(0, 0, 0, 0)')
     await page.waitForSelector('[aria-label="Add fill"]')
   }, 30_000)
@@ -170,7 +170,7 @@ describe.skipIf(!findBrowserPath())('frame fill', () => {
       '<!doctype html><html><head><style>:root { --brand: #123456 }</style></head><body style="background-color: #ffffff"><p id="content">Hi</p></body></html>',
     )
     await page.evaluate(() =>
-      (window as unknown as FillWindow).elementPanelHarness.tokens([
+      window.elementPanelHarness.tokens([
         { name: '--brand', type: 'color', value: '#123456', order: 0, updatedAt: 0, updatedBy: 'Tester' },
       ]),
     )
@@ -325,14 +325,14 @@ describe.skipIf(!findBrowserPath())('frame fill', () => {
     async (color) => {
       const frame = await open(`<body style="background:${color}"><p id="content">Hi</p></body>`)
       const original = await frame.evaluate(() => getComputedStyle(document.body).backgroundColor)
-      const swatch = await page.$eval(FILL, (el) => (el as HTMLInputElement).value)
+      const swatch = await page.$eval(FILL, (el) => el.value)
       expect(swatch).toMatch(/^#[0-9a-f]{6}$/i)
       await page.click('[aria-label="Edit fill"]')
       await page.click('[aria-label="Fill type"] button:nth-child(2)')
       await page.waitForSelector('[aria-label="Stop 2"]')
-      expect(await page.$eval('input[aria-label="Stop color"]', (el) => (el as HTMLInputElement).value)).toBe(swatch)
+      expect(await page.$eval('input[aria-label="Stop color"]', (el) => el.value)).toBe(swatch)
       expect(await frame.evaluate(() => getComputedStyle(document.body).backgroundImage)).toContain(original)
-      expect(await page.$eval('input[aria-label="Stop opacity"]', (el) => (el as HTMLInputElement).value)).toBe('40')
+      expect(await page.$eval('input[aria-label="Stop opacity"]', (el) => el.value)).toBe('40')
       await page.click('[aria-label="Flip gradient"]')
       await expect.poll(() => saved.html).toContain(original + ' 100%')
     },
@@ -353,7 +353,7 @@ describe.skipIf(!findBrowserPath())('frame fill', () => {
     })
     await expect.poll(() => saved.html).toContain('45%')
     expect(await frame.evaluate(() => getComputedStyle(document.body).backgroundImage)).toContain('rgb(0, 128, 0) 45%')
-    await page.evaluate(() => (window as unknown as FillWindow).elementPanelHarness.undo())
+    await page.evaluate(() => window.elementPanelHarness.undo())
     await page.waitForSelector('[aria-label="Stop 2"][aria-valuenow="40"]')
   })
 
@@ -363,7 +363,9 @@ describe.skipIf(!findBrowserPath())('frame fill', () => {
     )
     await page.click('[aria-label="Edit fill"]')
     const handle = (await page.waitForSelector('[aria-label="Stop 2"]'))!
-    const rect = await handle.evaluate((el) => el.parentElement!.getBoundingClientRect().toJSON())
+    const rect = await handle.evaluate(
+      (el) => el.parentElement!.getBoundingClientRect().toJSON() as Omit<DOMRectReadOnly, 'toJSON'>,
+    )
     const move = (p: number) => page.mouse.move(rect.left + p * rect.width, rect.top + rect.height / 2, { steps: 4 })
     await move(0.4)
     await page.mouse.down()
@@ -397,7 +399,7 @@ describe.skipIf(!findBrowserPath())('frame fill', () => {
     await page.waitForSelector(FILL, { hidden: true })
     expect(await gradient()).toBe(original)
     await expect.poll(() => saved.html).not.toContain('171, 205, 239')
-    await page.evaluate(() => (window as unknown as FillWindow).elementPanelHarness.undo())
+    await page.evaluate(() => window.elementPanelHarness.undo())
     await page.waitForSelector(FILL)
     expect(await gradient()).toBe(original)
   })
@@ -406,8 +408,10 @@ describe.skipIf(!findBrowserPath())('frame fill', () => {
     const frame = await open(
       '<body style="background:linear-gradient(red,blue), radial-gradient(black,white), gold"><div id="content"></div></body>',
     )
-    const rows = await page.$$eval('[data-fill]', (els) => els.map((el) => el.getBoundingClientRect().toJSON()))
-    const start = rows[1]
+    const rows = await page.$$eval('[data-fill]', (els) =>
+      els.map((el) => el.getBoundingClientRect().toJSON() as Omit<DOMRectReadOnly, 'toJSON'>),
+    )
+    const start = rows[1]!
     const x = start.left + 12
     await page.mouse.move(x, start.top + 10)
     await page.mouse.down()
@@ -419,11 +423,11 @@ describe.skipIf(!findBrowserPath())('frame fill', () => {
       [0, 2, 1],
       [0, -2, 0],
     ] as const) {
-      await page.mouse.move(x, rows[i].top + rows[i].height / 2 + offset)
+      await page.mouse.move(x, rows[i]!.top + rows[i]!.height / 2 + offset)
       const line = await page.waitForSelector(`[data-drop-slot="${slot}"]`, { visible: true })
       const box = (await line!.boundingBox())!
       expect(box.height).toBe(1)
-      expect(slot === rows.length ? box.y + box.height : box.y).toBeCloseTo(rows[slot]?.top ?? rows[2].bottom)
+      expect(slot === rows.length ? box.y + box.height : box.y).toBeCloseTo(rows[slot]?.top ?? rows[2]!.bottom)
       expect(box.width).toBeCloseTo(start.width)
     }
     await page.keyboard.press('Escape')
@@ -445,7 +449,7 @@ describe.skipIf(!findBrowserPath())('frame fill', () => {
       await page.keyboard.type(String(value))
       await page.keyboard.press('Enter')
     }
-    const values = () => page.$$eval(OPACITY, (fields) => fields.map((el) => (el as HTMLInputElement).value))
+    const values = () => page.$$eval(OPACITY, (fields) => fields.map((el) => el.value))
     expect(await values()).toEqual(['100', '100', '100'])
     await opacity('gradient', 45)
     await expect.poll(css).toContain(', 0.45)')
@@ -504,7 +508,7 @@ describe.skipIf(!findBrowserPath())('frame fill', () => {
       .toEqual([['radial-gradient', 'conic-gradient', 'linear-gradient'], 'contain, auto, cover'])
     await expect.poll(() => saved.html).toMatch(/radial-gradient.*conic-gradient.*linear-gradient/)
     expect(await page.$eval('[data-fill]:last-child [data-grip]', (el) => el === document.activeElement)).toBe(true)
-    await page.evaluate(() => (window as unknown as FillWindow).elementPanelHarness.undo())
+    await page.evaluate(() => window.elementPanelHarness.undo())
     await expect.poll(layers).toEqual(original)
   })
 
@@ -516,7 +520,7 @@ describe.skipIf(!findBrowserPath())('frame fill', () => {
     await page.keyboard.press('ArrowDown')
     await frame.waitForFunction(() => getComputedStyle(document.body).backgroundSize === 'contain, cover')
     await expect.poll(() => saved.html).toMatch(/b\.png.*a\.png/)
-    await page.evaluate(() => (window as unknown as FillWindow).elementPanelHarness.undo())
+    await page.evaluate(() => window.elementPanelHarness.undo())
     await frame.waitForFunction(() => document.body.style.backgroundSize === 'var(--sizes)')
     expect(await frame.evaluate(() => getComputedStyle(document.body).backgroundSize)).toBe('cover, contain')
   })
@@ -533,7 +537,7 @@ describe.skipIf(!findBrowserPath())('frame fill', () => {
     await page.keyboard.press('ArrowDown')
     await frame.waitForFunction(() => getComputedStyle(document.body).backgroundImage.startsWith('radial-gradient'))
     await expect.poll(() => saved.html).toMatch(/radial-gradient.*linear-gradient/)
-    await page.evaluate(() => (window as unknown as FillWindow).elementPanelHarness.undo())
+    await page.evaluate(() => window.elementPanelHarness.undo())
     await frame.waitForFunction(() => getComputedStyle(document.body).backgroundImage.startsWith('linear-gradient'))
   })
 
@@ -603,7 +607,7 @@ describe.skipIf(!findBrowserPath())('frame fill', () => {
     for (const kind of ['image', 'gradient']) {
       if (kind === 'gradient') await page.click('[aria-label="Fill type"] button:nth-child(2)')
       await page.waitForSelector(`[data-fill="${kind}"]`)
-      expect(await page.$eval(OPACITY, (el) => (el as HTMLInputElement).value)).toBe('50')
+      expect(await page.$eval(OPACITY, (el) => el.value)).toBe('50')
       expect(
         await frame.evaluate(() => {
           const style = getComputedStyle(document.body)
@@ -638,7 +642,7 @@ describe.skipIf(!findBrowserPath())('frame fill', () => {
       await page.waitForSelector('[data-fill="solid"]:first-child')
       expect(await settings()).toEqual(before)
       await expect.poll(() => saved.html).toContain('rgb(from var(--brand) r g b / 0.2)')
-      expect(await page.$eval(OPACITY, (el) => (el as HTMLInputElement).value)).toBe('20')
+      expect(await page.$eval(OPACITY, (el) => el.value)).toBe('20')
       await page.click('[aria-label="Fill type"] button:nth-child(2)')
       await page.waitForSelector('[data-fill="gradient"]:first-child')
       expect(await settings()).toEqual(before)
@@ -721,7 +725,7 @@ describe.skipIf(!findBrowserPath())('frame fill', () => {
     await page.keyboard.press('Enter')
     await page.waitForSelector('[data-fill="image"]')
     await page.keyboard.press('Escape')
-    const grip = await page.$eval('[aria-label="Reorder fill"]', (el) => el.getBoundingClientRect().toJSON())
+    const grip = await page.$eval('[aria-label="Reorder fill"]', elementRect)
     await page.mouse.move(grip.x + 6, grip.y + 10)
     await page.mouse.down()
     await page.mouse.move(grip.x + 6, grip.y + 51, { steps: 5 })
@@ -736,7 +740,7 @@ describe.skipIf(!findBrowserPath())('frame fill', () => {
       '<!doctype html><html><head><style>:root { --surface: #abcdef }</style></head><body style="background: var(--surface)"><p id="content">Hi</p></body></html>',
     )
     await page.evaluate(() =>
-      (window as unknown as FillWindow).elementPanelHarness.tokens([
+      window.elementPanelHarness.tokens([
         { name: '--surface', type: 'color', value: '#abcdef', order: 0, updatedAt: 0, updatedBy: 'Tester' },
       ]),
     )

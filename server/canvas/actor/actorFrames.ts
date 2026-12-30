@@ -24,19 +24,6 @@ import { seedContent } from './actorContent.ts'
 import { actorCanvasIds, isActorCanvas, setActorCanvas } from './actorCanvasRegistry.ts'
 import { appliedRevision, noteAppliedBaseline } from './actorWriters.ts'
 
-/**
- * Canvases on canvas actors: the ones made by an owner with the canvas-actors feature
- * flag. Everything here runs for those canvases only; every other canvas never reaches this file.
- *
- * Such a canvas is written by its actor alone, a new one once its actor is seeded
- * (server/canvas/actor/actorCanvases.ts). The server keeps a copy of its loaded pages in
- * memory like any other canvas, read from the actor (`openActorCanvas`, `readActorFrames`) and
- * kept current by what the actor committed, which this file's socket hands to the feeder
- * (server/canvas/actor/actorHost.ts). Pages, history, activity and the room stay in Postgres and the server.
- * This file also hands out the sockets browsers write to the actor with, revokes them when
- * access changes, seeds a copy's actor and destroys a deleted canvas's actor.
- */
-
 export { isActorCanvas, setActorCanvas }
 
 /** The canvas of a frame kept on an actor, or undefined for any other frame. */
@@ -240,7 +227,7 @@ function destroy(canvasId: string, confirmed: () => void, attempts: number) {
 /** A ticket for this canvas's actor went to this person, at this role (GET /api/canvases/:id/actor). */
 export function noteActorTicket(userId: string, canvasId: string, role: CanvasRole) {
   let canvases = ticketsBy.get(userId)
-  if (!canvases) ticketsBy.set(userId, (canvases = new Map()))
+  if (!canvases) ticketsBy.set(userId, (canvases = new Map<string, Set<CanvasRole>>()))
   /* every role a ticket was given since the canvas's sockets last closed: an older socket may
      still hold one a newer ticket no longer gives */
   let roles = canvases.get(canvasId)
@@ -581,7 +568,7 @@ async function readCanvas(
 }
 
 /** What `readInBatches` read, and the ids it did not (a batch failed, or it was stopped first). */
-export type BatchRead = { frames: ActorFrame[]; failed: string[]; error?: unknown }
+export type BatchRead = { frames: ActorFrame[]; failed: string[]; error?: Error }
 
 /** Read these frames through `read` in batches (`readBatches`), READ_CONCURRENCY
  *  at a time. The first failure, or `stop()`, ends the handing out of batches,
@@ -603,7 +590,8 @@ export async function readInBatches(
       try {
         result.frames.push(...(await read(ids)))
       } catch (error) {
-        if (!broken) result.error = error
+        if (!broken)
+          result.error = error instanceof Error ? error : new Error('Could not read actor frames', { cause: error })
         broken = true
         result.failed.push(...ids)
       }

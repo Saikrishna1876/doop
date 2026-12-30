@@ -207,7 +207,7 @@ describe('browser saves', () => {
     const frame = screen()
     const real = Piscina.prototype.run
     const run = vi.spyOn(Piscina.prototype, 'run').mockImplementationOnce(async function (this: Piscina, ...args) {
-      const reply = await real.apply(this, args)
+      const reply: unknown = await real.apply(this, args)
       /* an agent's, which does not wait for a person's job */
       await updateComponent(canvasId, component.id, { html: '<b>Fresh</b>' }, agent)
       return reply
@@ -371,6 +371,13 @@ describe('a browser save of a large frame of components', () => {
       })
     expect(await edit('component="Tag"')).toEqual({ ok: false, problem: { problem: 'ambiguous', count: 400 } })
     expect(await edit('nowhere')).toEqual({ ok: false, problem: { problem: 'not_found' } })
+    expect(await edit('<doop-use component="Tag" label="Row 9"></doop-use>')).toEqual({
+      ok: false,
+      problem: {
+        problem: 'not_found',
+        excerpt: expect.stringMatching(/^<doop-use component="Tag" id="\w+" label="Row 9"><\/doop-use>$/),
+      },
+    })
   })
 
   it('reads to an agent by the name a component has now', async () => {
@@ -425,7 +432,7 @@ describe('whole documents from agents and imports', () => {
     run.mockRestore()
     const real = Piscina.prototype.run
     run = vi.spyOn(Piscina.prototype, 'run').mockImplementation(async function (this: Piscina, ...args) {
-      const reply = await real.apply(this, args)
+      const reply: unknown = await real.apply(this, args)
       happens()
       return reply
     })
@@ -1179,7 +1186,7 @@ describe('streams through the canvas write entry', () => {
     for (const surface of ['mcp', 'resident'] as const) {
       const carried = await runCanvasWrite(canvasId, {
         type: 'write-frame',
-        frameId: kept!.id,
+        frameId: kept.id,
         patch: { html: doc(`<p>${surface}</p><img src="${uri}">`) },
         actor: agent,
         inline: surface,
@@ -1188,7 +1195,7 @@ describe('streams through the canvas write entry', () => {
     }
     const added = await runCanvasWrite(canvasId, {
       type: 'write-frame',
-      frameId: kept!.id,
+      frameId: kept.id,
       patch: { html: doc(`<img src="data:image/gif;base64,${base64(64)}">`) },
       actor: agent,
       inline: 'mcp',
@@ -1204,7 +1211,7 @@ describe('streams through the canvas write entry', () => {
         inline: 'mcp',
       }),
     ).toMatchObject({ ok: false, inline: expect.any(String) })
-    expect(store.getFrame(kept!.id)?.html).toContain('<p>resident</p>')
+    expect(store.getFrame(kept.id)?.html).toContain('<p>resident</p>')
   })
 
   it('reads what a frame holds only once a candidate is found, and then once', () => {
@@ -1319,7 +1326,7 @@ describe('streams into large frames', () => {
     run.mockRestore()
     const real = Piscina.prototype.run
     run = vi.spyOn(Piscina.prototype, 'run').mockImplementation(async function (this: Piscina, ...args) {
-      const reply = await real.apply(this, args)
+      const reply: unknown = await real.apply(this, args)
       if (times-- > 0) await happens()
       return reply
     })

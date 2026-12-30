@@ -12,8 +12,7 @@ its writes end up.
 
 Each HTTP request to `/mcp` builds a fresh server and discards it with the response. Doop remembers the
 client name by a hash of the credential and falls back to the registered OAuth application name.
-When Glassray is enabled, recent calls belong to one server instance. Each call identifies its
-own canvas directly or through a frame.
+Each call identifies its own canvas directly or through a frame.
 
 The app's Connect AI dialog walks a person through each client:
 
@@ -56,7 +55,7 @@ sequenceDiagram
   C-->>M: committed, or undone on error
   C->>P: broadcast frames, tokens, status
   C->>D: save the change, a moment later
-  M-->>A: result, notes, human feedback
+  M-->>A: result, notes
 ```
 
 Most tool calls run in one transaction. If a call exceeds its work budget, the transaction rolls back.
@@ -92,14 +91,26 @@ face and starts a task in its history.
 
 MCP is pull-only: the server cannot interrupt an agent, so results carry notes that steer the next call:
 
-- **Human feedback first.** Open feedback from people on the canvas is handed to the agent on its next write
-  (and announced, without claiming it, on reads). This is how people steer an agent mid-task.
+- **Waiting repo cards.** A read says when GitHub import cards are queued for the account's own agent.
 - **Reuse and token hints** after a frame write: a block written out several times that should be a component,
   colours the canvas already has as tokens, a product screen built without the component system.
 - **Nudges**: check a screenshot after a frame write, read the canvas's style guides, set a status.
 
-Screenshots come back only when asked for (`get_frame_screenshot`, `get_component_preview`). Errors are readable
-text, never protocol errors, so the model can correct itself.
+People steer an agent with comments, which it reads with `get_comments`.
+
+Screenshots come back only when asked for (`get_frame_screenshot`, `get_component_preview`). Tools return readable
+errors so the model can correct itself. A tool failure can arrive as `isError: true` inside HTTP 200.
+
+### Diagnosing failures
+
+Look up the response's `X-Request-Id` in the server logs. Doop uses the Railway request ID when available
+and generates a UUID otherwise. [Request diagnostics](../../server/agents/mcp/diagnostics.ts) record elapsed
+time, the tool and the canvas when known. An interrupted connection leaves a disconnect warning even if
+there was no response. That warning alone cannot tell which end closed the connection or whether an edit committed.
+
+Unexpected failures also go to PostHog when enabled. A failure loading a frame or canvas is tagged
+`mcp.load`, an exception in the tool is `mcp.tool`, and an HTTP 5xx returned by the adapter without an
+exception is `mcp.http`. These diagnostics omit edit text, HTML, credentials, tool results and raw error messages.
 
 ### Limits
 
@@ -109,15 +120,14 @@ file with `upload_asset`, connect Linear first.
 
 ### The built-in Doop Agent
 
-Doop also runs its own agent on a canvas, started by an @mention in a comment, a card in the composer, feedback on
-its earlier work, or an automation step. It is not an MCP client, but it has nearly 60 tools, mostly the same ones
-under the same names and descriptions. It needs no `get_guide`, guideline reads, `get_comments`, `get_feedback` or
-canvas listing, since a run is scoped to one canvas and its prompt already carries the guide, comments and
-feedback. It writes only to its own canvas, but its reads (`get_canvas`, `get_tokens`, the frame
+Doop also runs its own agent on a canvas, started by an @mention in a comment, a card in the composer
+or an automation step. It is not an MCP client, but it has nearly 60 tools, mostly the same ones
+under the same names and descriptions. It needs no `get_guide`, guideline reads, `get_comments` or
+canvas listing, since a run is scoped to one canvas and its prompt already carries the guide and comments. It writes only to its own canvas, but its reads (`get_canvas`, `get_tokens`, the frame
 screenshot, inspection and HTML reads) can look at any other canvas the person it works for can view. It lacks
 `delete_frame`, `set_page_background`, `export_frame`, `upload_asset` and the
 Linear and Storybook tools. It has a few of its own: frame rewrites as an
-invisible draft shown on commit, a paged HTML read, and marking a person's reply as a correction.
+invisible draft shown on commit and a paged HTML read.
 
 ## The tool catalogue
 
@@ -164,7 +174,7 @@ find-and-replace edits. Agents see a component instance as a short `<doop-use>` 
 | ----------------------- | ---------------------------------------------------------------------- | ---- |
 | `create_frame`          | Makes a frame, usually empty to stream into                            | W    |
 | `append_frame_html`     | Streams a frame a section at a time while viewers watch it build       | W    |
-| `get_frame`             | A frame's summary, HTML and version                                    | R    |
+| `get_frame`             | Full frame or HTML snippets by query or offset, with the version       | R    |
 | `set_frame_html`        | Replaces the whole document, at the version the agent has read         | W    |
 | `edit_frame_html`       | Exact find-and-replace that must match once                            | W    |
 | `update_frame`          | Renames, moves, resizes, rotates, locks, or moves it to another page   | W    |
@@ -216,14 +226,14 @@ components as a library that other canvases of the workspace use.
 | `set_guidelines`  | Writes or deletes a style guide               | W    |
 | `save_decision`   | Records a design decision and why it was made | W    |
 
-### Comments and human feedback (4)
+### Comments (4)
 
-| Tool               | What it does                                 | Kind |
-| ------------------ | -------------------------------------------- | ---- |
-| `get_comments`     | Comment threads with their anchors           | R    |
-| `reply_to_comment` | Replies in a thread as the agent             | W    |
-| `resolve_comment`  | Resolves a thread                            | W    |
-| `get_feedback`     | Claims the open human feedback on the canvas | W    |
+| Tool               | What it does                          | Kind |
+| ------------------ | ------------------------------------- | ---- |
+| `get_comments`     | Comment threads with their anchors    | R    |
+| `reply_to_comment` | Replies in a thread as the agent      | W    |
+| `resolve_comment`  | Resolves a thread                     | W    |
+| `get_feedback`     | Retired: always answers an empty list | R    |
 
 ### GitHub imports (3)
 
@@ -253,7 +263,7 @@ Frames carry markup, never files: pictures and fonts come in as URLs Doop serves
 | `search_icons`     | Icon search                                             | R, X |
 | `search_logos`     | A brand's real logo                                     | R, X |
 | `generate_image`   | Generates an image and saves it as a canvas asset       | W, X |
-| `upload_asset`     | Stores a file from a URL, an upload link, or small data | W, X |
+| `upload_asset`     | Returns upload links or stores a remote or inline image | W, X |
 | `upload_font`      | Adds a font to the library the canvas designs with      | W, X |
 
 ### Websites and inspiration (3)
@@ -290,8 +300,8 @@ to connect.
 
 ## Where to change a tool
 
-[`server/agents/mcp.ts`](../../server/agents/mcp.ts) assembles the MCP server. It installs canvas loading and optional Glassray
-instrumentation before registering tools. Each [tool module](../../server/agents/mcp/tools) keeps its descriptions,
+[`server/agents/mcp.ts`](../../server/agents/mcp.ts) assembles the MCP server. It installs canvas loading
+before registering tools. Each [tool module](../../server/agents/mcp/tools) keeps its descriptions,
 schemas and handlers together. Integrations register their own tools through [extensions](../../server/extensions.ts).
 
 The [HTTP handler](../../server/agents/mcp/http.ts) authenticates each request. Each new server gets its own

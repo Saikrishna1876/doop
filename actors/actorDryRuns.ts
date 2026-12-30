@@ -18,11 +18,9 @@ import type {
   DryRunSettings,
   DryRunTokenAnswer,
   DryRunTokenCommand,
-  Json,
 } from './actor.ts'
 import type { LibraryFields } from './actorCommandStore.ts'
 import { ActorTokenStore } from './actorTokenStore.ts'
-import type { ActorUsage } from './actorUsage.ts'
 import { ActorComponentStore } from './actorComponentStore.ts'
 import type { WriteStoreOptions } from './actorWriteStore.ts'
 
@@ -52,10 +50,10 @@ function tokenAnswer(revision: number, outcome: TokenCommandOutcome, store: Acto
     revision,
     ...(outcome.type === 'set-token-themes' ? {} : { results: outcome.results }),
     themes: [...store.themes()],
-    tokens: store.tokens().map((token) => ({ ...token }) as unknown as Json),
+    tokens: store.tokens().map((token) => ({ ...token })),
     restyled: outcome.restyled,
     savedIds: store.saved.map((def) => def.id),
-    saved: store.saved.map((def) => ({ ...def }) as unknown as Json),
+    saved: store.saved.map((def) => ({ ...def })),
     frames: [...store.restyled.values()],
     omitted: 0,
     tooLarge: store.documentsLeftOut,
@@ -84,7 +82,7 @@ export function dryComponentRun(
   revision: number,
   command: DryRunComponentCommand | DryRunLibraryCommand,
   settings: DryRunSettings,
-  options: WriteStoreOptions & { usage?: ActorUsage },
+  options: WriteStoreOptions,
 ): DryRunAnswer {
   const store = new ActorComponentStore(db, canvasId, settings, asLibraryFields(command), options)
   let result: DryRunComponentResult | undefined
@@ -197,11 +195,6 @@ function componentsAnswer(revision: number, result: DryRunComponentResult, store
       return said.length ? [[frame.id, said.map(({ code, message }) => ({ code, message }))]] : []
     }),
   )
-  const sized = written.map(({ frame, html, stored }) => ({
-    frame,
-    ...(html === undefined ? {} : { htmlLength: html.length }),
-    ...(stored === undefined ? {} : { storedLength: stored.length }),
-  }))
   const carried = {
     ok: true as const,
     kind: 'components' as const,
@@ -218,18 +211,18 @@ function componentsAnswer(revision: number, result: DryRunComponentResult, store
   }
   const whole: DryRunComponentsAnswer = {
     ...carried,
-    frames: written.map((entry, at) => ({ ...sized[at]!, ...documentsOf(entry) })),
-    saved: store.saved.map((def) => ({ ...def }) as unknown as Json),
+    frames: written.map(({ frame, html, stored }) => ({
+      frame,
+      ...(html === undefined ? {} : { htmlLength: html.length, html }),
+      ...(stored === undefined ? {} : { storedLength: stored.length, stored }),
+    })),
+    saved: store.saved.map((def) => ({ ...def })),
     tooLarge: false,
   }
   if (JSON.stringify(whole).length <= RENDERED_ANSWER_CHARS) return whole
-  const frames = [...sized]
+  const frames = whole.frames.map(({ html: _html, stored: _stored, ...summary }) => summary)
   const answer: DryRunComponentsAnswer = { ...carried, frames, tooLarge: true }
   let size = JSON.stringify(answer).length
   while (size > RENDERED_ANSWER_CHARS && frames.length) size -= JSON.stringify(frames.pop()).length + 1
   return { ...answer, omitted: written.length - frames.length }
-}
-
-function documentsOf({ html, stored }: { html?: string; stored?: string }) {
-  return { ...(html === undefined ? {} : { html }), ...(stored === undefined ? {} : { stored }) }
 }

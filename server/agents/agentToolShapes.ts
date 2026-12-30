@@ -277,6 +277,12 @@ export const TOOL_SHAPES = {
     scale: exportScale(`pixel density, default ${DEFAULT_EXPORT_SCALE}`),
   },
   upload_font: {
+    family: z
+      .string()
+      .trim()
+      .min(1)
+      .optional()
+      .describe('Expected family for the plan check before upload. The file determines the actual family.'),
     source_url: z.string().optional().describe('Public http(s) URL of the font file'),
     local_file: z
       .boolean()
@@ -334,7 +340,11 @@ export const TOOL_SHAPES = {
   },
   edit_frame_html: {
     frame_id: z.string(),
-    old_str: z.string().describe('Exact text to find in the frame HTML — must occur exactly once'),
+    old_str: z
+      .string()
+      .describe(
+        'Exact text occurring once in the current HTML. Saving a <doop-use> adds an id and sorts props. For a prop edit, a unique substring such as label="Continue" is enough.',
+      ),
     new_str: z.string().describe('Replacement text'),
   },
   update_frame: {

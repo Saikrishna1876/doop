@@ -1,4 +1,6 @@
+import { ModelAuthError, ModelUnavailableError } from '../../../models/openaiAgent.ts'
 import { env } from '../../../env.ts'
+import { reportCaughtToolError } from '../diagnostics.ts'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
 import { TOOL_SHAPES } from '../../agentToolShapes.ts'
@@ -13,7 +15,7 @@ import { searches, generations } from '../rateLimits.ts'
 import { agentName, type ToolContext } from '../context.ts'
 
 export function registerImageTools(server: McpServer, ctx: ToolContext): void {
-  const { ownerId, actorFrom, roleOn, canvasFor, noCanvas, withFeedback, withFeedbackNotice } = ctx
+  const { ownerId, roleOn, canvasFor, noCanvas, withRepoCardsNotice } = ctx
 
   server.registerTool(
     'generate_image',
@@ -68,8 +70,9 @@ export function registerImageTools(server: McpServer, ctx: ToolContext): void {
             },
           ],
         }
-        return await withFeedback(result, canvas_id, actorFrom(agent_name))
+        return result
       } catch (e) {
+        if (!(e instanceof ModelAuthError || e instanceof ModelUnavailableError)) reportCaughtToolError(e)
         return err(e instanceof Error ? e.message : 'image generation failed')
       }
     },
@@ -84,7 +87,10 @@ export function registerImageTools(server: McpServer, ctx: ToolContext): void {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       inputSchema: {
         ...TOOL_SHAPES.search_images,
-        canvas_id: z.string().optional().describe('The canvas you are designing on (lets human feedback reach you)'),
+        canvas_id: z
+          .string()
+          .optional()
+          .describe('The canvas you are designing on (tells you when it has repo import cards for your agent)'),
         agent_name: agentName,
       },
     },
@@ -121,8 +127,9 @@ export function registerImageTools(server: McpServer, ctx: ToolContext): void {
         const result = { content }
         /* no gate read this canvas's role: its notices go by one read here */
         if (canvas_id) await roleOn(canvas_id)
-        return canvas_id ? await withFeedbackNotice(result, canvas_id, actorFrom(agent_name)) : result
+        return canvas_id ? await withRepoCardsNotice(result, canvas_id) : result
       } catch (e) {
+        reportCaughtToolError(e)
         return err(e instanceof Error ? e.message : 'photo search failed')
       }
     },
@@ -137,11 +144,14 @@ export function registerImageTools(server: McpServer, ctx: ToolContext): void {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         ...TOOL_SHAPES.list_backgrounds,
-        canvas_id: z.string().optional().describe('The canvas you are designing on (lets human feedback reach you)'),
+        canvas_id: z
+          .string()
+          .optional()
+          .describe('The canvas you are designing on (tells you when it has repo import cards for your agent)'),
         agent_name: agentName,
       },
     },
-    async ({ query, tone, style, slot, count, canvas_id, agent_name }) => {
+    async ({ query, tone, style, slot, count, canvas_id }) => {
       try {
         const listing = await backgrounds.browseBackgrounds({ query, tone, style, slot, count }, env.BETTER_AUTH_URL)
         if (!listing)
@@ -167,8 +177,9 @@ export function registerImageTools(server: McpServer, ctx: ToolContext): void {
         const result = { content }
         /* no gate read this canvas's role: its notices go by one read here */
         if (canvas_id) await roleOn(canvas_id)
-        return canvas_id ? await withFeedbackNotice(result, canvas_id, actorFrom(agent_name)) : result
+        return canvas_id ? await withRepoCardsNotice(result, canvas_id) : result
       } catch (e) {
+        reportCaughtToolError(e)
         return err(e instanceof Error ? e.message : 'background search failed')
       }
     },
@@ -183,11 +194,14 @@ export function registerImageTools(server: McpServer, ctx: ToolContext): void {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       inputSchema: {
         ...TOOL_SHAPES.search_icons,
-        canvas_id: z.string().optional().describe('The canvas you are designing on (lets human feedback reach you)'),
+        canvas_id: z
+          .string()
+          .optional()
+          .describe('The canvas you are designing on (tells you when it has repo import cards for your agent)'),
         agent_name: agentName,
       },
     },
-    async ({ query, limit, canvas_id, agent_name }) => {
+    async ({ query, limit, canvas_id }) => {
       try {
         const icons = await imageSearch.searchIcons(query, { limit })
         const result = text({
@@ -198,8 +212,9 @@ export function registerImageTools(server: McpServer, ctx: ToolContext): void {
         })
         /* no gate read this canvas's role: its notices go by one read here */
         if (canvas_id) await roleOn(canvas_id)
-        return canvas_id ? await withFeedbackNotice(result, canvas_id, actorFrom(agent_name)) : result
+        return canvas_id ? await withRepoCardsNotice(result, canvas_id) : result
       } catch (e) {
+        reportCaughtToolError(e)
         return err(e instanceof Error ? e.message : 'icon search failed')
       }
     },
@@ -214,7 +229,10 @@ export function registerImageTools(server: McpServer, ctx: ToolContext): void {
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       inputSchema: {
         ...TOOL_SHAPES.search_logos,
-        canvas_id: z.string().optional().describe('The canvas you are designing on (lets human feedback reach you)'),
+        canvas_id: z
+          .string()
+          .optional()
+          .describe('The canvas you are designing on (tells you when it has repo import cards for your agent)'),
         agent_name: agentName,
       },
     },
@@ -259,8 +277,9 @@ export function registerImageTools(server: McpServer, ctx: ToolContext): void {
         const result = { content }
         /* no gate read this canvas's role: its notices go by one read here */
         if (canvas_id) await roleOn(canvas_id)
-        return canvas_id ? await withFeedbackNotice(result, canvas_id, actorFrom(agent_name)) : result
+        return canvas_id ? await withRepoCardsNotice(result, canvas_id) : result
       } catch (e) {
+        reportCaughtToolError(e)
         return err(e instanceof Error ? e.message : 'logo search failed')
       }
     },

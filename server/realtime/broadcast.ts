@@ -22,17 +22,15 @@ import { type Conn, openRooms, room } from './rooms.ts'
 import { send } from './delivery.ts'
 
 /* What a signed-out guest is not sent: the team's conversation (comments,
-   agent tasks and their feedback, the activity feed) and its memory. A guest
+   agent tasks, the activity feed) and its memory. A guest
    sees the frames; the rest is for people with an account. */
 const GUEST_HIDDEN: ReadonlySet<ServerMessage['type']> = new Set([
   'task',
-  'feedback',
   'comment',
   'activity',
   'decision',
   'decision:deleted',
   'decision:capture',
-  'proposal',
   'guidelines',
   /* an agent's status line is its task's summary (setAgentStatus) */
   'status',
@@ -53,11 +51,9 @@ function forGuest(msg: ServerMessage): ServerMessage | null {
 /** What `init` brings that a join reads from Postgres. */
 const READ_AT_JOIN: ReadonlySet<ServerMessage['type']> = new Set([
   'task',
-  'feedback',
   'comment',
   'decision',
   'decision:deleted',
-  'proposal',
   'team',
 ])
 /** the joins reading it now, and what their rooms heard of it since they began */
@@ -112,7 +108,7 @@ function legacyFrameOf<F extends WireFrame>(canvasId: string, frame: F): LegacyF
 function frameFor<F extends WireFrame>(
   conn: Pick<Conn, 'composes' | 'sent' | 'canvasId'>,
   frame: F,
-  composed: (frame: F) => LegacyFrame<F> = (source) => legacyFrameOf(conn.canvasId, source),
+  composed: (frame: F & Frame) => LegacyFrame<F> = (source) => legacyFrameOf(conn.canvasId, source),
   written?: WrittenFrames,
 ): F {
   if (!carriesHtml(frame)) return frame
@@ -188,7 +184,7 @@ function forPages(conn: Conn, msg: ServerMessage, composed?: (frame: WireFrame) 
   if (msg.type !== 'frame:created' && msg.type !== 'frame:updated') return msg
   if (conn.frameViews) return { ...msg, frame: frameMeta(msg.frame) }
   const canvas = store.getCanvas(conn.canvasId)
-  const pageId = canvas ? framePageId(canvas, msg.frame as Frame) : undefined
+  const pageId = canvas ? framePageId(canvas, msg.frame) : undefined
   const sendsHtml = roomSendsHtml(conn, pageId, actions.isFrameStreaming(msg.frame.id))
   if (sendsHtml && carriesHtml(msg.frame))
     return conn.composes ? msg : { ...msg, frame: frameFor(conn, msg.frame, composed) }
@@ -234,26 +230,13 @@ const sharedChanges = new Map<string, number>()
  *  composed, from which HTML and at which of the canvas's `sharedChanges`. */
 export interface ReadyFrames {
   written: WrittenFrames
-  composed: Map<string, { version: symbol; shared: number; legacy: LegacyFrame<WireFrame> }>
+  composed: Map<string, { version: symbol; shared: number; legacy: LegacyFrame<Frame> }>
 }
 
 /** how long `readyFrames` keeps passing over frames that changed while it composed; past it,
  *  on a canvas whose tokens change faster than it composes, the message composes what is stale */
 const COMPOSE_AHEAD_MS = 30_000
 
-/** Make the frames a message carries with their HTML ready before it is put together: those of
- *  `pageId`, as `pagesWithHtml` has it, whose pages stay in memory meanwhile. Gathering and
- *  serializing them then does no work per frame. A page or canvas of large frames otherwise holds
- *  the event loop while each is written out and, for a connection that cannot compose, composed. They
- *  are written out on a worker (server/canvas/frames/writeOut.ts) and composed one per turn of the event loop. Waiting
- *  for the next turn (a resolved promise would not do: Node runs every queued microtask before it
- *  reads any I/O) lets the requests and socket messages that queued meanwhile run between frames.
- *
- *  A frame whose HTML, or the canvas's tokens or components, changed meanwhile is stale: it passes
- *  over those again, the same way, until a check finds none left, and that check is the last thing
- *  it does, so it returns with every frame current (or after `COMPOSE_AHEAD_MS`). The caller awaits
- *  nothing between this and its message. A frame an agent is writing is left to the message
- *  (composed as a prefix, it changes on every chunk). It stops once `cancelled` (the socket closed). */
 export async function readyFrames(
   canvasId: string,
   pageId: string,
@@ -298,6 +281,7 @@ async function makeReady(
     )
     if (!stale.length || cancelled() || Date.now() > deadline) return { written, composed }
     for (const { id } of stale) {
+      /* A resolved promise would still starve I/O while composing a large page. */
       await nextTurn()
       if (cancelled()) return { written, composed }
       const frame = store.getCanvas(canvasId)?.frames.find((f) => f.id === id)
@@ -310,9 +294,9 @@ async function makeReady(
 }
 
 /** The frame as composed ahead, while its HTML and the canvas's tokens and components are what they were then. */
-function composedNow(canvasId: string, frame: WireFrame, composed: ReadyFrames['composed']) {
+function composedNow(canvasId: string, frame: Frame, composed: ReadyFrames['composed']) {
   const hit = composed.get(frame.id)
-  const current = hit && hit.version === htmlKey(frame as Frame) && hit.shared === (sharedChanges.get(canvasId) ?? 0)
+  const current = hit && hit.version === htmlKey(frame) && hit.shared === (sharedChanges.get(canvasId) ?? 0)
   return current ? hit.legacy : undefined
 }
 
@@ -322,10 +306,10 @@ export function framesFor(
   conn: Pick<Conn, 'composes' | 'sent' | 'canvasId'>,
   ready: ReadyFrames,
 ): (frame: WireFrame) => WireFrame {
-  const composed = (frame: WireFrame): LegacyFrame<WireFrame> => {
+  const composed = (frame: Frame): LegacyFrame<Frame> => {
     const legacy = actions.isFrameStreaming(frame.id) ? undefined : composedNow(conn.canvasId, frame, ready.composed)
     if (!legacy) return legacyFrameOf(conn.canvasId, ready.written.whole(frame))
-    return { key: legacy.key, frame: withHtml(frame as Frame, legacy.frame.html as string) }
+    return { key: legacy.key, frame: withHtml(frame, legacy.frame.html) }
   }
   return (frame) => frameFor(conn, frame, composed, ready.written)
 }

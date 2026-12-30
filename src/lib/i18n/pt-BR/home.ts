@@ -28,9 +28,6 @@ export const home: Catalog['home'] = {
   reasonWorkspaceReady: '"{name}" está pronto — escolha um plano para começar a usá-lo.',
 
   /* scopes */
-  ownedByMe: 'Meus canvases',
-  sharedWithMe: 'Compartilhados comigo',
-  allCanvases: 'Todos os canvases',
 
   /* a workspace without a plan */
   noPlanTitle: '{name} ainda não tem plano.',
@@ -114,7 +111,6 @@ export const home: Catalog['home'] = {
   connectDesigns: 'Conecte seus designs existentes para resultados melhores',
 
   /* agent allowance */
-  meterGeminiCloud: 'Doop Agent na sua conexão do Gemini na nuvem',
   meterClaudeLocal: 'Doop Agent no seu Claude CLI local',
   meterCliAgent: 'Doop Agent no seu {agent} local',
   meterChatgpt: 'Doop Agent no seu ChatGPT',
@@ -148,6 +144,7 @@ export const home: Catalog['home'] = {
     'Um workspace é a casa compartilhada da sua equipe: todos nele podem abrir qualquer canvas que estiver lá dentro. Você pode mover canvases existentes para ele depois.',
   workspaceNameAria: 'Nome do workspace',
   creating: 'Criando…',
+  workspacesLoadFailed: 'Não foi possível carregar seus workspaces.',
   createWorkspace: 'Criar workspace',
   createWorkspaceFailed: 'Não foi possível criar o workspace',
 

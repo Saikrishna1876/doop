@@ -1,6 +1,7 @@
 import { eq } from 'drizzle-orm'
 import type { Frame } from '../../../shared/types.ts'
 import { noteCanvasSaved } from './actorEditSettings.ts'
+import { fileMissedComponents } from './actorComponentRows.ts'
 import { loadActorContent } from './actorContent.ts'
 import {
   destroyActorCanvas,
@@ -24,7 +25,9 @@ import { unloadContent } from '../canvasContent.ts'
 import { frameRow } from '../../db/contentRows.ts'
 import { db } from '../../db/index.ts'
 import * as t from '../../db/schema.ts'
+import { readActorFrameHtml } from '../../db/writes/actorFrameRows.ts'
 import { insertCopyRows } from '../../db/writes/canvasRow.ts'
+import { deleteComponent, insertActorComponents, saveActorComponent } from '../../db/writes/componentRows.ts'
 import type { FrameSaves } from '../../db/writes/frameQueue.ts'
 import { fileOutline } from '../../db/writes/frameOutline.ts'
 import { saveRow, syncAssetRefs } from '../../db/writes/frameRow.ts'
@@ -39,18 +42,25 @@ import { describedStill, filedOutline, keepOutline, outlineToFile } from '../fra
 const allStored = () => true
 
 /** A canvas kept in an actor (server/canvas/actor/actorFrames.ts), which writes it: by the time a save gets here
- *  the actor has committed the change. Components and tokens are nowhere else; of a frame Postgres
- *  keeps the row, without its HTML, and what lists ask of it. */
+ *  the actor has committed the change. Tokens are nowhere else; of a frame Postgres keeps the row, without
+ *  its HTML, and what lists ask of it, and of a component the row without its content. */
 export const actorBackend: CanvasBackend = {
   begin: (canvasId, copied) => (copied ? beginActorCopy(canvasId, copied.revision) : beginActorCanvas(canvasId)),
   contentLeftOut(canvas) {
+    const { id: canvasId, components: filed = [] } = canvas
     unloadContent(canvas)
-    return () => loadActorContent(canvas.id)
+    return async () => {
+      const content = await loadActorContent(canvasId)
+      fileMissedComponents(canvasId, content.components, filed)
+      return content
+    }
   },
   isOpen: isActorOpen,
   open: openActor,
   close: closeActor,
   readHtml: readActorPage,
+  readStored: async (canvasId, frameIds) =>
+    new Map((await readActorFrameHtml(canvasId, frameIds)).map((frame) => [frame.id, frame.html])),
   readFrameHtml: loadActorFrameOneHtml,
   readUnopened: (canvasId, frameIds) => (isActorOpen(canvasId) ? undefined : readUnopenedActor(canvasId, frameIds)),
   /* a stream outlives the server that began it: its actor keeps it */
@@ -63,8 +73,8 @@ export const actorBackend: CanvasBackend = {
   writeFrameRow,
   versionAtRest: (version, map, standing) => restingVersion(version, allStored, map, standing),
 
-  saveComponent() {},
-  deleteComponent() {},
+  saveComponent: saveActorComponent,
+  deleteComponent,
   saveToken() {},
   deleteToken() {},
 
@@ -83,7 +93,9 @@ export const actorBackend: CanvasBackend = {
     })
     if (seeded.refused) throw new Error(`canvas ${canvas.id}'s actor already holds a canvas: the copy was not made`)
     try {
-      await insertCopyRows(canvas, stored, 'without HTML')
+      await insertCopyRows(canvas, stored, 'without HTML', (tx) =>
+        insertActorComponents(tx, canvas.id, canvas.components),
+      )
     } catch (error) {
       destroyActorCanvas(canvas.id)
       throw error

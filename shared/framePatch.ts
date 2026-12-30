@@ -58,6 +58,8 @@ export function prepareFramePatch(
   if (!taken || instances.some(({ el, start }) => (taken.get(attrOf(el, DOOP_ATTR.id) ?? '') ?? -1) > start))
     return undefined
   const edits = instanceEdits(expanded.html, ctx, { uniqueIds: true, instances, taken: new Set(taken.keys()) })
+  // Only the whole write can check a retired value against the instance it came from.
+  if (ctx.issues.some((issue) => issue.code === 'invalid_prop_value')) return undefined
   const rendered = realigned(splice(expanded.html, edits), expanded.kept, source)
   if (!rendered) return undefined
 
@@ -127,7 +129,7 @@ function realigned(html: string, kept: readonly KeptReference[], source: string)
   return { html, kept: found }
 }
 
-/* as `useMarkup` writes one: its component, its place in a main, its id */
+/* as `instanceMarkup` writes one: its component, its place in a main, its id */
 const REFERENCE_ID = new RegExp(`^<${USE_TAG} component="[^"]*"(?: ${DOOP_ATTR.part}="[^"]*")? id="([^"]*)"`)
 
 /** Where each kept reference's element id stands. Undefined when one has none to go by. */

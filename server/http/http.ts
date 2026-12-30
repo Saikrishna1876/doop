@@ -19,7 +19,7 @@ export const emptyBodyByDefault: express.RequestHandler = (req, _res, next) => {
 /** Text of a JSON body as Postgres can hold it, before a route changes anything: what memory gets is
  *  then what is stored. Rows are cleaned once more as they are stored, whatever they come from. */
 export const storableBody: express.RequestHandler = (req, _res, next) => {
-  req.body = storable(req.body)
+  req.body = storable<unknown>(req.body)
   next()
 }
 
@@ -51,7 +51,11 @@ export const routeErrorAnswer: express.ErrorRequestHandler = (error, req, res, n
   const refusal = httpRefusal(error)
   /* logged and reported with the route's pattern only: a query can carry secrets (an OAuth
      callback's code and state) */
-  if (!refusal) reportError(error, { where: 'route.unhandled', req })
+  if (!refusal) {
+    const report = res.locals.reportRouteError as ((cause: unknown) => void) | undefined
+    if (report) report(error)
+    else reportError(error, { where: 'route.unhandled', req })
+  }
   if (res.writableEnded) return
   if (refusal) return res.status(refusal.status).json({ error: refusal.error })
   res.status(500).json({ error: (res.locals.failure as string | undefined) ?? INTERNAL_ERROR })

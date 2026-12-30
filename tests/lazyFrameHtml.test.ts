@@ -20,7 +20,7 @@ const settings = await import('../server/canvas/canvasSettings.ts')
 const { renderableFrame } = await import('../server/canvas/frames/unloadedFrames.ts')
 const { CanvasLoadConflict } = await import('../server/canvas/canvasLifecycle.ts')
 const { inCanvasOrder } = await import('../server/db/writes/commitQueue.ts')
-const { FrameHtmlNotLoadedError, htmlLoaded } = await import('../server/canvas/frames/frameHtml.ts')
+const { FrameHtmlNotLoadedError, htmlLoaded, unloadHtml } = await import('../server/canvas/frames/frameHtml.ts')
 
 const HOUR = 60 * 60_000
 
@@ -130,11 +130,22 @@ it('renders one frame of an unloaded canvas without loading the canvas', async (
   expect(htmlLoaded(store.getFrame(secondId)!)).toBe(false)
 })
 
-it('loads the source canvas of a copy', async () => {
+it('copies a canvas without reading its frames or the copies into memory', async () => {
   const { canvasId } = await bootedCanvas('Copy source')
-  const copy = await duplicateCanvas(canvasId, 'owner', 'owner')
-  expect(copy!.frames.map((frame) => frame.html).sort()).toEqual(['<p>first</p>', '<p>second</p>'])
-  expect(store.isLoaded(copy!.id)).toBe(true)
+  const copy = (await duplicateCanvas(canvasId, 'owner', 'owner'))!
+  expect([...store.getCanvas(canvasId)!.frames, ...copy.frames].filter(htmlLoaded)).toEqual([])
+  await store.load(copy.id)
+  expect(copy.frames.map((frame) => frame.html).sort()).toEqual(['<p>first</p>', '<p>second</p>'])
+})
+
+it('copies the edit of a frame that is not stored yet', async () => {
+  const { canvasId, firstId, secondId } = await bootedCanvas('Copy unsaved')
+  await store.load(canvasId)
+  store.updateFrame(firstId, { html: '<p>edited</p>' }, 'owner')
+  unloadHtml(store.getFrame(secondId)!)
+  const copy = (await duplicateCanvas(canvasId, 'owner', 'owner'))!
+  await store.load(copy.id)
+  expect(copy.frames.map((frame) => frame.html).sort()).toEqual(['<p>edited</p>', '<p>second</p>'])
 })
 
 it('keeps a canvas while a frame write is in flight, and drops it once the write lands', async () => {
@@ -208,6 +219,24 @@ it.each([
   }
 })
 
+it('creates and updates a component through MCP while unrelated frames stay cold', async () => {
+  const { canvasId, firstId, secondId } = await bootedCanvas('Cold components')
+  const agent = await mcpClient()
+  try {
+    for (const [name, input] of [
+      ['create_component', { name: 'Label', html: '<b>Old</b>' }],
+      ['update_component', { component: 'Label', find: 'Old', replace: 'New' }],
+    ] as const) {
+      const result = await agent.callTool({ name, arguments: { canvas_id: canvasId, agent_name: 'Tester', ...input } })
+      expect(result.isError, JSON.stringify(result.content)).toBeFalsy()
+      expect([firstId, secondId].map((id) => htmlLoaded(store.getFrame(id)!))).toEqual([false, false])
+    }
+    expect(store.getComponents(canvasId)[0]?.template).toContain('New')
+  } finally {
+    await agent.close()
+  }
+})
+
 it('answers get_canvas and the component lists again after a restart without reading a frame', async () => {
   const { blankComponent } = await import('../shared/framePipeline.ts')
   const { canvasId, firstId, secondId } = await bootedCanvas('Described')
@@ -254,6 +283,25 @@ it('reads the component mains for a frame write, and the whole canvas to delete 
     'edit_frame_html',
   )
   await withArgsCanvases({ frame_id: onHome.id }, () => expect(loaded()).toEqual([true, true, true]), 'delete_frame')
+})
+
+it('leaves the other mains to the actor for edit_frame_html', async () => {
+  const { withArgsCanvases } = await import('../server/agents/toolLoads.ts')
+  const { setActorCanvas } = await import('../server/canvas/actor/actorCanvasRegistry.ts')
+  const { onHome, main } = await bootedPages('Actor edit')
+  setActorCanvas(onHome.canvasId, true)
+  try {
+    await withArgsCanvases(
+      { frame_id: onHome.id },
+      () => {
+        expect(htmlLoaded(store.getFrame(onHome.id)!)).toBe(true)
+        expect(htmlLoaded(store.getFrame(main.id)!)).toBe(false)
+      },
+      'edit_frame_html',
+    )
+  } finally {
+    setActorCanvas(onHome.canvasId, false)
+  }
 })
 
 it('opens only metadata before a paged MCP token preview chooses its window', async () => {

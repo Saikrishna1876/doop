@@ -1,6 +1,6 @@
 import { Piscina } from 'piscina'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Actor, Frame } from '../shared/types.ts'
+import type { Actor, Frame, ServerMessage } from '../shared/types.ts'
 import type { ActorFrame, CommittedWrite, RenderedFrames, RunResult } from '../actors/actor.ts'
 import { activityOf, filedVersions } from './support/persistStandIn.ts'
 import { changeOnItsWay } from './support/refusedChange.ts'
@@ -41,7 +41,7 @@ import type { Conn } from '../server/realtime/rooms.ts'
 const writers = await import('../server/canvas/actor/actorWriters.ts')
 const { openActorCanvas, readActorFrames, closeActorCanvas, isActorFrame, actorCanvasOf, setActorCanvas } =
   await import('../server/canvas/actor/actorFrames.ts')
-const { unloadHtml, htmlLoaded } = await import('../server/canvas/frames/frameHtml.ts')
+const { unloadHtml, htmlLoaded, setRenderedHtml } = await import('../server/canvas/frames/frameHtml.ts')
 const { runOperation, WorkBudgetError } = await import('../server/canvas/workBudget.ts')
 const { deleteComponent } = await import('../server/canvas/components/componentActions.ts')
 const propagation = await import('../server/canvas/frames/propagation.ts')
@@ -74,11 +74,11 @@ type Played = {
 let played: Played
 let canvasId: string
 let frameIds: string[]
-const sent: { type: string; rerender?: boolean }[] = []
+const sent: ServerMessage[] = []
 
 const fieldsOf = (frame: Frame): Omit<ActorFrame, 'html'> => {
   const { html: _html, rendered: _rendered, ...fields } = frame as Frame & { rendered?: number }
-  return { ...fields } as Omit<ActorFrame, 'html'>
+  return { ...fields }
 }
 
 /** A commit renaming a frame, as `run` answers it. */
@@ -109,7 +109,7 @@ beforeEach(() => {
   filedVersions.length = 0
   sent.length = 0
   actions.wire(
-    (_canvasId: string, message: { type: string; rerender?: boolean }) => void sent.push(message),
+    (_canvasId, message) => void sent.push(message),
     () => {},
   )
   findTypistsThrough(typistIn)
@@ -800,7 +800,7 @@ describe('the feeder of an actor canvas', () => {
             template: made.component.template.replace('New', 'Updated'),
             rev: made.component.rev + 1,
             history: undefined,
-          } as never,
+          },
         ],
         omitted: 0,
         tooLarge: false,
@@ -815,7 +815,7 @@ describe('the feeder of an actor canvas', () => {
     const stamp = user.updatedAt
     const wake = vi.spyOn(store, 'wakeHtml')
     await host.deliver(canvasId, commit)
-    expect(wake).toHaveBeenCalled()
+    expect(wake).not.toHaveBeenCalled()
     expect(user.html).toContain('Updated')
     expect(user.updatedAt).toBe(stamp)
     expect(filedVersions).toEqual([])
@@ -835,6 +835,50 @@ describe('the feeder of an actor canvas', () => {
       })
     })
   }
+
+  it('does not write out unrelated compact frames while applying a component commit', async () => {
+    const { commit, user } = await badge()
+    const canvas = store.getCanvas(canvasId)!
+    const view = '<main><i data-doop-instance="unrelated">Other</i></main>'
+    const expand = vi.fn(() => view)
+    for (let i = 0; i < 150; i++) {
+      const frame = { ...user, id: 'unrelated' + i }
+      setRenderedHtml(frame, view, expand)
+      canvas.frames.push(frame)
+    }
+    const send = vi.spyOn(Piscina.prototype, 'run')
+    await host.deliver(canvasId, commit)
+    expect(expand).not.toHaveBeenCalled()
+    expect(user.html).toContain('Updated')
+    expect(send).toHaveBeenCalledTimes(1)
+  })
+
+  it('expands an affected compact frame on the worker from its original definitions', async () => {
+    const { commit, component, user } = await badge()
+    const { wakingMap } = await import('../shared/frameLift.ts')
+    const { keepFrameMap, standingMap } = await import('../server/canvas/frames/frameMaps.ts')
+    const { forgetView } = await import('../server/canvas/frames/frameHtml.ts')
+    component.template = component.template.replace('New', 'New' + 'x'.repeat(4000))
+    const uses = Array.from(
+      { length: 16 },
+      (_, i) => `<doop-use component="${component.id}" id="p${String(i).padStart(5, '0')}"></doop-use>`,
+    )
+    const { view, map } = wakingMap(`<html><body>${uses.join('')}</body></html>`, [component], user.id)
+    user.html = view
+    keepFrameMap(user, map)
+    expect(standingMap(user)).toBeDefined()
+    forgetView(user)
+    const work: string[] = []
+    const { onOperation } = await import('../server/canvas/workBudget.ts')
+    const stop = onOperation({ begin: ({ name }) => work.push(name), end: () => {} })
+    try {
+      await host.deliver(canvasId, commit)
+      expect(work.filter((name) => name.startsWith('write out frame'))).toEqual([])
+      expect(user.html).toContain('Updated')
+    } finally {
+      stop()
+    }
+  })
 
   it('prepares a large batch of small frames off-thread and publishes it before the next revision', async () => {
     const { commit, frames, user } = await badge(padding.slice(0, 13200), 3)
@@ -873,7 +917,7 @@ describe('the feeder of an actor canvas', () => {
     expect(user.html).toContain('concurrent')
     expect(user.html).toContain('Updated')
     expect(htmlLoaded(frames[1]!)).toBe(false)
-    expect(sent.filter((msg) => msg.rerender)).toHaveLength(1)
+    expect(sent.filter((msg) => msg.type === 'frame:updated' && msg.rerender)).toHaveLength(1)
   })
 
   it('requeues an actor propagation turn if the frame changes while rendering', async () => {
@@ -904,7 +948,7 @@ describe('the feeder of an actor canvas', () => {
     await host.deliver(canvasId, commit)
     await loading
     expect(user.html).toContain('Updated')
-    expect(sent.some((message) => message.rerender)).toBe(false)
+    expect(sent.some((message) => message.type === 'frame:updated' && message.rerender)).toBe(false)
   })
 
   it('keeps an edit to a later unloaded frame while the first frame renders', async () => {
@@ -1159,11 +1203,9 @@ describe('the feeder, as reviewed', () => {
     unloadHtml(store.getFrame(one!)!)
     const before = sent.length
     await host.deliver(canvasId, commit)
-    const message = sent.slice(before).find((entry) => entry.type === 'frame:updated') as
-      | { type: string; frame?: object }
-      | undefined
+    const message = sent.slice(before).find((entry) => entry.type === 'frame:updated')
     expect(message).toBeDefined()
-    expect(Object.getOwnPropertyDescriptor(message!.frame!, 'html')).toBeUndefined()
+    expect(Object.getOwnPropertyDescriptor(message!.frame, 'html')).toBeUndefined()
     expect(activityOf(canvasId)[0]!.message).toBe('renamed “One” to “Renamed away”')
   })
 
@@ -1239,7 +1281,7 @@ describe('the feeder, as reviewed', () => {
         pages: [],
         queued: [],
         savedIds: [held.id],
-        saved: [next as never],
+        saved: [next],
         omitted: 0,
         tooLarge: false,
       },
@@ -1277,8 +1319,8 @@ describe('the feeder, as reviewed', () => {
     const before = sent.length
     await host.deliver(canvasId, make('never', 12))
     expect(htmlLoaded(store.getFrame('never')!)).toBe(false)
-    const created = sent.slice(before).find((entry) => entry.type === 'frame:created') as { frame?: object }
-    expect(Object.getOwnPropertyDescriptor(created.frame!, 'html')).toBeUndefined()
+    const created = sent.slice(before).find((entry) => entry.type === 'frame:created')
+    expect(Object.getOwnPropertyDescriptor(created!.frame, 'html')).toBeUndefined()
   })
 
   it('tells the room of a page copy’s large frame by its fields alone, of a small one whole', async () => {
@@ -1324,8 +1366,8 @@ describe('the feeder, as reviewed', () => {
     sent.length = 0
     const pageId = canvasPages(store.getCanvas(canvasId)!)[0]!.id
     await runOperation('copy', canvasId, () => runCanvasWrite(canvasId, { type: 'copy-page', pageId, actor: ada }))
-    const told = (sent as { type: string; frame?: Partial<Frame> }[]).filter(({ type }) => type === 'frame:created')
-    expect(told.map(({ frame }) => [frame!.name, frame!.html])).toEqual([
+    const told = sent.filter((msg) => msg.type === 'frame:created')
+    expect(told.map(({ frame }) => [frame.name, frame.html])).toEqual([
       ['One', '<main>few</main>'],
       ['Two', undefined],
     ])
@@ -1649,24 +1691,30 @@ describe('the actor host, as #655 was reviewed', () => {
     await propagation.whenIdle()
     setActorCanvas(canvasId, true)
     const main = outer.mainFrameId!
-    const wake = vi.spyOn(store, 'wakeHtml').mockImplementation((_canvas, html) => `${html}<!--again-->`)
+    const definitions = store.getComponents(canvasId)
+    definitions[definitions.indexOf(inner)] = {
+      ...inner,
+      rev: inner.rev + 1,
+      template: inner.template.replace('>In<', '>Changed<'),
+    }
     const before = sent.length
     const turn = await runOperation('turn', canvasId, () =>
       runCanvasWrite(canvasId, { type: 'propagate-frame', frameId: main, componentIds: [inner.id], actor: ada }),
     )
-    wake.mockRestore()
+    expect(store.getFrame(main)!.html).toContain('Changed')
     expect(turn).toMatchObject({ touched: { id: main } })
-    const told = sent.slice(before) as { type: string; id?: string }[]
+    const told = sent.slice(before)
     expect(told.some((message) => message.type === 'component' && message.id === outer.id)).toBe(true)
     await propagation.whenIdle()
     /* a deleted component is followed by nothing */
     setActorCanvas(canvasId, false)
     await runOperation('delete', canvasId, async () => deleteComponent(canvasId, inner.id, ada))
     setActorCanvas(canvasId, true)
-    const again = vi.spyOn(store, 'wakeHtml').mockImplementation((_canvas, html) => `${html}<!--more-->`)
+    const again = vi.spyOn(Piscina.prototype, 'run')
     const skipped = await runOperation('turn', canvasId, () =>
       runCanvasWrite(canvasId, { type: 'propagate-frame', frameId: main, componentIds: [inner.id], actor: ada }),
     )
+    expect(again).not.toHaveBeenCalled()
     again.mockRestore()
     expect(skipped).toEqual({})
   })

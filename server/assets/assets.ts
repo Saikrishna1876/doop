@@ -1,3 +1,4 @@
+import { InputError } from '../http/inputError.ts'
 import { parse, type DefaultTreeAdapterTypes as Tree } from 'parse5'
 import { nanoid } from 'nanoid'
 import { eq, inArray } from 'drizzle-orm'
@@ -7,17 +8,6 @@ import * as storage from './storage.ts'
 import type { FrameImage } from '../../shared/imageDescriptions.ts'
 import { emitCanvasEvent } from '../canvas/events.ts'
 import { DOOP_ATTR } from '../../shared/doopAttrs.ts'
-
-/**
- * Uploaded assets (images, and the files of font libraries): bytes in object storage (server/assets/storage.ts), one
- * metadata row per asset in the assets table (including the canvas it was
- * uploaded for). Frame HTML is the ground truth for which assets are still
- * in use, tracked as a projection in asset_refs: every durable frame write
- * re-extracts that frame's /a/<id> references (db/persist.ts), and boot
- * rebuilds the whole table from hydrated frames — so a failed fire-and-
- * forget write self-heals. Nothing is ever deleted; if cleanup is wanted
- * some day, asset_refs is the ledger to build it on.
- */
 
 /** Imports and generated images have a separate cap from user uploads.
  *  @public */
@@ -93,20 +83,19 @@ interface UploadTicket {
 }
 const tickets = new Map<string, UploadTicket>()
 
-export function createUploadTicket(meta: {
-  canvasId: string
-  ownerId?: string
-  uploadedBy: string
-  kind?: 'asset' | 'font'
-}): {
-  token: string
-  expiresAt: number
-} {
-  for (const [k, v] of tickets) if (v.expiresAt < Date.now()) tickets.delete(k)
-  const token = nanoid(24)
-  const expiresAt = Date.now() + TICKET_TTL_MS
-  tickets.set(token, { ...meta, expiresAt, inFlight: false })
-  return { token, expiresAt }
+export function createUploadTickets(meta: Omit<UploadTicket, 'expiresAt' | 'inFlight'>, count: number) {
+  const now = Date.now()
+  for (const [key, ticket] of tickets) {
+    if (ticket.expiresAt >= now) break
+    tickets.delete(key)
+  }
+  const expiresAt = now + TICKET_TTL_MS
+  const tokens = Array.from({ length: count }, () => {
+    const token = nanoid(24)
+    tickets.set(token, { ...meta, expiresAt, inFlight: false })
+    return token
+  })
+  return { tokens, expiresAt }
 }
 
 /** Claim a ticket for an upload attempt. Returns null when the token is
@@ -152,10 +141,10 @@ export async function createAsset(
       `file is ${(bytes / 1024 / 1024).toFixed(1)} MB — the limit is ${MAX_ASSET_BYTES / 1024 / 1024} MB`,
   },
 ): Promise<AssetMeta> {
-  if (buf.length === 0) throw new Error('empty file')
-  if (buf.length > limit.bytes) throw new Error(limit.message(buf.length))
+  if (buf.length === 0) throw new InputError('empty file')
+  if (buf.length > limit.bytes) throw new InputError(limit.message(buf.length))
   const type = imageType(buf)
-  if (!type) throw new Error('unsupported file type — png, jpg, webp, avif, gif and svg are accepted')
+  if (!type) throw new InputError('unsupported file type — png, jpg, webp, avif, gif and svg are accepted')
   return storeAsset(buf, type, meta)
 }
 
@@ -274,9 +263,13 @@ export async function getAsset(id: string, signal?: AbortSignal): Promise<{ meta
 
 /** Fetch a remote image through the SSRF guard, validating every redirect
  *  hop, with a hard size cap enforced while streaming. */
-export async function fetchRemote(rawUrl: string, maxBytes: number = MAX_ASSET_BYTES): Promise<Buffer> {
+export async function fetchRemote(
+  rawUrl: string,
+  maxBytes: number = MAX_ASSET_BYTES,
+  charge?: (size: number) => void,
+): Promise<Buffer> {
   const { fetchPinnedPublicUrl, parsePublicHttpUrl } = await import('../lib/publicUrl.ts')
-  const tooBig = new Error(`file exceeds the ${Math.round(maxBytes / 1024 / 1024)} MB limit`)
+  const tooBig = new InputError(`file exceeds the ${Math.round(maxBytes / 1024 / 1024)} MB limit`)
   let url = parsePublicHttpUrl(rawUrl)
   for (let hop = 0; hop < 4; hop++) {
     const res = await fetchPinnedPublicUrl(url, {
@@ -300,9 +293,12 @@ export async function fetchRemote(rawUrl: string, maxBytes: number = MAX_ASSET_B
       const { done, value } = await reader.read()
       if (done) break
       total += value.byteLength
-      if (total > maxBytes) {
+      try {
+        if (total > maxBytes) throw tooBig
+        charge?.(value.byteLength)
+      } catch (error) {
         await reader.cancel()
-        throw tooBig
+        throw error
       }
       chunks.push(value)
     }

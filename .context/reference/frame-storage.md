@@ -21,7 +21,7 @@ page: [INDEX.md](INDEX.md).
   `<doop-use component="<id>" id="…" …>` with its props, overrides and slot content. The content of a slot is a
   `<template slot="<name>" data-doop-slot-key="<part key>">`: read back it goes to the slot with that key, else to the
   one with that name, and is shown nowhere while the component has neither, so renaming, swapping or removing slots
-  moves no content (`assignSlots` in `shared/componentEngine.ts`). Content stored before the keys goes by name, or to
+  moves no content (`assignSlots` in `shared/componentEngine/useAttrs.ts`). Content stored before the keys goes by name, or to
   the first slot, until the frame is next saved: stored text is compared through `sameStored`
   (`shared/slotKeys.ts`), which takes either form for the other, so those rows stay editable and none is rewritten
   for its keys. A frame in memory when a slot it fills is renamed is written with the new name. A component's
@@ -107,9 +107,13 @@ page: [INDEX.md](INDEX.md).
   is copied from what is stored: a frame held as its references is stored as those, links between the copies remapped
   as text, and the copy's frames are out of memory from the start, read on a worker with their page. A frame is stored
   written out when its references do not say all it shows, or when it shows a link to a copied frame that is written in
-  a component's markup, a prop, an override or a slot (`linksThroughInstances`, the actor's `copiedHtml` rule). A
-  Community copy has the import identity taken out of large frames on a worker (`withoutImports`). The rows go in
-  statements of at most `readBatchChars`. The answer and `frame:created` then carry the frames' fields without HTML:
+  a component's markup, a prop, an override or a slot (`linksThroughInstances`, the actor's `copiedHtml` rule).
+  A copied canvas reads no frame into memory: a frame that is there is copied as above, and any other from its stored
+  text (`readStored` of its backend), read again if the frame changes meanwhile. Links are remapped in that text, in
+  what its instances keep of their own (`remapStoredTargets`), and in the copied components and their revisions
+  (`componentLinksFollowing`). A Community copy has the import
+  identity taken out of large frames on a worker (`withoutImports`). The rows go in statements of at most
+  `readBatchChars`. The answer and `frame:created` then carry the frames' fields without HTML:
   the browser reads the page when it shows it, and a connection that joined without `pagesOnDemand` is sent each frame
   whole after it (`followWithHtml`, `server/realtime/broadcast.ts`). The page route answers whole to a request without
   `pagesOnDemand`, a tab on an older bundle, which redoes the copy from the answer. Tests: `frameCopies.test.ts`,
@@ -159,7 +163,7 @@ page: [INDEX.md](INDEX.md).
   stores the result as source, and refuses an edit that only touched what the canvas supplies, or
   one whose replacement opens or closes more `<doop-use>` / `<template>` tags than its find text,
   or closes one ahead of its opening further than the find text does, so the tags around it would
-  pair up wrongly (`tagBalance` in `shared/componentEngine.ts`, `unbalancedEdit`; it reads the
+  pair up wrongly (`tagBalance` in `shared/componentEngine/useScan.ts`, `unbalancedEdit`; it reads the
   command alone, so `runCanvasWrite` refuses it before any host, an actor's included;
   `tests/editFrameHtmlBalance.test.ts`).
   `asset_refs` are projected from the composed document (`persist.viewAssetsThrough`), so an asset
@@ -323,10 +327,11 @@ page: [INDEX.md](INDEX.md).
   loads in flight and holds, and under `byStore` the Postgres and actor canvases apart: for each, how many are loaded,
   their pages and the characters of frame HTML in memory; for actor canvases also how many are open and how many still have their components and tokens in the actor
   alone (`contentAsleep`). It walks the canvases in memory only, so its canvas counts are of canvases in memory. Entry points load and hold for their length, and the rest stays synchronous.
-  REST handlers run after the session gate and hold their reads until the response closes. Each canvas
-  route declares its middleware from `server/http/middleware/canvasLoading.ts`. Use `loadCanvasContent` for
-  metadata, components and tokens without frame HTML, and `loadCanvas` for all pages. Frame creation
-  loads the target page and stacking loads the named frames' pages. An actor ticket loads the requested
+  REST handlers run after the session gate and hold their reads until the response closes. The gate of a
+  canvas route (`canvas`, `durableCanvas` in `server/http/middleware/gates.ts`) opens the canvas with its metadata,
+  components and tokens and no frame HTML. A route that reads some also declares middleware from
+  `server/http/middleware/canvasLoading.ts`: `loadWholeCanvas` for all pages, which takes seconds on a large canvas
+  that is not in memory. Frame creation loads the target page and stacking loads the named frames' pages. An actor ticket loads the requested
   frame's page, no HTML for an actor read, or the whole canvas for a legacy client.
   Frame routes use `loadForFrames` except deletion and instance edits, which load the whole canvas.
   Comment routes load the pinned frame and any destination frame.
@@ -335,7 +340,15 @@ page: [INDEX.md](INDEX.md).
   reads a single frame loads that frame, one that writes a single frame loads it and the component mains
   (`store.frameScope`), neither its page. A tool is on one of the two lists there only when it reads no other frame's
   HTML. The compact `get_canvas` views need only the index (`store.loadPages(id, [])` for MCP and resident reads of
-  another canvas); the full view, `list_components` and `get_component` need what each frame uses (below). Every other tool,
+  another canvas). For `edit_frame_html` on an actor canvas, the actor checks the mains, so the server needs only
+  the target. The full view, `list_components` and `get_component` need what each frame uses (below). Component creation,
+  update, version restore and deletion also load the mains and any named target. They follow component dependencies
+  up to enclosing components and use current placements to load candidate frames, checking the rendered instances
+  for overrides. A saved placement list can rule out a frame only while `placements_at` matches its version.
+  Missing, named or unresolved placements, lost references and expanded instances take the full read path.
+  The first component operation on older rows checks the stored text and marks verified versions in one guarded
+  update. Library pulls include nested publications from other libraries and load all frames if any source can
+  bring tokens that restyle unrelated frames. Every other tool,
   resident sweeps, automation pulls, ingest and the local and Gemini agent endpoints load the whole canvas.
   `/i/` renders read the one frame's HTML
   (`renderableFrame`, `server/canvas/frames/unloadedFrames.ts`) instead of loading its page. Reading an unloaded frame's `html` throws
@@ -348,7 +361,9 @@ page: [INDEX.md](INDEX.md).
   `server/canvas/frames/storedText.ts` works them out, `server/db/writes/frameOutline.ts` writes them): how many instances of each
   component a frame's stored text places, and what else a list says of a frame. Written in the statement that writes the
   frame's HTML (`writeOutlined`), in a guarded property edit's transaction and in a conversion's. What a component is
-  built from is its definition's to say, so a component change writes none of it. True while `outline_at` is the row's
+  built from is stored separately in `component_dependencies`. A save writes direct reference names and ids with
+  the parent. Postgres reads only dependencies written by the same transaction as their definition. Missing rows
+  fall back to the template. Changing a component writes no frame placements. True while `outline_at` is the row's
   `updated_at`: a write that leaves them alone (an older release, a copied canvas or
   page) makes them unknown until the frame's next save. `loadOutlines` (`server/canvas/frames/frameOutlines.ts`) has them in memory for
   the lists, and reads the HTML of the frames whose row does not say, and of no other. It writes nothing. An actor

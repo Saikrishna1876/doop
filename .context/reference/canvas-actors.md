@@ -151,11 +151,12 @@ page: [INDEX.md](INDEX.md).
   `runComponentCommand` (`shared/componentCommands.ts`, the write half of `server/canvas/components/componentActions.ts` moved
   there; the server's local host runs the same functions over `componentStoreFor` in
   `server/canvas/components/componentCommandStore.ts`) over `ActorComponentStore` (`actors/actorComponentStore.ts`: every frame
-  written as a frame command writes one, `applyWrite` and `create-frame`; usage counted from the stored text,
-  instance markers and references (`instanceCounts`, `referenceCounts`), a frame rendered only where it holds a
-  component that nests this one (`componentsNesting`); a frame a deletion leaves using it stored again at rest;
-  `create-components`' refused entry undone by putting its rows back, `snapshotRows` / `restoreRows`, with no
-  savepoint) and answer `kind: 'components'` (`DryRunComponentsAnswer`: the entry's answer with definitions by
+  written as a frame command writes one, `applyWrite` and `create-frame`. SQLite stores direct template references in
+  `component_dependencies` and per-frame markers and placements in `frame_component_refs` in the same transaction.
+  Older frames get their rows on first usage lookup. `actorCounts` resolves names against the current definitions
+  and follows parents with `nestingOf`. Ambiguous counts still require rendering. Deleting a component freezes its
+  instances. `snapshotRows` and `restoreRows` undo a refused `create-components` entry without a savepoint) and
+  answer `kind: 'components'` (`DryRunComponentsAnswer`: the entry's answer with definitions by
   id, the frames written, their issues, a Components page added, the components the server would queue; a
   changed main writes no other frame there). Ids come in the command (`ids`: definitions, frames, a page, and a
   `seed` the server's entry mints for each command, from which both hosts draw element ids and part keys in
@@ -243,8 +244,8 @@ page: [INDEX.md](INDEX.md).
   the server hands over. Its actor is the only place an actor canvas's components, their revisions, its tokens
   and its token themes are kept, and its commands change them: a new canvas starts with none, a copy is seeded
   into its actor whole ([actor-writes.md](actor-writes.md), New actor canvases). So
-  `persist.saveComponent` / `deleteComponent` / `saveToken` / `deleteToken` keep no rows for it
-  (`canvases.token_themes` is written with the canvas row but not read; the actor's `tokenThemes` setting is), a read of the canvas loads none of them, and `canvas.components` / `canvas.tokens` are accessors that throw
+  `persist.saveToken` / `deleteToken` keep no rows for it, and a component's row has none of its content (below;
+  `canvases.token_themes` is written with the canvas row but not read; the actor's `tokenThemes` setting is), a read of the canvas loads none of them, and `canvas.components` / `canvas.tokens` are accessors that throw
   `CanvasContentNotLoadedError` until read (`server/canvas/canvasContent.ts`, as an unloaded frame's `html` does; not
   enumerable, so a spread leaves them out).
   `store.loadContent(canvasId)` reads an actor canvas's content (`loadActorContent` in `server/canvas/actor/actorContent.ts`: the index, then components and
@@ -263,13 +264,21 @@ page: [INDEX.md](INDEX.md).
   across canvases loads them where it is asked: an import its source (not tolerant: a 503), the list of
   importable components every readable canvas (one away is `unavailable`), and the answers about a library's
   consumers every canvas of its workspace, its ids listed from Postgres (`workspaceCanvases`, read by
-  `libraryConsumers`: `GET …/library` for a library, the workspace's libraries page, update-everywhere, and
+  `libraryConsumers`: `GET …/library` for a library, update-everywhere, and
   the tools `publish_library` and `update_component` on a library, before their write). Every definition in
   memory of an actor canvas came from its actor, so `atRest` may refer to any of them.
   `bun run flags move-back` (`server/canvas/canvasMoves.ts`) copies its frames, components, their revisions, tokens and
   themes from its actor back into their Postgres tables and clears `frame_store`, in one transaction, with a log
   line of what it moved. Tests: `canvasContent.fast.test.ts` (the accessors), `contentLoads.test.ts`
   (a library that cannot be read, the reach worked out once) and the content cases of `canvasActors.server.test.ts`.
+- An actor canvas has a `components` row per component without its content (template, CSS, head, props, slots and code
+  are empty; `actorComponentRow` in `server/db/contentRows.ts`), as its `frames` rows have no HTML. The rows are for what is
+  asked of many canvases at once, today the workspace's list of its libraries: which components there are, their
+  `source` and `status`. Nothing renders from them, and the canvas itself never reads them. They are written as the
+  server files the actor's commit, with a copy, and, for what it did not hear, when the canvas's content is next
+  read (`fileMissedComponents` in `server/canvas/actor/actorComponentRows.ts`). At boot `fillActorComponentRows` writes them,
+  one canvas at a time in the background, for the actor canvases that have none in workspaces that have a library.
+  Tests: `actorComponentRows.test.ts`.
 
 ## Loading and following an actor canvas
 

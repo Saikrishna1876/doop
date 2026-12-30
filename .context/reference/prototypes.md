@@ -8,7 +8,8 @@ Frames become a clickable flow: an element says what happens when it is clicked 
 pressed, keyed, or after a delay), the player runs those interactions full screen, and the editor
 wires them up visually. Code: `shared/prototype.ts` (model, parser, canonical writer, HTML
 scanner; the frame runtime bundles the same parser), `src/frame-runtime/proto.ts` (triggers inside the frame),
-`src/components/PrototypePlayer.tsx` and `src/lib/prototypePlayer.ts` (player), `src/components/InteractionsPanel.tsx`,
+`src/components/PrototypePlayer.tsx`, `src/components/player/` (`usePlayerFlow` holds the screens and overlays) and
+`src/lib/prototypePlayer.ts` (player), `src/components/InteractionsPanel.tsx`,
 `PrototypeOverlay.tsx` and `PrototypeAnchorPreview.tsx` (editor), `server/agents/prototypeTools.ts` and
 `server/canvas/prototypeIndex.ts` (`get_prototype`, `set_prototype_start`).
 
@@ -76,7 +77,8 @@ canvas a click therefore still selects. The attributes have no effect on PNG/JPG
 frame's HTML when the store updates it.
 
 **Scaling** is the viewer's pick (`screenLayout`, remembered under `doop:proto-scaling`). Auto, the default, fits
-ordinary screens whole and fits pages taller than a 20:9 phone to the width, never enlarging either. Fit shows the
+ordinary screens whole and fits long pages to the width, never enlarging either. At a design width of 1024px or more,
+a page is long when it is taller than it is wide. Narrower frames must exceed a 20:9 height-to-width ratio. Fit shows the
 entire screen, never enlarged. Fit width and Fill can enlarge it, Actual size draws it at 100%, and Responsive gives the
 document the player's own size. A screen larger than the player scrolls in the player's own scroller, except in Fill,
 which crops it. A wheel no box of the screen can take is handed to that scroller (`doop:proto-wheel`, `wheelRelay.ts`),

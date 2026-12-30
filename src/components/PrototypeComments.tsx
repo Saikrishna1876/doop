@@ -41,17 +41,7 @@ interface Compose {
 
 const COMPOSER_WIDTH = 240
 
-/**
- * Comments on the screen a prototype shows, as the canvas has them: the
- * frame's open threads as pins, and, while commenting, a click on the
- * screen pins a new thread to the element under it (or to the frame at
- * that point, on its background). The screen's own runtime answers where
- * things are, so the screen stays the live design underneath.
- *
- * Pins live in the frame's design px, drawn at the screen's scale and
- * counter-scaled like the canvas's (`--zoom`). The composer and the open
- * thread go into the player's thread layer, since the screen's box clips.
- */
+/* Render threads outside the screen so its bounds cannot clip the composer. */
 export function PrototypeComments({
   frame,
   iframeRef,
@@ -177,7 +167,7 @@ export function PrototypeComments({
         elementOrigin: { x: hit.rect.x, y: hit.rect.y },
       })
       .then(() => posthog.capture('element_comment_created', { via: 'prototype' }))
-      .catch((err) => {
+      .catch((err: unknown) => {
         if (isResidentLimit(err)) useStore.getState().setLimitWall(true)
         else onNotice(errorMessage(err, t('stage.commentFailed')))
       })
@@ -238,7 +228,7 @@ export function PrototypeComments({
                       api
                         .replyComment(c.id, text, mentions)
                         .then(() => posthog.capture('element_comment_replied', { via: 'prototype' }))
-                        .catch((err) => {
+                        .catch((err: unknown) => {
                           if (isResidentLimit(err)) useStore.getState().setLimitWall(true)
                           throw err
                         })
@@ -251,7 +241,7 @@ export function PrototypeComments({
                       setOpenThread(null)
                     }}
                     onRetry={(id) =>
-                      api.retryComment(id).catch((err) => {
+                      api.retryComment(id).catch((err: unknown) => {
                         if (isResidentLimit(err)) useStore.getState().setLimitWall(true)
                         else console.error(err)
                       })

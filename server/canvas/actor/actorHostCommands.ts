@@ -24,10 +24,10 @@ import type { CanvasWrite, LibraryWrite } from '../canvasWrites.ts'
 import { detachAllInstances, instancesIn } from '../components/componentActions.ts'
 import * as persist from '../../db/persist.ts'
 import { refreshResident } from '../frames/compactResident.ts'
-import { frameMeta, htmlLoaded } from '../frames/frameHtml.ts'
+import { frameMeta, htmlKey, htmlLoaded, mentionsAny } from '../frames/frameHtml.ts'
 import { libraryDryRunCommand } from '../components/libraryAttachment.ts'
 import { renderActorFrame, sameDefinitions } from './actorRender.ts'
-import { WORKER_THRESHOLD } from '../frames/frameThread.ts'
+import { frameSnapshots } from '../frames/frameSnapshot.ts'
 import type { FrameOutcome, FrameTurn } from '../frames/propagation.ts'
 import { planPageCopy, type PageCopy, type PageCopyPlan } from '../canvasCopies.ts'
 import { store } from '../store.ts'
@@ -37,27 +37,8 @@ import { beforeOf, detailsFilingOf, isDetailsWrite, type Before as KnownBefore }
 import { canvasPages } from '../../../shared/pages.ts'
 
 /**
- * canvas-actors: what the actor host (server/canvas/actor/actorHost.ts) needs to run every command of the
- * canvas write entry on an actor canvas: each command as the actor's `run` takes it (ids
- * minted, a library command's attachment built, a restore's version read, the stream left to
- * the actor's own row), what the server knew before it ran (for the answer and the filing),
- * how the feeder files it, and what the actor said of it as the local host's own handlers
- * hand it over, which the caller's answer is made from (server/canvas/writeAnswers.ts) once the
- * feeder applied the commit.
- *
- * Some commands are not the actor's: the background queue's turns. A
- * propagation turn renders a frame again in memory from the definitions memory holds (the
- * actor stores references, which it renders when read); a detach turn sends `change-instances`
- * with `detach` for the instances of the frame; detaching every instance only queues those
- * turns.
- *
- * A page copy (`copy-page`) is the one command of two owners: the frames are the actor's, copied
- * there in one commit (`copy-frames`: all of them or none), and the page list is the server's.
- * The server plans the copy (the page, the id of each copy, the guides: `planPageCopy`)
- * and keeps the plan by its page (`plannedCopies`); the feeder, finding frames on a page memory
- * lacks, adds a planned page as the copy it is (after its source, named against the list as it
- * then is, with its guides) instead of taking it for a Components page. That holds however the
- * commit reaches the feeder: the reply, its event standing in for a lost reply, or a re-read.
+ * The actor copies frames but the server owns the page list. Keep the copy plan until the feeder applies it,
+ * even when the commit event arrives before the reply.
  */
 
 /** What the server knew before a command ran, with what only a command of an actor canvas needs. */
@@ -224,8 +205,8 @@ function streamRecord(
     escaped: stream.escaped,
     lastActivity: stream.lastActivity,
     tail: stream.tail,
-    issues: stream.issues as StreamRecord['issues'],
-    renames: stream.renames as StreamRecord['renames'],
+    issues: stream.issues,
+    renames: stream.renames,
   }
 }
 
@@ -342,7 +323,7 @@ export function tokenOutcome(
   if (!tokens) return undefined
   const { themes, restyled } = tokens
   if (type === 'set-token-themes') return { ok: true, type, themes, changed, restyled }
-  return { ok: true, type, results: (tokens.results ?? []) as TokenResult[], restyled }
+  return { ok: true, type, results: tokens.results ?? [], restyled }
 }
 
 /** The answer of a stream command, or undefined for any other. */
@@ -386,9 +367,6 @@ export function tokensOf(answer: DryRunAnswer): { tokens: DesignToken[]; themes:
 /* What the server does itself on an actor canvas                      */
 /* ------------------------------------------------------------------ */
 
-/** The commands an actor canvas's actor is not sent: the background queue's turns (a
- *  propagation turn rendered in memory, a detach turn sent on as `change-instances`), queueing
- *  every instance's detach. Undefined for every other command. */
 export async function runOnServer(
   canvasId: string,
   command: CanvasWrite,
@@ -432,21 +410,15 @@ async function rerenderInMemory(
     const rendered = asFeeder(() => actions.rerenderFromActor(canvasId, frameId, refresh, actor))
     return rendered ? { touched: { id: rendered.id, name: rendered.name, approvalLost: false } } : {}
   }
-  if (!followed.some((id) => frame.html.includes(id))) return {}
-  const prior = frame.html
-  let html: string | undefined
-  if (
-    prior.length >= WORKER_THRESHOLD ||
-    followed.some((id) => defs.some((def) => def.id === id && def.template.length >= WORKER_THRESHOLD))
-  ) {
-    const snapshot = [...defs]
-    html = await renderActorFrame({ canvasId, frameId, html: prior, defs: snapshot }, turn)
-    turn?.signal.throwIfAborted()
-    if (store.getFrame(frameId) !== frame || !htmlLoaded(frame)) return {}
-    if (actions.isFrameMidStream(frameId)) return { defer: true }
-    if (frame.html !== prior || !sameDefinitions(store.getComponents(canvasId), snapshot)) return { requeue: true }
-  } else html = store.wakeHtml(canvasId, prior, frameId)
-  if (html === undefined || html === prior) return {}
+  if (!mentionsAny(frame, followed)) return {}
+  const version = htmlKey(frame)
+  const snapshot = [...defs]
+  const html = await renderActorFrame({ canvasId, frameId, document: frameSnapshots()(frame), defs: snapshot }, turn)
+  turn?.signal.throwIfAborted()
+  if (store.getFrame(frameId) !== frame || !htmlLoaded(frame)) return {}
+  if (actions.isFrameMidStream(frameId)) return { defer: true }
+  if (htmlKey(frame) !== version || !sameDefinitions(store.getComponents(canvasId), snapshot)) return { requeue: true }
+  if (html === undefined) return {}
   const rendered = asFeeder(() => actions.rerenderFromActor(canvasId, frameId, html, actor))
   if (!rendered) return {}
   /* a main in this frame built from what changed: the frames using it follow next, as

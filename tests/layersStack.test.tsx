@@ -8,7 +8,7 @@ import { actWaitFor } from './support/actWaitFor.ts'
 type StackWrite = { id: string; z: number }
 const restackFrames = vi.fn((_canvasId: string, _frames: StackWrite[]) => Promise.resolve([]))
 const createFrame = vi.fn((canvasId: string, input: Partial<Frame> & { name: string }) =>
-  Promise.resolve({ ...frameWith('new', 9), canvasId, ...input } as Frame),
+  Promise.resolve({ ...frameWith('new', 9), canvasId, ...input }),
 )
 const deleteFrame = vi.fn((_id: string) => Promise.resolve())
 vi.mock('../src/lib/api', () => ({
@@ -202,6 +202,26 @@ describe('LayersPanel stacking', () => {
   it('leaves a frame dropped next to itself where it is', () => {
     dragRow('f2', 'f2', 2)
     dragRow('f2', 'f1', 2)
+    expect(stack()).toEqual(['f1', 'f2', 's1'])
+    expect(restackFrames).not.toHaveBeenCalled()
+  })
+
+  it('ends a drag when Find takes the place of the list', () => {
+    const target = row('s1')
+    document.elementFromPoint = () => target
+    target.getBoundingClientRect = () => ({ top: 0, height: 28 }) as DOMRect
+    act(() => {
+      row('f1').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: 0, clientY: 0 }))
+    })
+    act(() => {
+      window.dispatchEvent(new PointerEvent('pointermove', { clientX: 10, clientY: 2 }))
+    })
+    act(() => useStore.getState().openFind('find'))
+    act(() => useStore.getState().closeFind())
+    document.elementFromPoint = () => row('s1')
+    act(() => {
+      window.dispatchEvent(new PointerEvent('pointerup', { clientX: 10, clientY: 2 }))
+    })
     expect(stack()).toEqual(['f1', 'f2', 's1'])
     expect(restackFrames).not.toHaveBeenCalled()
   })

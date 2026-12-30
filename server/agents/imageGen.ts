@@ -1,4 +1,5 @@
 import { env } from '../env.ts'
+import { InputError } from '../http/inputError.ts'
 import { randomUUID } from 'node:crypto'
 import sharp from 'sharp'
 import { getAccounts, withFreshToken } from '../models/modelAccounts.ts'
@@ -572,7 +573,7 @@ async function chosenImageModel(
 export async function generatorFor(payerId?: string): Promise<Generator> {
   /* A lookup failure must never shift the charge to the server. */
   const accounts = payerId
-    ? await payerAccounts(payerId).catch((err) => {
+    ? await payerAccounts(payerId).catch((err: unknown) => {
         console.error('[image-gen] could not read the connected model accounts', err)
         throw new Error('could not read your connected model accounts — try again in a moment')
       })
@@ -611,13 +612,13 @@ const MAX_PROMPT_CHARS = 4000
 /** Generate one image for a payer. Throws with a message the agent can act on. */
 export async function generateImage(payerId: string | undefined, req: ImageRequest): Promise<GeneratedImage> {
   const prompt = req.prompt.trim()
-  if (!prompt) throw new Error('prompt must be a non-empty string')
-  if (prompt.length > MAX_PROMPT_CHARS) throw new Error(`prompt is too long (max ${MAX_PROMPT_CHARS} characters)`)
+  if (!prompt) throw new InputError('prompt must be a non-empty string')
+  if (prompt.length > MAX_PROMPT_CHARS) throw new InputError(`prompt is too long (max ${MAX_PROMPT_CHARS} characters)`)
   const generator = await generatorFor(payerId)
-  if (!generator.ok) throw new Error(generator.reason)
+  if (!generator.ok) throw new InputError(generator.reason)
   try {
     const png = await generator.run({ ...req, prompt })
-    return finish(png, generator.label)
+    return await finish(png, generator.label)
   } catch (err) {
     if (err instanceof ModelAuthError && generator.authHint) {
       /* A server credential failure cannot be fixed by reconnecting a personal account. */

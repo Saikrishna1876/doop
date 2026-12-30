@@ -6,15 +6,8 @@ import { documentSize, frameSnapshots, readBatchChars, type FrameDocument } from
 import { frameThread } from './frameThread.ts'
 import type writeOut from './writeOutWorker.ts'
 
-/**
- * The HTML of many frames at once: for a page or a canvas sent whole, or copied.
- *
- * A frame of components is held as its references, and reading its `html` writes it out on this
- * thread (server/canvas/frames/frameHtml.ts). The cache behind that holds a bounded number of them, so a pass
- * over a large canvas writes out every frame, and a second pass does it all again. On 2026-12-24
- * that held the event loop for 40 seconds each time a canvas of large frames was opened. Here a
- * worker writes them out ahead of the pass, which then finds each one ready.
- */
+// Walking a large canvas can evict each rendered frame before the next pass.
+// Render ahead on a worker to keep repeated reads off the event loop.
 
 const write = frameThread<Parameters<typeof writeOut>[0], ReturnType<typeof writeOut>>(
   new URL('./writeOutWorker.ts', import.meta.url),
@@ -24,7 +17,7 @@ interface Written {
   version: symbol
   /** absent until its turn on the worker has come */
   html?: string
-  error?: unknown
+  error?: Error
 }
 
 /** What everyone reading a canvas just now shares: after a restart all its viewers open it at once. */
@@ -73,8 +66,8 @@ export async function writtenFrames(
     ready: (frame) => !rendersOnRead(frame) || written(frame) !== undefined,
     whole: <F extends WireFrame>(frame: F): F => {
       if (!rendersOnRead(frame)) return frame
-      const current = written(frame as unknown as Frame)
-      return withHtml(frame as unknown as Frame, current ?? frame.html!) as unknown as F
+      const source = frame as F & Frame
+      return withHtml(source, written(source) ?? source.html)
     },
   }
 }
@@ -154,6 +147,6 @@ async function writeHere({ frame, entry }: Job) {
   try {
     entry.html = frame.html
   } catch (error) {
-    entry.error = error
+    entry.error = error instanceof Error ? error : new Error('Could not write frame HTML', { cause: error })
   }
 }

@@ -3,25 +3,11 @@ import { apply, getter, isTrusted, postToEditor, readNodeType, runtimePort, send
 import { editing } from './textSelection'
 import { protoOn } from './proto'
 
-/* ⌘/Ctrl+wheel (a trackpad pinch, or a held modifier and a mouse wheel)
-   reaches this document only while it is being edited, when the canvas
-   lifts its shield off the frame. Left alone it zooms the whole page; it
-   is the canvas's zoom instead, so it travels over the port at the
-   pointer's spot in design px. It is caught on the window in the capture
-   phase, ahead of any design script, and only while editing: a playing
-   prototype, or a runtime without the canvas's port (the prototype
-   player), leaves the browser its own.
-   A plain wheel pans the canvas the same way, but the design has it
-   first: it is heard on the window once the event has bubbled, and left
-   alone when a design script claimed it (a carousel) or a box under the
-   pointer can still scroll that way. Fields are read through getters
-   pinned before any design script runs (channel.ts).
-   A playing prototype hands the player the same leftover: a screen taller
-   than the player sits in the player's own scroller, and a wheel gesture
-   that began on a box of the design (a document a little longer than its
-   frame) stays with that box once it has reached its end, so the screen
-   stopped there. It travels as a window message, a scroll being nothing a
-   design's own script could not ask for. */
+/*
+ * Capture modified wheel events before design scripts so editor zoom stays on the canvas. For plain scrolling
+ * let the design consume the gesture first. Use the private port for editor input and captured getters for
+ * fields a script could shadow.
+ */
 
 const readDeltaX = getter(WheelEvent.prototype, 'deltaX')!
 const readDeltaY = getter(WheelEvent.prototype, 'deltaY')!
@@ -75,27 +61,22 @@ function scrollRoom(el: Element, cs: CSSStyleDeclaration, dx: number, dy: number
   return (vertical ? dy : dx) < 0 ? before : range - before
 }
 
-/* does a box on the event's path (shadow roots included) take the wheel?
-   The page scrolls unless told not to; any other box only when it says so.
-   An html left visible hands body's overflow to the page instead.
-   `bounded`, for a playing prototype: a box that keeps its scroll to itself
-   (`overscroll-behavior: contain` or `none`, a modal's list) takes the
-   wheel at its end too, as it does from the browser's own chaining. */
+/* Include scrollable ancestors inside shadow roots when deciding who consumes the wheel. */
 function wheelScrolls(ev: WheelEvent, dx: number, dy: number, bounded: boolean): boolean {
   const root = document.scrollingElement || document.documentElement
   const body = document.body
-  const rootStyle = apply(readComputedStyle, window, [document.documentElement]) as CSSStyleDeclaration
+  const rootStyle = apply(readComputedStyle, window, [document.documentElement])
   const bodyRules = rootStyle.overflowX === 'visible' && rootStyle.overflowY === 'visible' && body
-  const path = apply(composedPath, ev, []) as EventTarget[]
+  const path = apply(composedPath, ev, [])
   /* indexed, not for…of: the array iterator is the design's to patch */
   for (let i = 0; i < path.length; i++) {
     const el = path[i]
     if (!el || el === window || apply(readNodeType, el, []) !== 1) continue
     if (bodyRules && el === body && el !== root) continue
     const box = el as Element
-    const cs = apply(readComputedStyle, window, [box]) as CSSStyleDeclaration
+    const cs = apply(readComputedStyle, window, [box])
     const isRoot = box === root
-    const rules = isRoot && bodyRules ? (apply(readComputedStyle, window, [body]) as CSSStyleDeclaration) : cs
+    const rules = isRoot && bodyRules ? apply(readComputedStyle, window, [body]) : cs
     const overflow = dy ? rules.overflowY : rules.overflowX
     if (isRoot ? overflow === 'hidden' || overflow === 'clip' : !/^(auto|scroll|overlay)$/.test(overflow)) continue
     if (scrollRoom(box, cs, dx, dy) >= 1) return true

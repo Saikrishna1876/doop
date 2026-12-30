@@ -671,7 +671,7 @@ class Writer {
   }
 
   private shape(node: Extract<Node, { kind: 'shape' }>, root: boolean): SVGSVGElement {
-    const svg = this.doc.createElementNS(SVG_NS, 'svg') as SVGSVGElement
+    const svg = this.doc.createElementNS(SVG_NS, 'svg')
     svg.setAttribute(DOOP_ATTR.drawing, 'path')
     svg.setAttribute('data-name', node.name)
     const { box } = node
@@ -699,7 +699,7 @@ class Writer {
   }
 
   private raw(node: Extract<Node, { kind: 'raw' }>): SVGSVGElement {
-    const svg = this.doc.createElementNS(SVG_NS, 'svg') as SVGSVGElement
+    const svg = this.doc.createElementNS(SVG_NS, 'svg')
     svg.setAttribute(DOOP_ATTR.drawing, 'svg')
     svg.setAttribute('data-name', node.name)
     const { content } = this
@@ -796,7 +796,8 @@ class Writer {
     }
     if (userBounds) {
       const bounds = transformedBounds(clone, ctm)
-      if (bounds) for (const [name, value] of Object.entries(bounds)) clone.setAttribute(name, String(round(value)))
+      if (bounds)
+        for (const name of ['x', 'y', 'width', 'height'] as const) clone.setAttribute(name, String(round(bounds[name])))
     }
     this.defs.append(clone)
     return copy
@@ -860,7 +861,7 @@ export function importSvgInBrowser(markup: string, name: string, options: Import
   /* out of sight without `visibility`, which would inherit into the file and hide every shape */
   host.style.cssText = 'position:fixed;left:-100000px;top:0;opacity:0;pointer-events:none;contain:strict;'
   const shadow = host.attachShadow({ mode: 'closed' })
-  const root = document.importNode(parsed, true) as unknown as SVGSVGElement
+  const root = document.importNode(parsed, true)
   shadow.append(root)
   document.body.append(host)
   try {

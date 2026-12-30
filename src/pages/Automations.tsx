@@ -7,7 +7,6 @@ import {
   incompleteReason,
   type Automation,
   type AutomationExample,
-  type Step,
 } from '../../shared/automations'
 import { formatPostHogReading, pagePath } from '../../shared/posthogAutomation'
 import { api } from '../lib/api'
@@ -32,7 +31,7 @@ import { RoleMark } from '../components/RoleMark'
 import { Button } from '../components/ui/button'
 import { EmptyState } from '../components/ui/empty-state'
 import { IconButton } from '../components/ui/icon-button'
-import { ArrowRightIcon, GridIcon, PlusIcon } from '../components/ui/icons'
+import { ArrowRightIcon, GridIcon, MoreHorizontalIcon, PlusIcon, TrashIcon } from '../components/ui/icons'
 import { Pressable } from '../components/ui/pressable'
 import { Skeleton } from '../components/ui/skeleton'
 import { Switch } from '../components/ui/switch'
@@ -44,7 +43,6 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '../components/ui/dropdown-menu'
-import { MoreHorizontalIcon, TrashIcon } from '../components/ui/icons'
 import { DashContent, DashHeader, DashLayout, DashMain, DashTitle } from '../components/ui/dash'
 import { cn } from '@/lib/utils'
 import { useT, type Translate } from '@/lib/i18n'
@@ -104,7 +102,7 @@ export function Automations() {
             name: example.name,
             trigger: exampleTrigger(example),
             schedule: { ...example.schedule, tz },
-            steps: example.steps.map((s, i) => ({ ...s, id: `s${i + 1}`, canvasId: '' }) as Step),
+            steps: example.steps.map((s, i) => ({ ...s, id: `s${i + 1}`, canvasId: '' })),
           })
         : await api.createAutomation({
             name: 'Untitled automation',

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { Page } from 'puppeteer-core'
 import { findBrowserPath } from '../server/render/screenshot'
-import { fixtureUrl, frameBarrier, pagePerTest } from './browser'
+import { elementRect, fixtureUrl, frameBarrier, pagePerTest } from './browser'
 import { openCanvasPage, showCanvasPage, pageOpened } from './canvasPageFixture'
 import type { Canvas, Frame } from '../shared/types'
 
@@ -100,9 +100,9 @@ describe.skipIf(!findBrowserPath())('page camera and snapping', { timeout: 30_00
      menu list it at the top */
   async function copyLinkTo(selector: string, { nested = false } = {}) {
     const iframe = (await page.$('iframe[title="target"]'))!
-    const doc = (await iframe.contentFrame())!
-    const inner = await doc.$eval(selector, (el) => el.getBoundingClientRect().toJSON())
-    const outer = await iframe.evaluate((el) => el.getBoundingClientRect().toJSON())
+    const doc = await iframe.contentFrame()
+    const inner = await doc.$eval(selector, elementRect)
+    const outer = await iframe.evaluate(elementRect)
     const zoom = outer.width / 200
     await page.mouse.click(outer.x + (inner.x + 5) * zoom, outer.y + (inner.y + 5) * zoom, { button: 'right' })
     if (nested) await (await (await menuItem('Copy/Paste as')).asElement()!.toElement('div')).click()
@@ -194,7 +194,7 @@ describe.skipIf(!findBrowserPath())('page camera and snapping', { timeout: 30_00
       }
     })
     const host = (await page.waitForSelector('iframe[title="links"]'))!
-    const doc = (await host.contentFrame())!
+    const doc = await host.contentFrame()
     const point = async (selector: string) => {
       const node = (await doc.waitForSelector(selector))!
       const rect = await node.evaluate((el) => {
@@ -234,22 +234,25 @@ describe.skipIf(!findBrowserPath())('page camera and snapping', { timeout: 30_00
     await page.evaluate(
       ({ x, y }, mod) => {
         /* in the task that brings the answer, a render before the outline moves on from the first link */
-        window.addEventListener('message', function click({ data }) {
-          if (data?.type !== 'doop:hover-result' || !data.hit?.href?.endsWith('/second')) return
-          window.removeEventListener('message', click)
-          const at = {
-            bubbles: true,
-            cancelable: true,
-            isPrimary: true,
-            clientX: x,
-            clientY: y,
-            ctrlKey: mod === 'Control',
-            metaKey: mod === 'Meta',
-          }
-          const surface = document.elementFromPoint(x, y)!
-          surface.dispatchEvent(new PointerEvent('pointerdown', at))
-          surface.dispatchEvent(new PointerEvent('pointerup', at))
-        })
+        window.addEventListener(
+          'message',
+          function click({ data }: MessageEvent<{ type: string; hit?: { href?: string } }>) {
+            if (data?.type !== 'doop:hover-result' || !data.hit?.href?.endsWith('/second')) return
+            window.removeEventListener('message', click)
+            const at = {
+              bubbles: true,
+              cancelable: true,
+              isPrimary: true,
+              clientX: x,
+              clientY: y,
+              ctrlKey: mod === 'Control',
+              metaKey: mod === 'Meta',
+            }
+            const surface = document.elementFromPoint(x, y)!
+            surface.dispatchEvent(new PointerEvent('pointerdown', at))
+            surface.dispatchEvent(new PointerEvent('pointerup', at))
+          },
+        )
         /* past the hover throttle, so that the next move is asked about */
         return new Promise((resolve) => setTimeout(resolve, 50))
       },
@@ -274,7 +277,7 @@ describe.skipIf(!findBrowserPath())('page camera and snapping', { timeout: 30_00
     const target = { ...frame('target', 'second', 3000), html: '<h1 data-doop-id="h1h1h1">Research</h1>' }
     await load(canvas([source, target, frame('distant', 'second', 12000)]), '?frame=directory')
     const host = (await page.waitForSelector('iframe[title="directory"]'))!
-    const directory = (await host.contentFrame())!
+    const directory = await host.contentFrame()
     await page.waitForSelector('[data-frame-selection]')
     const point = async (selector: string) => {
       const node = (await directory.waitForSelector(selector))!
@@ -329,13 +332,13 @@ describe.skipIf(!findBrowserPath())('page camera and snapping', { timeout: 30_00
     const mod = (await page.evaluate(() => /mac/i.test(navigator.platform))) ? 'Meta' : 'Control'
     await page.evaluate(() => {
       const opened: string[] = []
-      ;(window as unknown as { opened: string[] }).opened = opened
+      window.opened = opened
       window.open = (target?: string | URL) => {
         opened.push(String(target))
         return null
       }
     })
-    const opened = () => page.evaluate(() => (window as unknown as { opened: string[] }).opened)
+    const opened = () => page.evaluate(() => window.opened)
     // hover probes are throttled to one per 40ms with no trailing probe, so each
     // arrival waits for the last one to age out, as a real pointer would
     const settle = () => new Promise((resolve) => setTimeout(resolve, 60))
@@ -343,7 +346,7 @@ describe.skipIf(!findBrowserPath())('page camera and snapping', { timeout: 30_00
     // a web address opens in a new tab and leaves the canvas where it is
     const external = await point('#external')
     await page.mouse.click(external.x, external.y)
-    await page.waitForFunction(() => (window as unknown as { opened: string[] }).opened.length > 0)
+    await page.waitForFunction(() => window.opened.length > 0)
     expect(await opened()).toEqual(['https://example.com/c/c?frame=target'])
     // a link into this canvas naming a frame that is gone reads as no link and does nothing
     await settle()
@@ -625,7 +628,8 @@ describe.skipIf(!findBrowserPath())('pages in the URL', { timeout: 30_000 }, () 
   const open = (search = '', canvas = board) => openCanvasPage(page, frames, search, canvas)
   const activePage = () =>
     page.$eval('[data-page-id]:has(button[aria-current="page"])', (row) => row.getAttribute('data-page-id'))
-  const mounted = () => page.evaluate(() => (window as unknown as { mountedFrames: () => string[] }).mountedFrames())
+  const mounted = () =>
+    page.evaluate(() => (window as typeof window & { mountedFrames: () => string[] }).mountedFrames())
   const search = () => page.evaluate(() => location.search)
   async function switchTo(pageId: string) {
     await page.locator(`[data-page-id="${pageId}"] button`).click()

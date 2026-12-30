@@ -5,36 +5,32 @@ import path from 'node:path'
 import type { Page } from 'puppeteer-core'
 import { chooseSizing } from './imageSizing'
 import { findBrowserPath } from '../server/render/screenshot'
-import { fixtureUrl, pagePerTest, screenshotPath } from './browser'
+import { elementRect, fixtureUrl, pagePerTest, screenshotPath } from './browser'
 import type { DesignToken } from '../shared/designTokens'
 import type { Frame } from '../shared/types'
 import type { ElementInfo, GeometryEdit } from '../src/lib/frameBridge'
 
-declare global {
-  interface Window {
-    skeletonSeen: boolean
-    elementPanelHarness: {
-      seed: (frame: Frame) => void
-      remote: (frame: Frame) => void
-      select: (selector: string) => void
-      selectFrame: () => void
-      deselect: () => void
-      panelOpen: () => boolean
-      openPanel: () => void
-      picked: () => string[]
-      pickAlso: (selector: string) => void
-      nudge: (dx: number, dy: number) => boolean
-      setTool: (tool: 'select' | 'hand') => void
-      setZoom: (zoom: number) => void
-      undo: () => Promise<void>
-      geometry: (selector: string, edit: GeometryEdit) => Promise<ElementInfo | null>
-      redo: () => Promise<void>
-    }
+declare const window: typeof globalThis.window & {
+  skeletonSeen: boolean
+  elementPanelHarness: {
+    tokens: (tokens: DesignToken[]) => void
+    seed: (frame: Frame) => void
+    remote: (frame: Frame) => void
+    select: (selector: string) => void
+    selectFrame: () => void
+    deselect: () => void
+    panelOpen: () => boolean
+    openPanel: () => void
+    picked: () => string[]
+    pickAlso: (selector: string) => void
+    nudge: (dx: number, dy: number) => boolean
+    setTool: (tool: 'select' | 'hand') => void
+    setZoom: (zoom: number) => void
+    undo: () => Promise<void>
+    geometry: (selector: string, edit: GeometryEdit) => Promise<ElementInfo | null>
+    redo: () => Promise<void>
   }
 }
-
-/* the harness's token call, which the Window declaration shared with other test files leaves out */
-type TokensWindow = { elementPanelHarness: { tokens: (tokens: DesignToken[]) => void } }
 
 describe.skipIf(!findBrowserPath())('element design controls', () => {
   const pages = pagePerTest()
@@ -82,12 +78,12 @@ describe.skipIf(!findBrowserPath())('element design controls', () => {
       // The delayed-font test releases this stylesheet after the panel's first read.
       if (new URL(request.url()).pathname === '/tests/fixtures/late-font.css') return
       if (new URL(request.url()).pathname === '/api/canvases/c/tokens' && request.method() === 'POST') {
-        const { tokens } = JSON.parse(request.postData()!)
+        const { tokens }: { tokens: { name: string }[] } = JSON.parse(request.postData()!)
         await request.respond({
           status: 200,
           contentType: 'application/json',
           body: JSON.stringify({
-            results: tokens.map((t: { name: string }) => ({ name: t.name, result: 'created' })),
+            results: tokens.map((t) => ({ name: t.name, result: 'created' })),
             tokens,
           }),
         })
@@ -125,7 +121,7 @@ describe.skipIf(!findBrowserPath())('element design controls', () => {
       </body></html>`,
     }
     await page.evaluate((frame) => window.elementPanelHarness.seed(frame), saved)
-    const iframe = (await (await page.waitForSelector('iframe'))!.contentFrame())!
+    const iframe = await (await page.waitForSelector('iframe'))!.contentFrame()
     await iframe.waitForSelector('#text')
     await page.evaluate(() => window.elementPanelHarness.select('#text'))
     await page.waitForSelector('select[aria-label="Font family"]')
@@ -150,14 +146,14 @@ describe.skipIf(!findBrowserPath())('element design controls', () => {
     await page.reload()
     await page.waitForFunction(() => !!window.elementPanelHarness)
     await page.evaluate((frame) => window.elementPanelHarness.seed(frame), saved)
-    const iframe = (await (await page.waitForSelector('iframe'))!.contentFrame())!
+    const iframe = await (await page.waitForSelector('iframe'))!.contentFrame()
     await iframe.waitForFunction(() => document.querySelector<HTMLElement>('#text')?.style.textAlign === 'center')
   })
 
   it('edits fonts and alignment through the sandbox, persists them, and supports undo and RTL', async () => {
     const selector = 'select[aria-label="Font family"]'
-    const frame = (await (await page.$('iframe'))!.contentFrame())!
-    const initial = await page.$eval(selector, (el) => (el as HTMLSelectElement).value)
+    const frame = await (await page.$('iframe'))!.contentFrame()
+    const initial = await page.$eval(selector, (el) => el.value)
     expect(initial).toBe('"Editorial Face", serif')
     expect(
       await page.$$eval(
@@ -183,8 +179,7 @@ describe.skipIf(!findBrowserPath())('element design controls', () => {
 
     const displayFace = await page.$eval(
       selector,
-      (el) =>
-        Array.from((el as HTMLSelectElement).options).find((option) => option.textContent === 'Display Face')!.value,
+      (el) => Array.from(el.options).find((option) => option.textContent === 'Display Face')!.value,
     )
     await page.select(selector, displayFace)
     await frame.waitForFunction(() =>
@@ -205,7 +200,7 @@ describe.skipIf(!findBrowserPath())('element design controls', () => {
     await page.evaluate(() => window.elementPanelHarness.select('#rtl'))
     await page.waitForSelector('[aria-label="Align right"][data-state="on"]')
     await page.waitForFunction(() => !document.querySelector('[aria-busy]'))
-    expect(await page.$eval(selector, (el) => (el as HTMLSelectElement).value)).toBe(initial)
+    expect(await page.$eval(selector, (el) => el.value)).toBe(initial)
     await page.evaluate(() => window.elementPanelHarness.select('#rtl-end'))
     await page.waitForSelector('[aria-label="Align left"][data-state="on"]')
     await page.waitForFunction(() => !document.querySelector('[aria-busy]'))
@@ -227,7 +222,7 @@ describe.skipIf(!findBrowserPath())('element design controls', () => {
       </body></html>`,
     }
     await page.evaluate((frame) => window.elementPanelHarness.seed(frame), saved)
-    const frame = (await (await page.$('iframe'))!.contentFrame())!
+    const frame = await (await page.$('iframe'))!.contentFrame()
     await frame.waitForSelector('#late-text')
     await page.evaluate(() => window.elementPanelHarness.select('#late-text'))
     await page.waitForFunction(
@@ -268,7 +263,7 @@ describe.skipIf(!findBrowserPath())('element design controls', () => {
     const fixture = String(++seedId)
     saved = { ...saved, html: html.replace('<body', `<body data-panel-fixture="${fixture}"`) }
     await page.evaluate((value) => window.elementPanelHarness.seed(value), saved)
-    const frame = (await (await page.waitForSelector('iframe'))!.contentFrame())!
+    const frame = await (await page.waitForSelector('iframe'))!.contentFrame()
     await frame.waitForFunction((fixture) => document.body.dataset.panelFixture === fixture, {}, fixture)
     await frame.waitForSelector(selector)
     await selectLayer(selector)
@@ -318,9 +313,7 @@ describe.skipIf(!findBrowserPath())('element design controls', () => {
         expect(placement.top).toBeGreaterThanOrEqual(12)
         expect(placement.bottom).toBeLessThanOrEqual(888)
         expect(await page.$('[aria-label="Image URL"]')).toBeNull()
-        expect(await page.$eval('[aria-label="Upload image"] img', (el) => (el as HTMLImageElement).src)).toBe(
-          originalUrl,
-        )
+        expect(await page.$eval('[aria-label="Upload image"] img', (el) => el.src)).toBe(originalUrl)
         await expect
           .poll(
             async () => {
@@ -510,7 +503,7 @@ describe.skipIf(!findBrowserPath())('element design controls', () => {
       }
     } finally {
       await frame.evaluate(() => {
-        delete (document.querySelector('#photo') as unknown as { computedStyleMap?: unknown }).computedStyleMap
+        delete (document.querySelector('#photo') as { computedStyleMap?: unknown }).computedStyleMap
       })
     }
   })
@@ -590,7 +583,7 @@ describe.skipIf(!findBrowserPath())('element design controls', () => {
       '#box',
     )
     await page.evaluate(() =>
-      (window as unknown as TokensWindow).elementPanelHarness.tokens([
+      window.elementPanelHarness.tokens([
         { name: '--brand', type: 'color', value: '#ef446c', order: 0, updatedAt: 0, updatedBy: 'Tester' },
       ]),
     )
@@ -797,7 +790,7 @@ describe.skipIf(!findBrowserPath())('element design controls', () => {
     </style></head><body><div id="parent"><div id="box">Move me</div><div id="sibling" data-doop-locked>Sibling</div></div><span id="inline">Inline text</span><canvas id="canvas" width="20" height="20"></canvas></body></html>`,
       '#box',
     )
-    const sibling = await frame.$eval('#sibling', (el) => el.getBoundingClientRect().toJSON())
+    const sibling = await frame.$eval('#sibling', elementRect)
     const originalTransform = await frame.$eval('#box', (el) => getComputedStyle(el).transform)
     const before = await frame.$eval('#box', (el) => (el as HTMLElement).style.translate)
     await number('X position', 40)
@@ -840,7 +833,7 @@ describe.skipIf(!findBrowserPath())('element design controls', () => {
         fraction,
       )
     }
-    expect(await frame.$eval('#sibling', (el) => el.getBoundingClientRect().toJSON())).toEqual(sibling)
+    expect(await frame.$eval('#sibling', elementRect)).toEqual(sibling)
     expect(await frame.$eval('#box', (el) => getComputedStyle(el).position)).toBe('static')
     await number('Rotation', 45)
     await frame.waitForFunction(() => getComputedStyle(document.querySelector('#box')!).rotate === '25deg')
@@ -1104,7 +1097,7 @@ describe.skipIf(!findBrowserPath())('element design controls', () => {
       </body></html>`,
     }
     await page.evaluate((frame) => window.elementPanelHarness.seed(frame), saved)
-    const frame = (await (await page.$('iframe'))!.contentFrame())!
+    const frame = await (await page.$('iframe'))!.contentFrame()
     await frame.waitForFunction((seed) => document.body.dataset.seed === seed, {}, seed)
     await frame.waitForFunction(() => Array.from(document.images).every((image) => image.complete))
     await page.evaluate(() => window.elementPanelHarness.select('#scrub'))
@@ -1273,7 +1266,7 @@ describe.skipIf(!findBrowserPath())('element design controls', () => {
         if (!waiting || ms || typeof handler !== 'function' || !html.includes('rotate: 10deg'))
           return setTimer(handler, ms, ...rest)
         return setTimer(() => {
-          handler()
+          ;(handler as (...args: unknown[]) => void)(...rest)
           if (!waiting) return
           waiting = false
           void window.elementPanelHarness.geometry('#scrub', { kind: 'rotate', value: 20 })
@@ -1377,7 +1370,7 @@ describe.skipIf(!findBrowserPath())('element design controls', () => {
     )
     await page.evaluate(() => {
       const meta = { updatedAt: 0, updatedBy: 'Tester' }
-      ;(window as unknown as TokensWindow).elementPanelHarness.tokens([
+      window.elementPanelHarness.tokens([
         { ...meta, name: '--text-base', type: 'fontSize', value: 'var(--size)', order: 0 },
         { ...meta, name: '--size', type: 'fontSize', value: '14px', themes: { dark: '1rem' }, order: 1 },
         { ...meta, name: '--ink', type: 'color', value: '#123456', themes: { dark: '#abcdef' }, order: 2 },
@@ -1399,7 +1392,7 @@ describe.skipIf(!findBrowserPath())('element design controls', () => {
         '<div id="scrub" style="width:120px">Scrub me</div><p id="bound" style="font-size:var(--size-lg)">Big</p>',
     })
     await page.evaluate(() =>
-      (window as unknown as TokensWindow).elementPanelHarness.tokens([
+      window.elementPanelHarness.tokens([
         { name: '--size-lg', type: 'fontSize', value: '18px', order: 0, updatedAt: 0, updatedBy: 'Tester' },
         { name: '--size-xl', type: 'fontSize', value: '24px', order: 1, updatedAt: 0, updatedBy: 'Tester' },
       ]),
@@ -1476,7 +1469,7 @@ describe.skipIf(!findBrowserPath())('element design controls', () => {
       target: '<div id="scrub" style="width:120px">Scrub me</div><p id="bound">Big</p>',
     })
     await page.evaluate(() =>
-      (window as unknown as TokensWindow).elementPanelHarness.tokens([
+      window.elementPanelHarness.tokens([
         { name: '--font-display', type: 'fontFamily', value: 'Georgia, serif', order: 0, updatedAt: 0, updatedBy: 'T' },
       ]),
     )
@@ -1980,7 +1973,7 @@ describe.skipIf(!findBrowserPath())('element design controls', () => {
     })
     await page.evaluate(() => window.elementPanelHarness.select('#second'))
     await page.waitForFunction(() => document.body.textContent?.includes('Reading the element'))
-    await frame.evaluate(() => (window as unknown as { restoreStyles: () => void }).restoreStyles())
+    await frame.evaluate(() => (window as typeof window & { restoreStyles: () => void }).restoreStyles())
     // the frame's own unread throws are this test's doing, not the panel's
     for (let i = errors.length - 1; i >= 0; i--)
       if (errors[i]!.includes('styles held by the grace test')) errors.splice(i, 1)
@@ -2038,12 +2031,7 @@ describe.skipIf(!findBrowserPath())('element design controls', () => {
     await page.click('[data-slot="popover-content"] button[aria-label="Create a token from this value"]')
     const name = await page.waitForSelector('[data-slot="popover-content"] input[aria-label="New token name"]')
     /* the field's value is what the token is made from, and it can be edited first */
-    expect(
-      await page.$eval(
-        '[data-slot="popover-content"] input[aria-label="Value"]',
-        (el) => (el as HTMLInputElement).value,
-      ),
-    ).toBe('3px')
+    expect(await page.$eval('[data-slot="popover-content"] input[aria-label="Value"]', (el) => el.value)).toBe('3px')
     /* the name comes prefilled (radius-1); replace it */
     await name!.click({ count: 3 })
     await name!.type('card')

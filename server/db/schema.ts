@@ -11,6 +11,7 @@ import {
   index,
   uniqueIndex,
   primaryKey,
+  foreignKey,
   jsonb,
   customType,
 } from 'drizzle-orm/pg-core'
@@ -369,6 +370,8 @@ export const frames = pgTable(
     approval: jsonb('approval').$type<FrameApproval>(),
     /** Trust the outline and component_refs only when outline_at matches updated_at. */
     outlineAt: bigint('outline_at', { mode: 'number' }),
+    /** Only ID-based placements at this version can rule out a component after names change. */
+    placementsAt: bigint('placements_at', { mode: 'number' }),
     htmlLength: integer('html_length'),
     colors: jsonb('colors').$type<string[]>(),
     fonts: jsonb('fonts').$type<string[]>(),
@@ -389,7 +392,10 @@ export const componentRefs = pgTable(
     componentId: text('component_id').notNull(),
     placed: integer('placed').notNull(),
   },
-  (t) => [primaryKey({ columns: [t.frameId, t.componentId] })],
+  (t) => [
+    primaryKey({ columns: [t.frameId, t.componentId] }),
+    index('component_refs_component_idx').on(t.componentId, t.frameId),
+  ],
 )
 
 /** Snapshots describe the design before a burst of edits. Attribution belongs to that earlier state. */
@@ -563,33 +569,6 @@ export const tasks = pgTable(
       .on(t.canvasId)
       .where(sql`${t.endedAt} is null`),
   ],
-)
-
-export const feedback = pgTable(
-  'feedback',
-  {
-    id: text('id').primaryKey(),
-    taskId: text('task_id').notNull(),
-    canvasId: text('canvas_id').notNull(),
-    agentName: text('agent_name').notNull(),
-    targetAgent: text('target_agent'),
-    fromName: text('from_name').notNull(),
-    fromUserId: text('from_user_id'),
-    text: text('text').notNull(),
-    at: bigint('at', { mode: 'number' }).notNull(),
-    deliveredAt: bigint('delivered_at', { mode: 'number' }),
-    claimedBy: text('claimed_by'),
-    /** A name cannot distinguish a resident from an outside agent. Legacy claims may have no flag. */
-    claimedByResident: boolean('claimed_by_resident'),
-    completedAt: bigint('completed_at', { mode: 'number' }),
-    failedAt: bigint('failed_at', { mode: 'number' }),
-    failureReason: text('failure_reason'),
-    /** Preserve the task's runner selection at the time of feedback. */
-    runner: text('runner'),
-    reply: text('reply'),
-    ranOn: text('ran_on'),
-  },
-  (t) => [index('feedback_canvas_idx').on(t.canvasId, t.at)],
 )
 
 export const comments = pgTable(
@@ -770,7 +749,8 @@ export const guidelines = pgTable(
   (t) => [primaryKey({ columns: [t.canvasId, t.name] })],
 )
 
-/** Canvas copies preserve component IDs so existing instance markers still resolve. */
+/** Canvas copies preserve component IDs so existing instance markers still resolve. An actor canvas's rows have no
+ *  content (template, CSS, head, props, slots, code), which only its actor keeps. */
 export const components = pgTable(
   'components',
   {
@@ -800,6 +780,22 @@ export const components = pgTable(
     updatedBy: text('updated_by').notNull(),
   },
   (t) => [primaryKey({ columns: [t.canvasId, t.id] })],
+)
+
+export const componentDependencies = pgTable(
+  'component_dependencies',
+  {
+    canvasId: text('canvas_id').notNull(),
+    parentId: text('parent_id').notNull(),
+    reference: text('reference').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.canvasId, t.parentId, t.reference] }),
+    index('component_dependencies_reference_idx').on(t.canvasId, t.reference),
+    foreignKey({ columns: [t.canvasId, t.parentId], foreignColumns: [components.canvasId, components.id] }).onDelete(
+      'cascade',
+    ),
+  ],
 )
 
 /** Immutable snapshots let stale edits merge against the revision the editor saw. */
@@ -906,28 +902,8 @@ export const decisions = pgTable(
     fromName: text('from_name').notNull(),
     agentName: text('agent_name'),
     at: bigint('at', { mode: 'number' }).notNull(),
-    distilledAt: bigint('distilled_at', { mode: 'number' }),
   },
   (t) => [index('decisions_canvas_idx').on(t.canvasId)],
-)
-
-export const memoryProposals = pgTable(
-  'memory_proposals',
-  {
-    id: text('id').primaryKey(),
-    canvasId: text('canvas_id').notNull(),
-    guideName: text('guide_name').notNull(),
-    guideTitle: text('guide_title'),
-    rule: text('rule').notNull(),
-    rationale: text('rationale').notNull(),
-    /** comma-joined decision ids */
-    basedOn: text('based_on').notNull(),
-    at: bigint('at', { mode: 'number' }).notNull(),
-    status: text('status').notNull(),
-    resolvedBy: text('resolved_by'),
-    resolvedAt: bigint('resolved_at', { mode: 'number' }),
-  },
-  (t) => [index('memory_proposals_canvas_idx').on(t.canvasId)],
 )
 
 export const activity = pgTable(

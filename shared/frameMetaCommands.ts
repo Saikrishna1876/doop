@@ -16,12 +16,12 @@ import {
   applyWrite,
   checkCommandObject,
   InvalidCommandError,
-  isRecord,
   type ElementRefusal,
   type FrameCommandOutcome,
   type FrameCommandStore,
   type FrameFields,
 } from './frameCommands.ts'
+import { isRecord } from './isRecord.ts'
 import {
   annotatedFields,
   checkFrameMetaPatch,
@@ -159,7 +159,7 @@ type FrameCommandRefusal =
   | { kind: 'conflict'; updatedAt: number }
   | { kind: 'inline'; found: InlineData[] }
   | { kind: 'ambiguous'; count: number }
-  | { kind: 'not_found' }
+  | { kind: 'not_found'; excerpt?: string }
   | { kind: 'supplied' }
   | { kind: 'element'; left: ElementRefusal }
   | { kind: 'streaming' }
@@ -176,6 +176,7 @@ export function refusalOf(outcome: Exclude<FrameCommandOutcome | FrameMetaOutcom
   if ('missing' in outcome) return { kind: 'missing' }
   if ('element' in outcome) return { kind: 'element', left: outcome.element }
   const { problem } = outcome
+  if (problem.problem === 'not_found' && problem.excerpt) return { kind: 'not_found', excerpt: problem.excerpt }
   return problem.problem === 'ambiguous' ? { kind: 'ambiguous', count: problem.count } : { kind: problem.problem }
 }
 

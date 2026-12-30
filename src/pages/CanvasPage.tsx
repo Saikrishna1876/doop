@@ -9,7 +9,7 @@ import { useCanvasVisit } from '../components/canvas/useCanvasVisit'
 import { usePropertiesSlot } from '../components/canvas/usePropertiesSlot'
 import { useViewMenu } from '../components/canvas/useViewMenu'
 import { CardFailureNotices } from '../components/CardFailureNotices'
-import { LayersRailToggle } from '../components/LayersPanel'
+import { LayersRailToggle } from '../components/layers/LayersRailToggle'
 import { MobileGuestSheet } from '../components/MobileGuestSheet'
 import { NoticeToast } from '../components/NoticeToast'
 import { Stage } from '../components/Stage'
@@ -21,7 +21,7 @@ import { useCanvasClipboard } from '../hooks/use-canvas-clipboard'
 import { useCanvasDrop } from '../hooks/use-canvas-drop'
 import { useCanvasKeyboard } from '../hooks/use-canvas-keyboard'
 import { readCanvasLayout, subscribeCanvasLayout, useCanvasLayout } from '../hooks/use-mobile'
-import { hasIncoming, pasteFilesCentered, splitIncoming } from '../lib/frameClipboard'
+import { fileImportError, hasIncoming, pasteFilesCentered, splitIncoming } from '../lib/frameClipboard'
 import { createCenteredFrame } from '../lib/framePlacement'
 import { t as translate, useT } from '../lib/i18n'
 import { navigate } from '../lib/navigate'
@@ -149,8 +149,8 @@ export function CanvasPage({
   function placeFiles(files: File[]) {
     const incoming = splitIncoming(files)
     if (!hasIncoming(incoming)) return
-    pasteFilesCentered(canvasId, incoming).catch((err: Error) => {
-      showToast(translate('canvas.pasteImageFailed', { error: err.message }))
+    pasteFilesCentered(canvasId, incoming).catch((err: unknown) => {
+      showToast(translate('canvas.pasteImageFailed', { error: fileImportError(err) }))
       noteEditFailed('Couldn’t place the files', { error: err, canvasId, shown: true })
     })
   }

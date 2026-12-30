@@ -30,7 +30,7 @@ import {
   splice,
   stampParts,
   tableScaffold,
-  useMarkup,
+  instanceMarkup,
   withDetachedCss,
 } from './componentEngine.ts'
 import {
@@ -55,7 +55,8 @@ import { withIdStream } from './elementId.ts'
 import { firstBlock } from './htmlBlocks.ts'
 import { bodySlots, placeInHead } from './htmlSlots.ts'
 import { resolveElement } from './elementIds.ts'
-import { InvalidCommandError, isRecord, type FrameFields, type NewFrameFields } from './frameCommands.ts'
+import { InvalidCommandError, type FrameFields, type NewFrameFields } from './frameCommands.ts'
+import { isRecord } from './isRecord.ts'
 import { blankComponent, bumpRevision, contextFor, withinRevision, type FrameWriteStore } from './framePipeline.ts'
 import type { Frame } from './types.ts'
 import { DOOP_ATTR } from './doopAttrs.ts'
@@ -209,8 +210,12 @@ const NAMES_COMPONENT = /swap|doop-use/i
  *  (shared/components.ts `findComponent`).
  *  @public */
 export function referenceCounts(text: string, defs: readonly ComponentDef[]): Map<string, number> {
+  return resolveReferences(referenceNames(text), defs)
+}
+
+function resolveReferences(refs: Iterable<[string, number]>, defs: readonly ComponentDef[]) {
   const counts = new Map<string, number>()
-  for (const [ref, count] of referenceNames(text)) {
+  for (const [ref, count] of refs) {
     const def = findComponent(defs, ref)
     if (def) counts.set(def.id, (counts.get(def.id) ?? 0) + count)
   }
@@ -239,15 +244,11 @@ function collectNames(text: string, add: (ref: string) => void) {
 
 /** The overrides of each reference in a text that `mentions` finds something in, by part, and as
  *  written: `parts` is null for ones that are not JSON. */
-function eachOverrides(
-  text: string,
-  mentions: RegExp,
-  visit: (parts: InstanceOverrides['parts'] | null, written: string) => void,
-) {
+function eachOverrides(text: string, mentions: RegExp, visit: (parts: unknown, written: string) => void) {
   for (const match of text.matchAll(USE_OVERRIDES)) {
     const written = match[1] ?? match[2] ?? ''
     if (!mentions.test(written)) continue
-    let parts: InstanceOverrides['parts'] | null = null
+    let parts: unknown = null
     try {
       parts = JSON.parse(
         written
@@ -262,11 +263,13 @@ function eachOverrides(
   }
 }
 
-function eachPart(parts: InstanceOverrides['parts'] | null, visit: (part: PartOverride) => void) {
-  for (const part of Object.values(parts ?? {})) {
-    if (!part) continue
-    visit(part)
-    eachPart(part.use?.parts, visit)
+function eachPart(parts: unknown, visit: (part: Record<string, unknown>, props: unknown) => void) {
+  if (!isRecord(parts)) return
+  for (const part of Object.values(parts)) {
+    if (!isRecord(part)) continue
+    const use = isRecord(part.use) ? part.use : undefined
+    visit(part, use?.props)
+    if (use) eachPart(use.parts, visit)
   }
 }
 
@@ -285,10 +288,15 @@ export function referenceStyles(text: string): { declarations: string[]; markup:
   for (const [opening] of text.matchAll(USE_OPENING))
     for (const [, color] of opening.matchAll(COLOR_ATTRIBUTE)) declarations.push(`color:${color}`)
   eachOverrides(text, NAMES_STYLE, (parts) =>
-    eachPart(parts, (part) => {
-      for (const [name, value] of Object.entries(part.style ?? {})) if (value) declarations.push(`${name}:${value}`)
-      for (const value of Object.values(part.use?.props ?? {}))
-        if (COLOR.test(value)) declarations.push(`color:${value}`)
+    eachPart(parts, (part, props) => {
+      if (isRecord(part.style)) {
+        for (const [name, value] of Object.entries(part.style))
+          if (typeof value === 'string' && value) declarations.push(`${name}:${value}`)
+      }
+      if (isRecord(props)) {
+        for (const value of Object.values(props))
+          if (typeof value === 'string' && COLOR.test(value)) declarations.push(`color:${value}`)
+      }
       for (const content of [part.html, part.slot]) if (typeof content === 'string') markup.push(content)
     }),
   )
@@ -299,8 +307,12 @@ export function referenceStyles(text: string): { declarations: string[]; markup:
  * Count only instances placed by the frame. Template dependencies change with the component and belong in
  * nestingOf.
  */
-export function placedCounts(text: string, defs: readonly ComponentDef[]): Map<string, number> {
-  const counts = referenceCounts(text, defs)
+export function placedCounts(
+  text: string,
+  defs: readonly ComponentDef[],
+  refs = referenceNames(text),
+): Map<string, number> {
+  const counts = resolveReferences(refs, defs)
   const written = instanceTags(text)
   if (!written.length) return counts
   const shown = new Map(defs.map((def) => [def.id, def]))
@@ -361,11 +373,23 @@ export function componentsNesting(defs: readonly ComponentDef[], id: string): Se
   return nestingOf(defs).above(id)
 }
 
-export function nestingOf(defs: readonly ComponentDef[]) {
+export function nestingOf(
+  defs: readonly ComponentDef[],
+  references?: (def: ComponentDef) => readonly string[] | undefined,
+) {
   // Build from this command's definitions. A rollback or replacement
   // never leaves an actor with a cached edge to a speculative component.
   const graph = new DependencyIndex()
-  for (const def of defs) graph.replace(def.id, String(def.rev), referenceCounts(def.template, defs))
+  for (const def of defs) {
+    const names = references?.(def)
+    const edges = names
+      ? resolveReferences(
+          names.map((name) => [name, 1]),
+          defs,
+        )
+      : referenceCounts(def.template, defs)
+    graph.replace(def.id, String(def.rev), edges)
+  }
   return {
     directlyAbove: (id: string): readonly string[] => [...(graph.consumers(id)?.keys() ?? [])],
     above: (id: string) => above(graph, id),
@@ -527,12 +551,8 @@ function findElement(doc: Tree.Document, element: string): Element | undefined {
 }
 
 function withinInstance(el: Element): boolean {
-  for (
-    let node: Tree.ParentNode | null = el.parentNode;
-    node && isElement(node as Element);
-    node = (node as Element).parentNode
-  ) {
-    if (attrOf(node as Element, DOOP_ATTR.instance) !== undefined) return true
+  for (let node: Tree.ParentNode | null = el.parentNode; node && isElement(node); node = node.parentNode) {
+    if (attrOf(node, DOOP_ATTR.instance) !== undefined) return true
   }
   return false
 }
@@ -1079,7 +1099,7 @@ export function restoreComponentIn(store: ComponentCommandStore, ref: string): R
   }
   if (active.communityOrigin && communityCopy(store.components(), active.communityOrigin)) delete active.communityOrigin
   store.saveComponent(active)
-  let main: RestoreResult['main'] = 'none'
+  let main: RestoreResult['main']
   if (active.source?.library) main = 'none'
   else if (home !== undefined && homeHtml !== undefined) {
     /* Write the current frame to reconcile the surviving main with its definition. */
@@ -1106,9 +1126,9 @@ export interface InsertInput {
   position?: InstancePosition
 }
 
-function useFor(def: ComponentDef, props: Record<string, string> | undefined, instanceId = ''): string {
+function instanceFor(def: ComponentDef, props: Record<string, string> | undefined, instanceId = ''): string {
   const state = { instanceId, componentId: def.id, rev: renderRevOf(def), overrides: props ? { props } : {} }
-  return useMarkup(def.name, state, def, undefined)
+  return instanceMarkup(def.name, state, def, undefined)
 }
 
 export function insertInstanceIn(
@@ -1117,7 +1137,7 @@ export function insertInstanceIn(
 ): { frame: Frame; instanceId: string } {
   const def = requireComponent(store, input.component)
   const frame = requireFrame(store, input.frameId)
-  const markup = useFor(def, input.props)
+  const markup = instanceFor(def, input.props)
   const position = input.position ?? 'append'
   const html = insertAt(frame.html, markup, input.target, position)
   const before = new Set(instanceIds(frame.html))

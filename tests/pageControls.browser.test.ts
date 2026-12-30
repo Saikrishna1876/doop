@@ -4,6 +4,8 @@ import { findBrowserPath } from '../server/render/screenshot'
 import { pagePerTest, serveBuilt, type BuiltServer, screenshotPath } from './browser'
 import { freePort, startServer, type Server } from './harness'
 
+declare const window: typeof globalThis.window & { prevented: boolean[] }
+
 describe.skipIf(!findBrowserPath())('page list controls and keyboard history', () => {
   let web: BuiltServer
   let server: Server
@@ -42,7 +44,7 @@ describe.skipIf(!findBrowserPath())('page list controls and keyboard history', (
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ role: null, intent: null }),
       })
-      const canvas = await (
+      const canvas: { id: string } = await (
         await fetch('/api/canvases', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -273,7 +275,7 @@ describe.skipIf(!findBrowserPath())('page list controls and keyboard history', (
     )
     const destination = await page.$eval(
       '[data-page-id] > button:first-of-type:not([aria-current="page"])',
-      (button) => button.textContent!,
+      (button) => button.textContent,
     )
     await page.click('button[aria-label="New frame"]')
     await page.waitForSelector('iframe[data-doop-frame]')
@@ -321,16 +323,16 @@ describe.skipIf(!findBrowserPath())('page list controls and keyboard history', (
     const url = page.url()
     await page.evaluate(() => {
       window.addEventListener('keydown', (e) => {
-        if (e.key === 'Backspace') (window as unknown as { prevented: boolean[] }).prevented.push(e.defaultPrevented)
+        if (e.key === 'Backspace') window.prevented.push(e.defaultPrevented)
       })
-      ;(window as unknown as { prevented: boolean[] }).prevented = []
+      window.prevented = []
     })
     /* nothing selected: the key does nothing, and the browser never sees an
        unhandled Backspace (some engines take one as "back") */
     await page.keyboard.press('Backspace')
     expect(await page.$$('iframe[data-doop-frame]')).toHaveLength(before)
     expect(page.url()).toBe(url)
-    expect(await page.evaluate(() => (window as unknown as { prevented: boolean[] }).prevented)).toEqual([true])
+    expect(await page.evaluate(() => window.prevented)).toEqual([true])
     /* a selected frame goes */
     await page.click('button[aria-label="New frame"]')
     // Selection and paged HTML can arrive in either order. Wait for both
@@ -345,6 +347,6 @@ describe.skipIf(!findBrowserPath())('page list controls and keyboard history', (
     expect((await deleted).ok()).toBe(true)
     await page.waitForFunction((n) => document.querySelectorAll('iframe[data-doop-frame]').length === n, {}, before)
     expect(page.url()).toBe(url)
-    expect(await page.evaluate(() => (window as unknown as { prevented: boolean[] }).prevented)).toEqual([true, true])
+    expect(await page.evaluate(() => window.prevented)).toEqual([true, true])
   }, 20_000)
 })

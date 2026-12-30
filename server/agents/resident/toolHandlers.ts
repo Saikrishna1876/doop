@@ -4,7 +4,7 @@ import { store } from '../../canvas/store.ts'
 import { layerExport } from '../../render/layerExport.ts'
 import { fontsForCanvas } from '../../assets/fonts.ts'
 import { describeLibrary, MAX_FONT_BYTES } from '../../../shared/fonts.ts'
-import { addCanvasFont, uploadedFontResult } from '../../assets/canvasFontUpload.ts'
+import { addCanvasFont, checkCanvasFont, uploadedFontResult } from '../../assets/canvasFontUpload.ts'
 import type { Frame } from '../../../shared/types.ts'
 import { rendersOnRead } from '../../canvas/frames/frameHtml.ts'
 import { inspectFrameInstances } from '../../canvas/frames/frameRead.ts'
@@ -21,6 +21,7 @@ import * as imageGen from '../imageGen.ts'
 import * as assets from '../../assets/assets.ts'
 import { imagesForFrames, isStandaloneImage } from '../../assets/assets.ts'
 import { frameListParameters, listResidentFrames } from '../residentFrames.ts'
+import { type frameHtmlParameters, hasHtmlRange, htmlPortion, INSPECTION_CONFLICT } from '../frameHtmlRead.ts'
 import * as backgrounds from '../../assets/backgrounds.ts'
 import { viewWebsite } from '../website.ts'
 import { createImportedWebpageFrame, findImportedWebpageFrame } from '../../imports/webpageImport.ts'
@@ -80,8 +81,6 @@ import {
 } from './frameHtml.ts'
 import { canReadCanvas, canEditCanvas, readerOf, FRAME_NOT_READABLE } from './toolAccess.ts'
 import { frameImageBlocks, previewImageBlocks } from './images.ts'
-
-const MAX_HTML_READ_CHARS = 30_000
 
 /* enough for a hero plus a retry or two; a run that wants more is looping */
 const MAX_IMAGES_PER_RUN = 4
@@ -210,8 +209,9 @@ export async function runResidentTool(
         const f = readableFrame(input.frame_id)
         if (!f) return fail(FRAME_NOT_READABLE)
         if (htmlMissing(f)) return fail('frame HTML is unavailable; retry after the frame reloads')
-        const raw = block.input as { query?: string; offset?: number; limit?: number; inspect_instances?: unknown }
+        const raw = block.input as z.infer<typeof frameHtmlParameters>
         if (raw.inspect_instances !== undefined) {
+          if (hasHtmlRange(raw)) return fail(INSPECTION_CONFLICT)
           const read = await inspectFrameInstances(f, raw.inspect_instances)
           return read.error ? fail(read.error) : ok(JSON.stringify(read))
         }
@@ -219,39 +219,24 @@ export async function runResidentTool(
         /* instances read as <doop-use>: a long way down from their full markup */
         const { version, html: source } = await readDesign(f)
         const state = `Status: ${status}\nVersion: ${version}`
-        const query = String(raw.query || '').trim()
-        const limit = Math.max(1000, Math.min(Number(raw.limit) || 20_000, MAX_HTML_READ_CHARS))
-        if (query) {
-          const haystack = source.toLowerCase()
-          const needle = query.toLowerCase()
-          const matches: number[] = []
-          let cursor = 0
-          while (matches.length < 5) {
-            const index = haystack.indexOf(needle, cursor)
-            if (index < 0) break
-            matches.push(index)
-            cursor = index + Math.max(needle.length, 1)
-          }
-          if (matches.length === 0) {
-            /* the search worked and found nothing: the model reads it as an
-               error and looks elsewhere, but it is not a failure to report */
-            runState.signals?.searchMisses.add(block.id)
-            return fail(`query not found in frame HTML: ${query}`)
-          }
-          const perMatch = Math.max(1000, Math.floor(limit / matches.length))
-          const snippets = matches.map((index, match) => {
-            const start = Math.max(0, index - Math.floor(perMatch / 2))
-            const end = Math.min(source.length, start + perMatch)
-            return `--- match ${match + 1} at ${index}, chars ${start}-${end} ---\n${source.slice(start, end)}`
-          })
+        const part = htmlPortion(source, raw)
+        if (part.error !== undefined) return fail(part.error)
+        if (part.matches) {
+          const { matches, next_offset } = part
+          if (matches.length === 0) return fail(`query not found in frame HTML: ${raw.query}`)
+          const snippets = matches.map(
+            ({ index, offset, html }, match) =>
+              `--- match ${match + 1} at ${index}, chars ${offset}-${offset + html.length} ---\n${html}`,
+          )
+          const more = next_offset === null ? '' : ` Repeat the query with offset=${next_offset} for more.`
           return ok(
-            `Frame HTML: ${source.length} characters; ${matches.length} match(es) for "${query}".\n${state}\n${snippets.join('\n')}`,
+            `Frame HTML: ${source.length} characters; ${matches.length} match(es) for "${raw.query}".${more}\n${state}\n${snippets.join('\n')}`,
           )
         }
-        const offset = Math.max(0, Math.min(Number(raw.offset) || 0, source.length))
-        const end = Math.min(source.length, offset + limit)
+        const { offset, html } = part
+        const end = offset + html.length
         return ok(
-          `Frame HTML: ${source.length} characters. Returning chars ${offset}-${end}.${end < source.length ? ` Continue with offset=${end}, or use query for a targeted snippet.` : ''}\n${state}\n\n${source.slice(offset, end)}`,
+          `Frame HTML: ${source.length} characters. Returning chars ${offset}-${end}.${end < source.length ? ` Continue with offset=${end}, or use query for a targeted snippet.` : ''}\n${state}\n\n${html}`,
         )
       }
       case 'edit_frame_html': {
@@ -276,9 +261,7 @@ export async function runResidentTool(
         if (!edited.ok) {
           if ('missing' in edited) return fail('frame not found on this canvas')
           if ('unbalanced' in edited) return fail(unbalancedProblem(edited.unbalanced, 'old_str', 'new_str'))
-          return fail(
-            'inline' in edited ? edited.inline : frameEditProblem(edited.problem, 'old_str', 'get_frame_html'),
-          )
+          return fail('inline' in edited ? edited.inline : frameEditProblem(edited.problem, find, 'get_frame_html'))
         }
         noteFrameChange(runState, input.frame_id)
         const notes = componentWriteNotes(store.getFrame(input.frame_id)!)
@@ -367,11 +350,12 @@ export async function runResidentTool(
         )
       }
       case 'upload_font': {
-        const raw = block.input as { source_url?: unknown; file_name?: unknown }
+        const raw = block.input as { source_url?: unknown; file_name?: unknown; family?: unknown }
         if (typeof raw.source_url !== 'string' || !raw.source_url)
           return fail('source_url must be the public URL of a font file')
         /* the library the font joins is the asker's to change: a run nobody asked for adds none */
         if (!runState.requesterId) return fail('fonts are added for the person who asked; this run has none')
+        if (typeof raw.family === 'string') await checkCanvasFont(canvasId, runState.requesterId, raw.family.trim())
         const buf = await assets.fetchRemote(raw.source_url, MAX_FONT_BYTES)
         const name =
           typeof raw.file_name === 'string' && raw.file_name
@@ -683,14 +667,6 @@ export async function runResidentTool(
         /* "mark this ready for dev" is the whole job: a design edit after it would undo the sign-off */
         runState.arrangeWrites += 1
         return ok(`moved to ${result.status.name} for ${name}`)
-      }
-      case 'mark_correction': {
-        if (!runState.signals) return fail('Correction reporting is disabled')
-        const n = (block.input as { feedback?: unknown } | null)?.feedback
-        if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > runState.signals.feedbackCount)
-          return fail('feedback must be the number of a feedback in the kickoff list')
-        runState.signals.corrections.add(n)
-        return ok('noted — carry on with the task')
       }
       case 'report_issue':
       case 'share_feedback': {

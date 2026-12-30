@@ -1,4 +1,4 @@
-import { flushSignals } from './agents/glassray.ts'
+import { recordOf } from '../shared/isRecord.ts'
 import { env } from './env.ts'
 import type http from 'node:http'
 import type express from 'express'
@@ -30,7 +30,7 @@ export function installShutdown() {
     open
       .map((res) => {
         const req = res.req as express.Request
-        const route: unknown = req.route?.path
+        const route: unknown = recordOf(req.route).path
         const where =
           typeof route === 'string'
             ? `${req.baseUrl ?? ''}${route}`
@@ -44,7 +44,7 @@ export function installShutdown() {
       check()
     })
   const describeWrites = (w: ReturnType<typeof persist.pendingWrites>) =>
-    `${w.frames} frames, ${w.versions} versions, ${w.components} components, ${w.background} background writes, ${w.awaited} awaited writes`
+    `${w.frames} unsaved frames, ${w.framesBeingWritten} frames being written, ${w.components} components, ${w.background} background writes, ${w.awaited} awaited writes`
   function shutDown(): void {
     if (shuttingDown) return
     shuttingDown = true
@@ -60,15 +60,14 @@ export function installShutdown() {
     const getFrame = (id: string) => store.getFrame(id)
     Promise.all([persist.flush(getFrame), requestsFinished()])
       .then(async ([waiting]) => {
-        // A request can still queue a reaction while shutdown is waiting for it.
-        await Promise.all([persist.flush(getFrame), flushSignals()])
+        await persist.flush(getFrame)
         await closeDb()
         /* a write that failed its last try is still not stored: a dirty frame, above all */
         console.log(
           `[shutdown] done in ${Date.now() - started} ms; had waiting: ${describeWrites(waiting)}; not stored: ${describeWrites(persist.pendingWrites())}`,
         )
       })
-      .catch((err) => console.error('[shutdown] failed', err))
+      .catch((err: unknown) => console.error('[shutdown] failed', err))
       .finally(() => process.exit(0))
   }
   for (const sig of ['SIGINT', 'SIGTERM'] as const) process.once(sig, shutDown)

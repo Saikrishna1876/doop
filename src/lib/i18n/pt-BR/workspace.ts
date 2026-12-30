@@ -5,6 +5,7 @@ export const workspace: Catalog['workspace'] = {
   checkoutCanceled: 'Checkout cancelado — nada foi cobrado',
   needsPlan: '"{name}" precisa de um plano primeiro.',
   thisWorkspace: 'Este workspace',
+  loadFailed: 'Não foi possível carregar o workspace.',
   notFound: 'Workspace não encontrado',
   notFoundBody: 'Ele pode ter sido excluído, ou você não é mais membro.',
   backToCanvases: 'Voltar aos canvases',
@@ -17,7 +18,7 @@ export const workspace: Catalog['workspace'] = {
   librariesDescription:
     'Canvases que publicam componentes neste workspace. Todos os canvases daqui podem usá-los; publique pela aba Componentes de um canvas.',
   librariesLoading: 'Carregando bibliotecas…',
-  librariesFailed: 'Não foi possível carregar as bibliotecas. Recarregue para tentar de novo.',
+  librariesFailed: 'Não foi possível carregar as bibliotecas.',
   librariesEmptyTitle: 'Nenhuma biblioteca ainda',
   librariesEmpty:
     'Abra um canvas deste workspace, vá até a aba Componentes e escolha Publicar na biblioteca do workspace.',
@@ -61,7 +62,6 @@ export const workspace: Catalog['workspace'] = {
   inviteByEmail: 'Convidar por e-mail',
   emailToInvite: 'E-mail para convidar',
   role: 'Papel',
-  inviting: 'Convidando…',
   invite: 'Convidar',
   roleOwner: 'dono',
   roleAdmin: 'admin',

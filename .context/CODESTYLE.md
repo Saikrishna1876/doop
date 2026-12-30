@@ -5,7 +5,7 @@ yours to follow.
 
 ## Comments
 
-Briefly explain a constraint, decision or failure mode only when a reader could easily miss it.
+Explain only a constraint, decision or failure mode a reader could miss. Stay under 10 lines.
 Skip implementation summaries, feature lists, repeated constants and change history. Prefer tests
 for behavior. Keep tooling directives and required documentation.
 
@@ -33,6 +33,7 @@ oxfmt (`.oxfmtrc.jsonc`): no semicolons, single quotes, print width 120, trailin
 
 - Screens compose `src/components/ui`; they draw no buttons, fields, sizes, weights or colors of their own. Read
   [DESIGN.md](DESIGN.md) and [COMPONENTS.md](COMPONENTS.md) before changing anything people see.
+- Off the live canvas, screens load and save as `src/lib/queries.ts` says.
 - UI strings go through `useT()`, with English in `src/lib/i18n/en/` and typed `pt-BR`, `zh-CN` and `ru` catalogs
   ([reference/app-shell.md](reference/app-shell.md)).
 
@@ -105,7 +106,7 @@ whenever the value is new. The camera is kept out of it: `viewport` is in its ow
 
 1. A store read returns a primitive or something the store already holds, never a new array or object (`?? []`,
    `.filter`, `.map`, a literal). Derive the answer inside the selector (FrameView's `selectedIds.includes(id)`,
-   `penCursor` in `CanvasDrawing.tsx`) or join it to a string key (LayersPanel's picked keys); an empty fallback is
+   `penCursor` in `CanvasDrawing.tsx`) or join it to a string key (`useLayerTree`'s picked keys); an empty fallback is
    a module constant (`NO_THEMES` in `src/lib/frameCompose.ts`).
 2. Nothing above a leaf reads state that changes at pointer, camera or stream speed (`viewport`, `cursors`,
    `peerViewports`, `commentDrag`, `snapGuides`). Write the DOM from a store's `subscribe` (Stage's camera,

@@ -1,4 +1,5 @@
 import * as actions from '../../../canvas/actions.ts'
+import { reportCaughtToolError } from '../diagnostics.ts'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
 import { frameScreenshotParameters, TOOL_SHAPES } from '../../agentToolShapes.ts'
@@ -19,7 +20,7 @@ function croppedNote(frame: Frame, scale: number): string {
 }
 
 export function registerInspectionTools(server: McpServer, ctx: ToolContext): void {
-  const { actorFrom, frameFor, noFrame, withFeedbackNotice, arrive, previewMeta, embedsCard } = ctx
+  const { frameFor, noFrame, withRepoCardsNotice, arrive, previewMeta, embedsCard } = ctx
 
   server.registerTool(
     'inspect_frame',
@@ -40,12 +41,9 @@ export function registerInspectionTools(server: McpServer, ctx: ToolContext): vo
       try {
         const version = versionRead(f)
         const inspection = await inspectFrame({ ...f }, { selectors })
-        return await withFeedbackNotice(
-          text({ ...inspection, version, ...actions.frameStatusView(f) }),
-          f.canvasId,
-          agent_name ? actorFrom(agent_name) : undefined,
-        )
+        return await withRepoCardsNotice(text({ ...inspection, version, ...actions.frameStatusView(f) }), f.canvasId)
       } catch (e) {
+        reportCaughtToolError(e)
         return err(e instanceof Error ? e.message : 'inspection failed')
       }
     },
@@ -79,7 +77,7 @@ export function registerInspectionTools(server: McpServer, ctx: ToolContext): vo
         const stamp = embedsCard && delayMs !== undefined ? stampRender(renderStamp(f), f) : undefined
         const image = await frameScreenshot(f, scale ?? 1, { finishAnimations, delayMs })
         const timing = delayMs === undefined ? '' : `, ${delayMs} ms delay`
-        const result = await withFeedbackNotice(
+        const result = await withRepoCardsNotice(
           {
             content: [
               { type: 'image' as const, data: image.toString('base64'), mimeType: 'image/jpeg' },
@@ -90,13 +88,13 @@ export function registerInspectionTools(server: McpServer, ctx: ToolContext): vo
             ],
           },
           f.canvasId,
-          agent_name ? actorFrom(agent_name) : undefined,
         )
         if (!embedsCard) return result
         const response = attachPreview(result, f.canvasId, [f], finishAnimations === false ? 'link' : 'image')
         if (stamp) response.structuredContent.frames[0]!.image_url = cacheCapture(f, image, stamp)
         return response
       } catch (e) {
+        reportCaughtToolError(e)
         return err(`screenshot failed: ${e instanceof Error ? e.message : String(e)}`)
       }
     },

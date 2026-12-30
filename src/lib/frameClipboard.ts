@@ -1,3 +1,4 @@
+import { isRecord } from '../../shared/isRecord'
 import { editorSession } from './editorSession'
 import { trackSave } from './editorMutation'
 import type { Frame } from '../../shared/types'
@@ -66,13 +67,28 @@ export function relativeFrames(frames: ClipFrame[]): FrameClip {
   }
 }
 
+function isClipFrame(value: unknown): value is ClipFrame {
+  return (
+    isRecord(value) &&
+    typeof value.name === 'string' &&
+    typeof value.html === 'string' &&
+    [value.x, value.y, value.width, value.height].every(Number.isFinite) &&
+    (value.id === undefined || typeof value.id === 'string') &&
+    (value.rotation === undefined || Number.isFinite(value.rotation))
+  )
+}
+
 export function readFrameClip(): ClipFrame[] {
   const raw = localStorage.getItem(CLIP_KEY)
   if (!raw) return []
-  const parsed = JSON.parse(raw)
-  if (Array.isArray(parsed?.frames)) return parsed.frames
-  /* a clip written before multi-frame copy: one frame, no offset */
-  return parsed?.html === undefined ? [] : [{ ...parsed, x: 0, y: 0 }]
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (!isRecord(parsed)) return []
+    const frames: unknown[] = Array.isArray(parsed.frames) ? parsed.frames : [{ ...parsed, x: 0, y: 0 }]
+    return frames.every(isClipFrame) ? frames : []
+  } catch {
+    return []
+  }
 }
 
 export function hasFrameClip(): boolean {
@@ -316,6 +332,10 @@ export function splitIncoming(files: File[], markup: string | null = null): Inco
 
 export function hasIncoming({ images, vectors, pdfs, documents, markup }: IncomingFiles): boolean {
   return images.length > 0 || vectors.length > 0 || pdfs.length > 0 || !!documents?.length || !!markup
+}
+
+export function fileImportError(error: unknown): string {
+  return error instanceof Error && error.message ? error.message : t('canvas.errImportFailed')
 }
 
 /** One frame to create, sized and named, with its markup ready. */

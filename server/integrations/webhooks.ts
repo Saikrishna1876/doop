@@ -1,7 +1,5 @@
 import { env } from '../env.ts'
 import { createHmac } from 'node:crypto'
-import { lookup } from 'node:dns/promises'
-import { isIP } from 'node:net'
 import { and, desc, eq, getTableColumns, gt, isNull, lt, or, sql } from 'drizzle-orm'
 import { nanoid } from 'nanoid'
 import { db } from '../db/index.ts'
@@ -12,6 +10,12 @@ import { reportError } from '../ops/errorReports.ts'
 import { store } from '../canvas/store.ts'
 import { durableHolders, hasDurableCanvasAccess } from '../workspaces/access.ts'
 import { canvasLink, commentLink, frameLink, settingsLink } from '../lib/links.ts'
+import {
+  fetchResolvedPublicUrl,
+  parsePublicHttpUrl,
+  resolvePublicNetworkUrl,
+  type ResolvedPublicUrl,
+} from '../lib/publicUrl.ts'
 import * as authSchema from '../db/authSchema.ts'
 import { mailerConfigured, sendMail } from '../ops/mailer.ts'
 import { InputError } from '../http/inputError.ts'
@@ -26,32 +30,9 @@ import type { CanvasEvent } from '../canvas/events.ts'
 import type { AgentTask, Canvas, ElementComment, Frame } from '../../shared/types.ts'
 
 /**
- * Outbound webhooks: the push counterpart of polling get_comments over MCP.
- * A person registers a URL and the events they care about; doop POSTs each
- * matching event on every canvas that person durably has access to (owner,
- * invited member, workspace member — the same rule as design-sync keys, so
- * a share-link visit never subscribes anyone to a canvas for good).
- *
- * Deliveries are signed (X-Doop-Signature, HMAC-SHA256 over
- * `<timestamp>.<body>` with the hook's secret) and retried a few times from
- * memory on failure. There is no durable queue: an event that fails every
- * retry is dropped, and a hook that fails DISABLE_AFTER_FAILURES times in a
- * row pauses itself until re-enabled. Delivery health is kept on the row.
- *
- * The URL is user input the server will connect to, so it is screened for
- * loopback, link-local and private ranges — at registration and again at
- * every delivery (DNS can change) — unless the operator opts in with
- * WEBHOOK_ALLOW_PRIVATE_URLS=true (a self-host whose n8n lives on the same
- * Docker network). Redirects are never followed for the same reason.
- *
- * Agents make hooks too (MCP `create_webhook`, server/agents/mcp/tools/webhooks.ts), with
- * less reach than a person's: one canvas only (`canvasId`), at most
- * MAX_AGENT_WEBHOOKS_PER_CANVAS of them there, marked with the agent's name
- * (`createdByAgent`), and the owner is emailed when one is made. An agent
- * reads text other people wrote, so a hook it was talked into must not
- * stream every canvas the account can reach, nor go unnoticed. An agent
- * sees, tests and removes only the hooks on the canvas it names; account-wide
- * hooks are Settings' alone.
+ * Share links cannot authorize ongoing deliveries. Limit agent-created hooks to one canvas because an agent can
+ * act on untrusted text. Recheck destinations before delivery since DNS can change, and never follow redirects.
+ * Retries are in memory and do not survive restart.
  */
 
 export const MAX_WEBHOOKS = 10
@@ -80,55 +61,11 @@ function normalizeEvents(list: unknown): WebhookEventType[] {
   return [...new Set(list.filter((e): e is WebhookEventType => typeof e === 'string' && known.has(e)))]
 }
 
-/* ------------------------------------------------------------------ */
-/* URL screening                                                       */
-/* ------------------------------------------------------------------ */
-
 const PRIVATE_MSG =
   'that address is private to the server’s own network — the operator can allow it with WEBHOOK_ALLOW_PRIVATE_URLS=true'
 
-function privateV4(ip: string): boolean {
-  const [a = 0, b = 0] = ip.split('.').map(Number)
-  if (a === 0 || a === 10 || a === 127) return true
-  if (a === 172 && b >= 16 && b <= 31) return true
-  if (a === 192 && b === 168) return true
-  if (a === 169 && b === 254) return true
-  if (a === 100 && b >= 64 && b <= 127) return true
-  return false
-}
-
-/** Loopback, link-local, unique-local, carrier-grade NAT and RFC 1918 — the
- *  addresses a webhook must not reach from inside the deployment. Anything
- *  that is not an IP literal counts as private: it is not an address. */
-export function isPrivateAddress(ip: string): boolean {
-  const version = isIP(ip)
-  if (version === 4) return privateV4(ip)
-  if (version !== 6) return true
-  const lower = ip.toLowerCase()
-  if (lower === '::' || lower === '::1') return true
-  /* IPv4-mapped, in both spellings: the WHATWG URL parser serialises
-     [::ffff:127.0.0.1] as [::ffff:7f00:1], so the dotted form alone would
-     wave a bracketed loopback through */
-  const dotted = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(lower)
-  if (dotted) return privateV4(dotted[1] ?? '')
-  const hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(lower)
-  if (hex) {
-    const hi = parseInt(hex[1] ?? '0', 16)
-    const lo = parseInt(hex[2] ?? '0', 16)
-    return privateV4(`${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`)
-  }
-  const first = parseInt(lower.split(':')[0] || '0', 16)
-  if ((first & 0xfe00) === 0xfc00) return true // fc00::/7
-  if ((first & 0xffc0) === 0xfe80) return true // fe80::/10
-  return false
-}
-
-function hostOf(url: URL): string {
-  return url.hostname.replace(/^\[|\]$/g, '')
-}
-
 /** Why a URL may not be a webhook target, or null when its syntax is fine.
- *  `targetProblem` goes on to check where the name points. */
+ *  `resolveTarget` goes on to check where the name points. */
 export function urlProblem(raw: string): string | null {
   if (raw.length > 2_000) return 'that URL is too long'
   let url: URL
@@ -140,30 +77,26 @@ export function urlProblem(raw: string): string | null {
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return 'the URL must start with https:// or http://'
   if (url.username || url.password) return 'credentials in the URL are not supported — use a secret path or header'
   if (allowPrivate()) return null
-  const host = hostOf(url)
-  if (host === 'localhost' || host.endsWith('.localhost')) return PRIVATE_MSG
-  if (isIP(host) && isPrivateAddress(host)) return PRIVATE_MSG
-  return null
-}
-
-export async function targetProblem(raw: string): Promise<string | null> {
-  const syntax = urlProblem(raw)
-  if (syntax || allowPrivate()) return syntax
-  const host = hostOf(new URL(raw))
-  if (isIP(host)) return null
-  let addresses: { address: string }[]
   try {
-    addresses = await lookup(host, { all: true })
+    parsePublicHttpUrl(raw)
+    return null
   } catch {
-    return 'that host name does not resolve'
+    return PRIVATE_MSG
   }
-  if (!addresses.length) return 'that host name does not resolve'
-  return addresses.some((a) => isPrivateAddress(a.address)) ? PRIVATE_MSG : null
 }
 
-/* ------------------------------------------------------------------ */
-/* Registry                                                            */
-/* ------------------------------------------------------------------ */
+/** `resolved` holds the addresses that were checked, for `post` to connect to without a second lookup. It is missing
+ *  when the operator allows private addresses, which are not checked. */
+export async function resolveTarget(raw: string): Promise<{ problem: string | null; resolved?: ResolvedPublicUrl }> {
+  const problem = urlProblem(raw)
+  if (problem || allowPrivate()) return { problem }
+  try {
+    return { problem: null, resolved: await resolvePublicNetworkUrl(raw) }
+  } catch (error) {
+    const lookupFailed = error instanceof Error && 'code' in error
+    return { problem: lookupFailed ? 'that host name does not resolve' : PRIVATE_MSG }
+  }
+}
 
 /** A hook of this account; with `canvasId`, only one scoped to that canvas: an agent's reach. */
 const owned = (userId: string, id: string, canvasId?: string) =>
@@ -182,7 +115,7 @@ export async function listWebhooks(userId: string, canvasId?: string): Promise<W
 async function checkedInput(input: { url?: string; events?: unknown }) {
   const url = input.url?.trim()
   if (url !== undefined) {
-    const problem = await targetProblem(url)
+    const { problem } = await resolveTarget(url)
     if (problem) throw new InputError(problem)
   }
   const events = input.events === undefined ? undefined : normalizeEvents(input.events)
@@ -308,10 +241,6 @@ export async function rotateWebhookSecret(userId: string, id: string): Promise<s
   return hook && secret
 }
 
-/* ------------------------------------------------------------------ */
-/* Payloads                                                            */
-/* ------------------------------------------------------------------ */
-
 function publicComment(c: ElementComment) {
   return {
     id: c.id,
@@ -393,10 +322,6 @@ function deliveryBody(canvas: Pick<Canvas, 'id' | 'name'>, event: CanvasEvent): 
   }
 }
 
-/* ------------------------------------------------------------------ */
-/* Delivery                                                            */
-/* ------------------------------------------------------------------ */
-
 /** `sha256=<hex>` over `<timestamp>.<body>`: the timestamp in the signed
  *  string lets a receiver reject stale replays. */
 function sign(secret: string, timestamp: number, body: string): string {
@@ -410,7 +335,7 @@ async function post(
   payload: Record<string, unknown>,
   current: () => Promise<WebhookRow | undefined> = async () => hook,
 ): Promise<WebhookDeliveryResult | null> {
-  const problem = await targetProblem(hook.url)
+  const { problem, resolved } = await resolveTarget(hook.url)
   if (problem) return { ok: false, status: null, error: problem }
   let now: WebhookRow | undefined
   try {
@@ -429,7 +354,7 @@ async function post(
   const body = JSON.stringify(payload)
   const timestamp = Date.now()
   try {
-    const res = await fetch(hook.url, {
+    const request = {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -440,9 +365,10 @@ async function post(
         'x-doop-signature': sign(now.secret, timestamp, body),
       },
       body,
-      redirect: 'manual',
+      redirect: 'manual' as const,
       signal: AbortSignal.timeout(TIMEOUT_MS),
-    })
+    }
+    const res = await (resolved ? fetchResolvedPublicUrl(resolved, request) : fetch(hook.url, request))
     await res.body?.cancel().catch(() => {})
     if (res.ok) return { ok: true, status: res.status }
     const redirected = res.status >= 300 && res.status < 400
@@ -458,9 +384,7 @@ async function post(
   }
 }
 
-/** Keep on the row how an attempt went. Attempts to one hook can overlap (a slow failure, then a quick success): only
- *  the latest-started one may speak for the hook's health, so `lastAt` is when an attempt started. Of those started
- *  in the same millisecond, one that got through does. One that is not stored is reported, and the delivery goes on. */
+/** Record the latest start time because attempts can finish out of order. Prefer success on a tie. */
 async function record(id: string, startedAt: number, result: WebhookDeliveryResult): Promise<void> {
   const error = result.error ?? 'failed'
   const sameMoment = and(eq(table.lastAt, startedAt), result.ok ? undefined : gt(table.failures, 0))
@@ -492,9 +416,7 @@ async function enabledHook(id: string): Promise<WebhookRow | undefined> {
   return hook
 }
 
-/** The hook as it is now, if an event on this canvas is still its to receive: its
- *  owner can still open the canvas, and it is not deleted or paused. Asked right
- *  before every POST: either can change during a DNS lookup. */
+/** Recheck before each POST. Access or scope can change during DNS resolution. */
 async function stillDeliverable({ id, userId }: WebhookRow, canvasId: string): Promise<WebhookRow | undefined> {
   const canvas = store.canvasIfLoaded(canvasId) ?? (await store.open(canvasId))
   if (!canvas || !(await hasDurableCanvasAccess(userId, canvas))) return undefined

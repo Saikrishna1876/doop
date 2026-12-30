@@ -149,7 +149,7 @@ describe.skipIf(!findBrowserPath())('comment thread stacking', { timeout: 30_000
     await page.keyboard.press('Enter')
     await page.keyboard.up('Control')
     await page.waitForSelector(edit)
-    expect(edits.map((body) => JSON.parse(body))).toEqual([{ text: 'Behind? Corrected' }])
+    expect(edits.map((body) => JSON.parse(body) as unknown)).toEqual([{ text: 'Behind? Corrected' }])
     await page.evaluate((c) => window.rulersHarness.comments([c]), { ...note, text: 'Behind? Corrected', editedAt: 5 })
     await page.waitForSelector('[aria-label="Tester: Behind? Corrected"]')
     expect(await page.$eval('[data-comment-popover]', (e) => e.textContent)).toContain('Behind? Corrected (edited)')
@@ -236,7 +236,7 @@ describe.skipIf(!findBrowserPath())('comment thread stacking', { timeout: 30_000
         html: '<p id="text" style="position:absolute;left:40px;top:224px;margin:0">Editable text</p>',
       },
     ])
-    const doc = (await (await page.waitForSelector('iframe[title="back"]'))!.contentFrame())!
+    const doc = await (await page.waitForSelector('iframe[title="back"]'))!.contentFrame()
     const text = (await (await doc.waitForSelector('#text'))!.boundingBox())!
     await page.mouse.click(text.x + 15, text.y + 8, { count: 2, delay: 60 })
     await doc.waitForSelector('#text[contenteditable]')

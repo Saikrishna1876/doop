@@ -45,8 +45,9 @@ flowchart LR
 | A frame's status and sign-off                   | On the frame row                                                                                                                                  |
 | Earlier versions of a frame                     | `frame_versions`, on actor canvases too                                                                                                           |
 | Comments and replies                            | `comments`, pinned to an element (by its id in the frame HTML), a point on a frame or a point on the canvas                                       |
-| Components                                      | `components`, earlier states in `component_revisions`; on actor canvases, only in the actor's database                                            |
+| Components                                      | `components`, earlier states in `component_revisions`; on actor canvases, in the actor's database, the Postgres row without its content           |
 | Which components a frame uses                   | `component_refs`, written with the frame's HTML; on actor canvases, right after it                                                                |
+| Which components a template uses                | `component_dependencies` in the database holding the definition. Resolve direct references against current names and ids.                         |
 | Published library components                    | `library_components`: the snapshot other canvases of the workspace use                                                                            |
 | Design tokens                                   | `design_tokens`, the theme list on the canvas row; on actor canvases, only in the actor's database                                                |
 | Style guides                                    | `guidelines`, history in `guideline_versions`                                                                                                     |
@@ -58,7 +59,7 @@ flowchart LR
 | Integration tokens                              | `integrations`, `slack_installations`, `linear_installations`, `github_connections`, encrypted at rest when `SECRETS_ENCRYPTION_KEYS` is set      |
 | MCP OAuth tokens and headless agent keys        | `oauth_access_token`; `agent_keys` (only a hash)                                                                                                  |
 | Who is online, cursors, agent presence          | Server memory only                                                                                                                                |
-| Agent tasks, prompt cards and the agent's reply | `tasks`; feedback on a card in `feedback`                                                                                                         |
+| Agent tasks, prompt cards and the agent's reply | `tasks`                                                                                                                                           |
 | Skills and custom agents                        | `skills`, `custom_agents`, `agent_overrides`, per workspace or per person                                                                         |
 | Who can open a canvas                           | Owner, folder and link level on the canvas row, plus `canvas_members`, `workspace_members`, `folders`, `folder_grants` and `user_group_members`   |
 | A workspace's plan and seats                    | `workspace_subscriptions` and `workspaces.seats_bought`; `stripe_subscriptions` and `stripe_customers` copy Stripe, which is the truth            |
@@ -71,24 +72,24 @@ warns at boot). A self-hosted instance must set it for the encryption to apply.
 
 ## Postgres at a glance
 
-| Domain                      | Tables                                                                                                                                                                                                     | Note                                                    |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| Accounts and sign-in        | user, session, account, verification, jwks                                                                                                                                                                 | Managed by better-auth                                  |
-| OAuth                       | oauth_client, oauth_resource, oauth_client_resource, oauth_refresh_token, oauth_opaque_access_token, oauth_client_consent, oauth_client_assertion                                                          | Current OAuth tables                                    |
-| Legacy OAuth                | oauth_application, oauth_access_token, oauth_consent                                                                                                                                                       | Earlier OAuth schema                                    |
-| Per-person settings         | onboarding_profiles, notification_prefs, image_description_prefs, image_prefs, local_agent_preferences, cli_agent_preferences, agent_defaults, resident_usage, feature_flags                               | Keyed by person                                         |
-| Community safety            | safety_terms, user_blocks, safety_reports                                                                                                                                                                  | Deleting the reporter removes their submissions         |
-| Instance                    | instance_settings                                                                                                                                                                                          | One row for the whole instance                          |
-| Canvases and frames         | canvases, canvas_members, frames, asset_refs, component_refs, guidelines, guideline_versions, frame_versions, activity                                                                                     | Pages, guides and themes are JSON on the canvas         |
-| Comments                    | comments                                                                                                                                                                                                   | Replies point at their root                             |
-| Components and tokens       | components, component_revisions, design_tokens, library_components, property_edits                                                                                                                         | Actor canvases also use SQLite                          |
-| Assets and fonts            | assets, fonts, backgrounds                                                                                                                                                                                 | Bytes live in object storage                            |
-| Agents                      | tasks, feedback, decisions, memory_proposals, memory_references (legacy only), custom_agents, agent_overrides, skills, agent_keys, agent_feedback, model_accounts, live_activities, live_activity_starters | Model keys encrypted when a key is set                  |
-| Workspaces and billing      | workspaces, workspace_subscriptions, stripe_customers, stripe_subscriptions, workspace_members, workspace_invites, folders, folder_grants, user_groups, user_group_members                                 | The `stripe_` tables copy Stripe                        |
-| Integrations                | integrations, linear_installations, slack_installations, linear_oauth_states, slack_oauth_states, linear_sessions, slack_sessions, github_connections, webhooks                                            | Secrets encrypted when a key is set                     |
-| Live-app and Storybook sync | sync_keys, sync_links, sync_edges, storybook_sources                                                                                                                                                       | Not held in memory                                      |
-| Automations                 | automations, automation_runs, automation_approvals                                                                                                                                                         | Approvals are kept so nothing dispatches twice          |
-| Canvas actors               | actor_cleanups, actor_ticket_holders, actor_content_outbox                                                                                                                                                 | Pending deletion, ticket revocation and content updates |
+| Domain                      | Tables                                                                                                                                                                         | Note                                                    |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------- |
+| Accounts and sign-in        | user, session, account, verification, jwks                                                                                                                                     | Managed by better-auth                                  |
+| OAuth                       | oauth_client, oauth_resource, oauth_client_resource, oauth_refresh_token, oauth_opaque_access_token, oauth_client_consent, oauth_client_assertion                              | Current OAuth tables                                    |
+| Legacy OAuth                | oauth_application, oauth_access_token, oauth_consent                                                                                                                           | Earlier OAuth schema                                    |
+| Per-person settings         | onboarding_profiles, notification_prefs, image_description_prefs, image_prefs, local_agent_preferences, cli_agent_preferences, agent_defaults, resident_usage, feature_flags   | Keyed by person                                         |
+| Community safety            | safety_terms, user_blocks, safety_reports                                                                                                                                      | Deleting the reporter removes their submissions         |
+| Instance                    | instance_settings                                                                                                                                                              | One row for the whole instance                          |
+| Canvases and frames         | canvases, canvas_members, frames, asset_refs, component_refs, guidelines, guideline_versions, frame_versions, activity                                                         | Pages, guides and themes are JSON on the canvas         |
+| Comments                    | comments                                                                                                                                                                       | Replies point at their root                             |
+| Components and tokens       | components, component_revisions, design_tokens, library_components, property_edits                                                                                             | Actor canvases also use SQLite                          |
+| Assets and fonts            | assets, fonts, backgrounds                                                                                                                                                     | Bytes live in object storage                            |
+| Agents                      | tasks, decisions, memory_references (legacy only), custom_agents, agent_overrides, skills, agent_keys, agent_feedback, model_accounts, live_activities, live_activity_starters | Model keys encrypted when a key is set                  |
+| Workspaces and billing      | workspaces, workspace_subscriptions, stripe_customers, stripe_subscriptions, workspace_members, workspace_invites, folders, folder_grants, user_groups, user_group_members     | The `stripe_` tables copy Stripe                        |
+| Integrations                | integrations, linear_installations, slack_installations, linear_oauth_states, slack_oauth_states, linear_sessions, slack_sessions, github_connections, webhooks                | Secrets encrypted when a key is set                     |
+| Live-app and Storybook sync | sync_keys, sync_links, sync_edges, storybook_sources                                                                                                                           | Not held in memory                                      |
+| Automations                 | automations, automation_runs, automation_approvals                                                                                                                             | Approvals are kept so nothing dispatches twice          |
+| Canvas actors               | actor_cleanups, actor_ticket_holders, actor_content_outbox                                                                                                                     | Pending deletion, ticket revocation and content updates |
 
 The core of the model, with relationships only:
 
@@ -128,8 +129,8 @@ The diagram shows logical relationships. Check the [schema](../../server/db/sche
 Boot loads no canvas: each loads its metadata when something opens it, and an idle one leaves memory again. An
 actor canvas's components and tokens are read from its actor the first time something needs them. The rest of a canvas stays in Postgres until something needs it. Activity lines are never held: they are read from Postgres when the Activity tab or Home's feed shows them.
 Frame HTML loads per page and is dropped after the page sits unused, a canvas's component revisions load when a write
-or a history read first needs them and go with its last page. Its comments, agent tasks and cards, the feedback on them, Memory
-decisions and suggested rules are never held: they are read from Postgres each time.
+or a history read first needs them and go with its last page. Its comments, agent tasks and cards and Memory
+decisions are never held: they are read from Postgres each time.
 
 ## Frame HTML
 
@@ -143,8 +144,8 @@ So changing a token's value or a component rewrites no stored frame.
 A canvas actor is a small SQLite database per canvas, hosted on Durable Actors. New canvases made, or copied, by people with the
 canvas-actors feature flag are actor canvases. The actor holds that canvas's frames, its open agent streams, its
 components and tokens, and from the canvas's birth it commits every write to them itself. Browsers edit and read frames on it
-directly. Postgres keeps everything else: the canvas row, a frame row per frame with its metadata, versions,
-comments, tasks and the rest.
+directly. Postgres keeps everything else: the canvas row, a frame row per frame with its metadata, a component row per
+component without its content, versions, comments, tasks and the rest.
 
 ## Files, browser and mobile
 
@@ -159,33 +160,32 @@ comments, tasks and the rest.
 
 ## Third parties
 
-| Service                          | What Doop sends                                                                 |
-| -------------------------------- | ------------------------------------------------------------------------------- |
-| Stripe                           | One customer per workspace, its subscription and seats                          |
-| PostHog                          | Product events, person properties (email, name), web session replay             |
-| Resend (email)                   | Verification, invites, comment digests with comment text, feedback notes        |
-| Model providers                  | Agent prompts, frame HTML, screenshots, uploaded images to describe             |
-| Glassray                         | Signals about how people reacted to agent work, agent reports and tool failures |
-| Durable Actors                   | The canvas actor databases                                                      |
-| Bucket provider                  | Everything in object storage                                                    |
-| Remote browser (when configured) | Frame documents to render and pages to import                                   |
-| Iconify, Pexels, One Page Love   | Search queries and the files fetched                                            |
-| Linear, Slack, GitHub, Meta      | Agent progress and results, created issues, exported frames                     |
-| Apple push                       | Live Activity updates: canvas name, agent name and status                       |
-| User webhooks                    | Comment and frame events                                                        |
+| Service                          | What Doop sends                                                          |
+| -------------------------------- | ------------------------------------------------------------------------ |
+| Stripe                           | One customer per workspace, its subscription and seats                   |
+| PostHog                          | Product events, person properties (email, name), web session replay      |
+| Resend (email)                   | Verification, invites, comment digests with comment text, feedback notes |
+| Model providers                  | Agent prompts, frame HTML, screenshots, uploaded images to describe      |
+| Durable Actors                   | The canvas actor databases                                               |
+| Bucket provider                  | Everything in object storage                                             |
+| Remote browser (when configured) | Frame documents to render and pages to import                            |
+| Iconify, Pexels, One Page Love   | Search queries and the files fetched                                     |
+| Linear, Slack, GitHub, Meta      | Agent progress and results, created issues, exported frames              |
+| Apple push                       | Live Activity updates: canvas name, agent name and status                |
+| User webhooks                    | Comment and frame events                                                 |
 
 ## Retention
 
-| What                                | Rule                                                                      |
-| ----------------------------------- | ------------------------------------------------------------------------- |
-| Frame versions                      | Newest 50 per frame                                                       |
-| Style guide versions                | Newest 50 per guide                                                       |
-| Component revisions                 | Newest 20 per component                                                   |
-| Automation runs                     | Newest 100 finished runs per automation                                   |
-| MCP OAuth tokens                    | Expired ones deleted daily, the newest per user and client kept           |
-| OAuth states, Live Activity tokens  | Deleted when expired                                                      |
-| Tasks, comments, activity, feedback | Never pruned in Postgres; memory keeps the newest cards of an open canvas |
-| Uploads                             | Never deleted                                                             |
+| What                               | Rule                                                                      |
+| ---------------------------------- | ------------------------------------------------------------------------- |
+| Frame versions                     | Newest 50 per frame                                                       |
+| Style guide versions               | Newest 50 per guide                                                       |
+| Component revisions                | Newest 20 per component                                                   |
+| Automation runs                    | Newest 100 finished runs per automation                                   |
+| MCP OAuth tokens                   | Expired ones deleted daily, the newest per user and client kept           |
+| OAuth states, Live Activity tokens | Deleted when expired                                                      |
+| Tasks, comments, activity          | Never pruned in Postgres; memory keeps the newest cards of an open canvas |
+| Uploads                            | Never deleted                                                             |
 
 Deleting a canvas removes its rows (its GitHub connections and sync keys with them), thumbnails and actor; its
 uploads stay. Deleting an account deletes the canvases

@@ -4,7 +4,6 @@ import { type CheckState, stillToCheck, unchecked } from '../changeChecks.ts'
 import type { Canvas, ElementComment, Frame } from '../../../shared/types.ts'
 import { framePageId, pageFrames } from '../../../shared/pages.ts'
 import { isCanvasComment } from '../../../shared/comments.ts'
-import type { ToolFailures } from '../glassray.ts'
 
 /** What the run did and what it still owes. What it changed and has to look at
  *  before finishing is the CheckState (server/agents/changeChecks.ts); with `vision`
@@ -43,9 +42,6 @@ export interface RunState extends CheckState {
   componentWrites: number
   /** Guarded saves this run has already counted toward its screenshot checks. */
   propertyWrites: Set<string>
-  /** what Glassray hears from this run (server/agents/glassray.ts), gathered and sent
-   *  once at its end. Unset in a run state built outside runResident. */
-  signals?: RunSignals
   /** some of the run's work was queued by an automation: such a run never sets approval,
    *  which would sign off its own output and could start the automation again */
   automated?: boolean
@@ -134,18 +130,6 @@ export function createFrameInput(
     ...(pageId ? { pageId } : {}),
     ...(chosen ?? beside),
   }
-}
-
-interface RunSignals {
-  /** Only the numbered feedback list in this run's kickoff can be marked. */
-  feedbackCount: number
-  /** tool calls that failed: one signal per distinct failure, not one a call */
-  failures: ToolFailures
-  /** tool calls that answered "not there" to a search: an answer, not a failure */
-  searchMisses: Set<string>
-  /** the replies in this run's kickoff, by their number there, that the agent
-   *  marked as saying its earlier work was wrong (mark_correction) */
-  corrections: Set<number>
 }
 
 export function deliverableFrameIds(runState: RunState): string[] {

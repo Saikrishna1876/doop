@@ -13,7 +13,7 @@ import {
   runAutomation,
   tick,
 } from '../server/integrations/automations.ts'
-import { automationRoutes, type AutomationFields } from '../shared/api/automations.ts'
+import { automationRoutes } from '../shared/api/automations.ts'
 import { connect, disconnect } from '../server/integrations/posthog/connection.ts'
 import {
   evaluatePostHogWatch,
@@ -105,7 +105,7 @@ beforeAll(async () => {
         res.end()
         return
       }
-      const { query, values } = JSON.parse(raw).query
+      const { query, values }: { query: string; values?: Record<string, unknown> } = JSON.parse(raw).query
       if (query.includes('count(DISTINCT $session_id)')) readings++
       res.end(JSON.stringify({ results: answer(query, values ?? {}) }))
     })
@@ -159,8 +159,7 @@ async function latestRun() {
 }
 
 /** Made from what a browser sends, read as the route reads it. */
-const create = (sent: object) =>
-  createAutomation(owner.id, automationRoutes['POST /api/automations'].body.parse(sent as AutomationFields))
+const create = (sent: object) => createAutomation(owner.id, automationRoutes['POST /api/automations'].body.parse(sent))
 
 const agentStep = { type: 'agent', title: 'Redesign', prompt: 'Fix what the data says.', roles: ['doop'] }
 

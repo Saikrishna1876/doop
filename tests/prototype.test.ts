@@ -10,6 +10,7 @@ import {
   prototypeLinks,
   scanInteractions,
   remapFrameTargets,
+  remapStoredTargets,
   type Interaction,
 } from '../shared/prototype'
 import {
@@ -471,10 +472,23 @@ describe('player helpers', () => {
     })
   })
 
+  it('scrolls portrait desktop frames in Auto without enlarging them', () => {
+    const stage = { w: 1568, h: 772 }
+    for (const frame of [
+      { width: 1024, height: 1025 },
+      { width: 1440, height: 1800 },
+      { width: 1440, height: 3180 },
+    ]) {
+      expect(screenLayout(frame, stage, 'auto')).toEqual({ ...frame, scale: 1, scrolls: true })
+    }
+  })
+
   it('keeps ordinary screens whole in Auto even when the viewport gets shorter', () => {
     for (const frame of [
       { width: 390, height: 844 },
       { width: 360, height: 800 },
+      { width: 1023, height: 1800 },
+      { width: 1024, height: 1024 },
       { width: 1440, height: 1024 },
     ]) {
       for (const h of [512, 632, 633, 800]) {
@@ -507,6 +521,27 @@ describe('remapFrameTargets', () => {
     const html =
       '<p>Use navigate:old to link</p><a href="https://x.test/?q=overlay:old">x</a><a data-doop-action="navigate:old-two"></a>'
     expect(remapFrameTargets(html, ids)).toBe(html)
+  })
+})
+
+describe('remapStoredTargets', () => {
+  const ids = new Map([['old', 'new']])
+
+  it('rewrites the links an instance keeps in its props, overrides and slots, as a reference or written out', () => {
+    const json = JSON.stringify({ name: { html: '<a data-doop-action="navigate:old">Go > on</a>' } })
+    const kept = json.replaceAll('"', '&quot;')
+    for (const html of [
+      `<doop-use component="Card" goto="navigate:old" overrides="${kept}"></doop-use>`,
+      `<b data-doop-instance="c1" data-doop-props="${kept}" data-doop-overrides='${kept}'>x</b>`,
+      '<a data-doop-action="navigate:old">Go</a>',
+    ])
+      expect(remapStoredTargets(html, ids)).toBe(html.replaceAll(':old', ':new'))
+  })
+
+  it('leaves text, URLs and longer ids alone', () => {
+    const html =
+      '<p>Use navigate:old to link</p><a href="https://x.test/?q=overlay:old">x</a><doop-use component="Card" goto="navigate:old-two">overlay:old</doop-use>'
+    expect(remapStoredTargets(html, ids)).toBe(html)
   })
 })
 

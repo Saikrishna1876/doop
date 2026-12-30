@@ -344,6 +344,7 @@ class Store {
     const defs = this.getComponents(canvasId)
     if (!needsWaking(stored, defs)) {
       setHtml(frame, stored)
+      noteStoredLength(frame, stored)
       refsHtmlLoaded(frame)
       return
     }
@@ -471,9 +472,10 @@ class Store {
   add(canvas: Canvas) {
     this.canvases.set(canvas.id, canvas)
     for (const frame of canvas.frames) this.frameIndex.set(frame.id, canvas.id)
+    const inMemory = canvasPages(canvas).filter((page) => pageFrames(canvas, page.id).every(htmlLoaded))
     this.lifecycle.touchPages(
       canvas.id,
-      canvasPages(canvas).map((page) => page.id),
+      inMemory.map((page) => page.id),
     )
     this.revisions.noteLoaded(canvas.id)
     this.lifecycle.useCanvas(canvas.id)

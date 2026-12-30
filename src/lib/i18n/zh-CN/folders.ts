@@ -40,6 +40,7 @@ export const folders: Catalog['folders'] = {
   topLevel: '{workspace} 顶层目录',
   move: '移动',
   moveFailed: '无法移动画布。',
+  loadFailed: '无法加载文件夹。',
   movedTo: '已移至 {name}',
   movedToTop: '已移至顶层目录',
 
@@ -66,6 +67,7 @@ export const folders: Catalog['folders'] = {
   membersNote: '只有工作区管理员可以更改文件夹的可见范围。',
   adminsNote: '工作区所有者和管理员可查看所有文件夹，并在其中进行批准。',
   grantFailed: '无法更改此文件夹的可见范围。',
+  shareLoadFailed: '无法加载此文件夹的可见范围。',
   summaryNone: '仅限已共享的成员和用户组',
   summaryView: '{workspace} 中的所有人均可查看',
   summaryComment: '{workspace} 中的所有人均可评论',
@@ -79,6 +81,7 @@ export const folders: Catalog['folders'] = {
   groupNameAria: '用户组名称',
   groupNamePlaceholder: '市场部',
   createGroup: '创建用户组',
+  groupsLoadFailed: '无法加载用户组。',
   noGroups: '暂无用户组',
   noGroupsBody: '为每个团队创建一个用户组，然后将文件夹共享给该组。',
   addMembers: '添加成员',

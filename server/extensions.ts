@@ -13,17 +13,6 @@ import { posthogExtension } from './integrations/posthog/extension.ts'
 import { slackExtension } from './integrations/slack/extension.ts'
 import { storybookExtension } from './integrations/storybook/extension.ts'
 
-/**
- * Server extensions: integrations that are removable as a unit. The core
- * never names an integration — it iterates `extensions` and offers each
- * one the hooks below. The dependency rule is one-way: an extension may
- * import anything from the core, the core imports extensions only here.
- *
- * Removing an integration from a build (a fork that must not ship it) is:
- * delete its folder, delete its line in `extensions`, and let the compiler
- * point at anything left — there should be nothing.
- */
-
 /** What a pull step lands besides its summary line: a `brief` every later
  *  agent step reads whole, and a `url` listed among the run's results. */
 export interface AutomationPullResult {
@@ -100,6 +89,7 @@ export interface McpToolHelpers {
   err(message: string): McpToolResult
   text(data: unknown): McpToolResult
   textWithNudge(data: unknown, nudge: string): McpToolResult
+  /** Answers the result as it is: feedback on tasks is gone. Remove it once no add-on calls it. */
   withFeedback<T extends McpToolResult>(result: T, canvasId: string, actor?: Actor): Promise<T>
   withStatusNudge<T extends McpToolResult>(result: T, canvasId: string, actor?: Actor): Promise<T>
   frameSummary(frame: Frame): Record<string, unknown>

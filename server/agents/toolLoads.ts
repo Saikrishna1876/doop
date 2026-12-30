@@ -1,8 +1,12 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import type { RequestId } from '@modelcontextprotocol/sdk/types.js'
+import type { McpCall, McpDiagnostics } from './mcp/diagnostics.ts'
 import { hasGuardedEdit } from './agentPropertyEdits.ts'
 import { isCompactCanvasView } from './canvasOverview.ts'
 import type { PageScope } from '../canvas/canvasLifecycle.ts'
-import { loadOutlines } from '../canvas/frames/frameOutlines.ts'
+import { isActorCanvas } from '../canvas/actor/actorCanvasRegistry.ts'
+import { findComponent } from '../../shared/components.ts'
+import { loadComponentFrames, loadOutlines } from '../canvas/frames/frameOutlines.ts'
 import { settleForRead } from '../canvas/frames/propagation.ts'
 import { store } from '../canvas/store.ts'
 import { detached, restOn } from '../db/writes/journal.ts'
@@ -20,7 +24,8 @@ function argsCanvases(args: unknown): { canvasIds: Set<string>; unplaced: string
   if (!args || typeof args !== 'object') return { canvasIds, unplaced }
   const { canvas_id, frame_id, frame_ids } = args as Record<string, unknown>
   if (typeof canvas_id === 'string') canvasIds.add(canvas_id)
-  for (const id of [frame_id, ...(Array.isArray(frame_ids) ? frame_ids : [])]) {
+  const ids: unknown[] = Array.isArray(frame_ids) ? frame_ids : []
+  for (const id of [frame_id, ...ids]) {
     if (typeof id !== 'string') continue
     const canvasId = store.getFrame(id)?.canvasId
     if (canvasId) canvasIds.add(canvasId)
@@ -54,6 +59,13 @@ const WRITES_ONE_FRAME = new Set([
 /** Tools that list the canvas's frames or components: what they say of a frame is on its row
  *  (server/canvas/frames/frameOutlines.ts). */
 const LISTS = new Set(['get_canvas', 'get_component', 'list_components'])
+const COMPONENT_WRITES = new Set([
+  'create_component',
+  'create_components',
+  'update_component',
+  'restore_component_version',
+  'delete_component',
+])
 
 /** Load the canvases a tool call names and hold them while `run` works, so
  *  tools keep reading the store synchronously and a slow one (an import
@@ -65,11 +77,14 @@ export async function withArgsCanvases<T>(
   run: () => T | Promise<T>,
   tool = '',
   reads = false,
+  call?: McpCall,
 ): Promise<T> {
   const named = argsCanvases(args)
+  if (call) call.canvasId = named.canvasIds.values().next().value
   /* a frame whose canvas left memory (or no such frame): found by its row, which opens its canvas */
   for (const frameId of named.unplaced) {
     const canvasId = (await store.openFrame(frameId))?.canvasId
+    if (call) call.canvasId ??= canvasId
     if (canvasId) named.canvasIds.add(canvasId)
   }
   const canvasIds = [...named.canvasIds]
@@ -77,20 +92,32 @@ export async function withArgsCanvases<T>(
   const preview = tool === 'get_tokens' && !!args && typeof args === 'object' && 'impact_of' in args
   // Ordinary instance updates still need the whole canvas.
   const input = args as Record<string, unknown> | undefined
-  const indexOnly = tool === 'get_canvas' && isCompactCanvasView(input?.view)
+  const indexOnly = tool === 'duplicate_canvas' || (tool === 'get_canvas' && isCompactCanvasView(input?.view))
   const lists = LISTS.has(tool) && !indexOnly
   const target = typeof input?.frame_id === 'string' ? input.frame_id : undefined
   const targeted = READS_ONE_FRAME.has(tool) || (tool === 'update_instances' && hasGuardedEdit(input?.instances))
+  const selected = new Map<string, PageScope>()
   const scopeOn = (canvasId: string): PageScope | undefined => {
+    if (selected.has(canvasId)) return selected.get(canvasId)
     if (indexOnly) return { pages: [], frames: [] }
     if (target === undefined) return undefined
-    if (targeted) return { pages: [], frames: [target] }
+    // The actor already owns all mains and validates them when applying the edit.
+    if (targeted || (tool === 'edit_frame_html' && isActorCanvas(canvasId))) return { pages: [], frames: [target] }
     return WRITES_ONE_FRAME.has(tool) ? store.frameScope(canvasId, target) : undefined
   }
   await Promise.all(
     canvasIds.map(async (id) => {
       /* opened first: its components say which frames hold a main */
-      if (preview || !(await store.open(id))) return
+      if (preview) return
+      const canvas = await store.open(id)
+      if (!canvas) return
+      if (COMPONENT_WRITES.has(tool)) {
+        const defs = canvas.components ?? []
+        const wanted = typeof input?.component === 'string' ? findComponent(defs, input.component) : undefined
+        const scope = await loadComponentFrames(canvas, wanted ? [wanted.id] : [], 'write', target)
+        selected.set(id, scope)
+        return
+      }
       if (lists) return loadOutlines(id)
       const scope = scopeOn(id)
       await (scope ? store.loadPages(id, scope.pages, scope.frames) : store.load(id))
@@ -117,17 +144,25 @@ export async function withArgsCanvases<T>(
 /** Every tool registered on `server` from here on loads and holds its
  *  canvases. A tool with an input schema is called with (args, extra), one
  *  without with (extra) alone. */
-export function loadToolTargets(server: McpServer): void {
+export function loadToolTargets(server: McpServer, diagnostics?: McpDiagnostics): void {
   type Register = typeof server.registerTool
   type Callback = Parameters<Register>[2]
   const register: Register = server.registerTool.bind(server)
-  server.registerTool = ((name: string, config: Parameters<Register>[1], callback: Callback) =>
-    register(name, config, (async (...params: unknown[]) => {
-      const forward = () => (callback as (...forwarded: unknown[]) => unknown)(...params)
+  server.registerTool = ((name: string, config: Parameters<Register>[1], callback: Callback) => {
+    diagnostics?.registered.add(name)
+    return register(name, config, (async (...params: unknown[]) => {
+      const call = diagnostics?.begin((params.at(-1) as { requestId: RequestId }).requestId, name)
+      let executing = false
+      const invoke = () => (callback as (...forwarded: unknown[]) => unknown)(...params)
+      const forward = () => {
+        executing = true
+        return call && diagnostics ? diagnostics.run(call, invoke) : invoke()
+      }
       const reads = (config as { annotations?: { readOnlyHint?: boolean } }).annotations?.readOnlyHint
       try {
-        return await (params.length > 1 ? withArgsCanvases(params[0], forward, name, reads) : forward())
+        return await (params.length > 1 ? withArgsCanvases(params[0], forward, name, reads, call) : forward())
       } catch (error) {
+        if (call) diagnostics?.exception(call, error, executing)
         /* what was not saved says so in the words a person gets */
         if (error instanceof NotSaved) throw error
         /* A load or a save could not catch up, or the operation undid a refused write. Tell the agent why. */
@@ -135,5 +170,6 @@ export function loadToolTargets(server: McpServer): void {
           return { content: [{ type: 'text' as const, text: `Error: ${error.message}` }], isError: true }
         throw error
       }
-    }) as unknown as Callback)) as Register
+    }) as unknown as Callback)
+  }) as Register
 }

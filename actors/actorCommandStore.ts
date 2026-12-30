@@ -1,4 +1,4 @@
-import type { ComponentIssueCode } from '../shared/components.ts'
+import type { ComponentDef, ComponentIssue, ComponentIssueCode } from '../shared/components.ts'
 import type { DesignToken } from '../shared/designTokens.ts'
 import type { DryRunIssueCode } from './actor.ts'
 import type { CustomFont } from '../shared/fonts.ts'
@@ -6,12 +6,12 @@ import {
   InvalidCommandError,
   checkCommandObject,
   checkFrameHtmlCommand,
-  isRecord,
   withCanvasSupplies,
   type CanvasSupplies,
   type FrameCommandStore,
   type WrittenHtml,
 } from '../shared/frameCommands.ts'
+import { isRecord } from '../shared/isRecord.ts'
 import { TOKEN_COMMAND_TYPES, checkTokenCommand } from '../shared/tokenCommands.ts'
 import { checkComponentCommand, isComponentCommand } from '../shared/componentCommands.ts'
 import { hostParsers } from '../shared/componentEngine.ts'
@@ -30,7 +30,6 @@ import {
   type StreamStore,
 } from '../shared/streamCommands.ts'
 import type { FrameApproval } from '../shared/types.ts'
-import type { ComponentDef, ComponentIssue } from '../shared/components.ts'
 import {
   dedupeIssues,
   prepareFrameDocument,

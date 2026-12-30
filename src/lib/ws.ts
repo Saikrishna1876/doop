@@ -1,6 +1,8 @@
+import { isRecord } from '../../shared/isRecord'
 import type { ClientMessage, Frame, ServerMessage, WireFrame } from '../../shared/types'
 import { isPeerViewport } from '../../shared/viewport'
 import { roleAllows } from '../../shared/canvasRole'
+import { SIGN_IN_PATH } from '../../shared/signInPath'
 import { canvasPages, framePageId } from '../../shared/pages'
 import { waitForRoom } from './connectionWait'
 import { getIdentity } from './identity'
@@ -124,6 +126,7 @@ function open() {
       clientId,
       name,
       kind: 'user',
+      signedIn: !joinedAsGuest,
       pagesOnDemand: true,
       composesFrames: true,
       ...(viewReadsOff.has(canvasId) ? {} : { frameViews: { mode: 'source' as const, version: 1, ifEnabled: true } }),
@@ -138,7 +141,10 @@ function open() {
     if (socket !== s) return
     let msg: ServerMessage
     try {
-      msg = JSON.parse(ev.data)
+      if (typeof ev.data !== 'string') return
+      const data: unknown = JSON.parse(ev.data)
+      if (!isRecord(data) || typeof data.type !== 'string') return
+      msg = data as ServerMessage
     } catch {
       return
     }
@@ -158,9 +164,10 @@ function open() {
       return
     }
     if (ev.code === 4401) {
-      /* session expired or missing — reload lands on the sign-in page */
+      /* a reload would open a link-shared canvas again, as a guest's */
       currentCanvasId = null
-      location.reload()
+      const back = location.pathname + location.search + location.hash
+      location.replace(`${SIGN_IN_PATH}?redirect_to=${encodeURIComponent(back)}`)
       return
     }
     if (ev.code === 4403) {
@@ -442,10 +449,8 @@ function handle(msg: ServerMessage) {
       /* the Activity tab reads the lines when it is shown; the room sends the ones that follow */
       s.resetActivity()
       s.setTasks(msg.tasks)
-      s.setFeedback(msg.feedback)
       s.setComments(msg.comments)
       s.setDecisions(msg.decisions)
-      s.setProposals(msg.proposals)
       joined = true
       requestWantedPages()
       break
@@ -489,9 +494,6 @@ function handle(msg: ServerMessage) {
       break
     case 'task':
       s.upsertTask(msg.task)
-      break
-    case 'feedback':
-      s.upsertFeedback(msg.feedback)
       break
     case 'comment':
       s.upsertComment(msg.comment)
@@ -582,13 +584,13 @@ function handle(msg: ServerMessage) {
     case 'decision':
       s.pushDecision(msg.decision)
       break
-    case 'proposal':
-      s.upsertProposal(msg.proposal)
-      break
     case 'canvas:deleted':
       /* the room only receives this for the canvas it's viewing */
       location.href = '/'
       break
+    case 'room:limits':
+    case 'asset:described':
+      return
     case 'activity':
       s.pushActivity(msg.item)
       break

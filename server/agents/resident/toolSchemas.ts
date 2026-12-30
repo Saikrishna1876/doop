@@ -1,5 +1,4 @@
-import { signalsEnabled } from '../glassray.ts'
-import { inspectInstances } from '../../canvas/components/instanceInspection.ts'
+import { frameHtmlParameters } from '../frameHtmlRead.ts'
 import { MAX_DECISION_CHARS } from '../../../shared/designDecisions.ts'
 import type Anthropic from '@anthropic-ai/sdk'
 import { FIT_ON } from '../frameFit.ts'
@@ -216,20 +215,7 @@ const TOOLS: Anthropic.Tool[] = [
     name: 'get_frame_html',
     description:
       "Read a bounded portion of a frame's source HTML before a targeted edit. Use query to retrieve small snippets around matching text, or offset/limit to page through source. For full visual redesigns, prefer inspect_frame plus screenshots and replace the target with compact standalone HTML. It also reads a frame on another canvas the person you work for can view.",
-    input_schema: {
-      type: 'object',
-      properties: {
-        frame_id: { type: 'string' },
-        inspect_instances: z.toJSONSchema(inspectInstances, { target: 'draft-7', io: 'input' }),
-        query: {
-          type: 'string',
-          description: 'Optional literal text to find in the HTML; returns bounded context around up to five matches',
-        },
-        offset: { type: 'number', description: 'Character offset for a bounded source read; defaults to 0' },
-        limit: { type: 'number', description: 'Characters to return; defaults to 20000 and is capped at 30000' },
-      },
-      required: ['frame_id'],
-    },
+    input_schema: jsonSchemaOf(frameHtmlParameters),
   },
   {
     name: 'edit_frame_html',
@@ -328,7 +314,7 @@ const TOOLS: Anthropic.Tool[] = [
   },
   {
     name: 'save_decision',
-    description: `Record a design decision and why it was made, in the canvas Memory, so humans and later agents know what was committed to and the reason: a direction you chose (the exemplar you followed, the mood, the accent) or a change you made at someone's request (colors changed, corners rounded). A decision is the why, not a store for values: the palette, fonts and scale live in tokens (create_tokens, set_tokens). Save one decision and its rationale per call, at most ${MAX_DECISION_CHARS} characters, split by topic. Design taste only, never one-off content edits.`,
+    description: `Record a design decision and why it was made, in the canvas Memory, so people can look up what was committed to and the reason: a direction you chose (the exemplar you followed, the mood, the accent) or a change you made at someone's request (colors changed, corners rounded). A decision is the why, not a store for values: the palette, fonts and scale live in tokens (create_tokens, set_tokens). Save one decision and its rationale per call, at most ${MAX_DECISION_CHARS} characters, split by topic. Design taste only, never one-off content edits.`,
     input_schema: jsonSchemaOf(SHARED_PARAMETERS.save_decision),
   },
   {
@@ -506,20 +492,6 @@ TOOLS.push({
   input_schema: jsonSchemaOf(SCREENSHOT_COMPONENT_PARAMETERS),
 })
 
-if (signalsEnabled())
-  TOOLS.push({
-    name: 'mark_correction',
-    description:
-      'Say that a piece of the human feedback in your kickoff is a correction: the person says the earlier work is wrong, misses something they had asked for, or is not what they wanted. Pass its number from the list. Do not call it for a request for something new or more ("now add a footer"), and call it before you start on the feedback.',
-    input_schema: {
-      type: 'object',
-      properties: {
-        feedback: { type: 'number', description: 'The number of the feedback in the kickoff list, starting at 1' },
-      },
-      required: ['feedback'],
-    },
-  })
-
 const POSTHOG_TOOLS = new Set(['list_posthog_pages', 'get_page_insights'])
 
 export function toolsForRun(postHogConnected: boolean, allowNoChange: boolean) {
@@ -536,6 +508,7 @@ const TOOL_PARAMETERS = new Map<string, z.ZodObject>(
     ...Object.entries(SHARED_PARAMETERS),
     ['list_frames', frameListParameters] as const,
     ['get_frame_images', frameImageParameters] as const,
+    ['get_frame_html', frameHtmlParameters] as const,
     ['screenshot_frame', frameScreenshotParameters] as const,
     ...COMPONENT_TOOLS.map((tool) => [tool.name, residentParameters(tool.shape)] as const),
     ['screenshot_component', SCREENSHOT_COMPONENT_PARAMETERS] as const,

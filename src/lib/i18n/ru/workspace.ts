@@ -5,6 +5,7 @@ export const workspace: Catalog['workspace'] = {
   checkoutCanceled: 'Оплата отменена. Деньги не списаны',
   needsPlan: 'Сначала выберите тариф для «{name}».',
   thisWorkspace: 'Это пространство',
+  loadFailed: 'Не удалось загрузить пространство.',
   notFound: 'Пространство не найдено',
   notFoundBody: 'Возможно, оно удалено или вы больше не участник.',
   backToCanvases: 'К холстам',
@@ -17,7 +18,7 @@ export const workspace: Catalog['workspace'] = {
   librariesDescription:
     'Холсты, публикующие компоненты для всего пространства. Публикация доступна на вкладке «Компоненты» холста.',
   librariesLoading: 'Загрузка библиотек…',
-  librariesFailed: 'Не удалось загрузить библиотеки. Обновите страницу.',
+  librariesFailed: 'Не удалось загрузить библиотеки.',
   librariesEmptyTitle: 'Библиотек пока нет',
   librariesEmpty:
     'Откройте холст пространства, перейдите на вкладку «Компоненты» и выберите «Опубликовать в библиотеке пространства».',
@@ -69,7 +70,6 @@ export const workspace: Catalog['workspace'] = {
   inviteByEmail: 'Пригласить по почте',
   emailToInvite: 'Почта для приглашения',
   role: 'Роль',
-  inviting: 'Приглашаем…',
   invite: 'Пригласить',
   roleOwner: 'владелец',
   roleAdmin: 'администратор',

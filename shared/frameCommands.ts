@@ -1,3 +1,4 @@
+import { isRecord } from './isRecord.ts'
 import { findInComparable } from './attrAngles.ts'
 import { compactDocument, hostParsers, type EngineContext } from './componentEngine.ts'
 import type { ComponentDef, ComponentIssue } from './components.ts'
@@ -11,6 +12,7 @@ import { componentsUsedBy, composeFrameHtml, sourceOf, syncComponentHead } from 
 import { contextFor, type FrameWriteStore, type PreparedHtml, type PrepareOptions } from './framePipeline.ts'
 import { fieldsAfter, isDesignChange, newFrameFields, type FrameFields, type PlacedFrame } from './frameFields.ts'
 import { restingHtml } from './frameRest.ts'
+import { frameEditExcerpt } from './frameEditExcerpt.ts'
 import { newInlineData, type Existing, type InlineData, type Surface } from './inlineData.ts'
 import type { StreamStore } from './streamCommands.ts'
 import type { Frame } from './types.ts'
@@ -67,7 +69,7 @@ export function heldText(forms: FrameForms): string[] {
 
 export type FrameEdit =
   | { html: string }
-  | { problem: 'not_found' }
+  | { problem: 'not_found'; excerpt?: string }
   | { problem: 'ambiguous'; count: number }
   /** the text is in what the canvas supplies to the frame, and the edit changed nothing else */
   | { problem: 'supplied' }
@@ -93,7 +95,8 @@ function editInForms(forms: FrameForms, find: string, replace: string, component
     const lost = form === composed && sourceOf(html, components) === sourceOf(form, components)
     return lost && find !== replace ? { problem: 'supplied' } : { html }
   }
-  return { problem: 'not_found' }
+  const excerpt = frameEditExcerpt(compact, find)
+  return { problem: 'not_found', ...(excerpt && { excerpt }) }
 }
 
 export type { FrameFields } from './frameFields.ts'
@@ -212,9 +215,6 @@ export class InvalidCommandError extends Error {
     this.name = 'InvalidCommandError'
   }
 }
-
-export const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value)
 
 /** Validate the discriminator before dispatch on either host. */
 export function checkCommandObject(command: unknown): asserts command is Record<string, unknown> & { type: string } {

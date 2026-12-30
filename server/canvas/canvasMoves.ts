@@ -3,6 +3,7 @@ import { actors } from './actor/actorClient.ts'
 import { loadActorContent } from './actor/actorContent.ts'
 import { readInBatches } from './actor/actorFrames.ts'
 import { chunksOf } from '../lib/chunks.ts'
+import { insertDependencies } from '../db/writes/componentRows.ts'
 import { db } from '../db/index.ts'
 import { componentRow, frameRow, revisionRows, tokenRow } from '../db/contentRows.ts'
 import * as t from '../db/schema.ts'
@@ -11,21 +12,8 @@ import * as t from '../db/schema.ts'
 const INSERT_BATCH = 200
 
 /**
- * The way back from canvas actors (`bun run flags move-back`): copy a
- * canvas's frames, components, their revisions and design tokens, as its actor
- * holds them now (server/canvas/actor/actorContent.ts), into their Postgres tables in place
- * of whatever rows were there, with the canvas's token themes, and clear its
- * `frame_store` mark in the same transaction, so the canvas is an ordinary one
- * again. Its frames hold references to those components, so a canvas moved
- * back without them would render none. Pages, history and activity never left
- * Postgres.
- *
- * Stop the server first: one still running keeps writing the canvas's frames
- * to the actor, and anything it writes after the read is not copied. Its
- * canvas saves cannot put the mark back (`frame_store` is written only when a
- * canvas row is made). Browsers' actor sockets are closed and their tickets
- * voided before the read, so no direct edit lands after it either, and a
- * server started afterwards serves the canvas from Postgres and issues none.
+ * Stop the server before migrating. Revoke browser access before reading because later actor writes would be
+ * lost. Copy component dependencies with the frames and switch storage in the same transaction.
  */
 export async function moveCanvasToPostgres(canvasId: string): Promise<{ frames: number; components: number }> {
   const actor = actors.CanvasActor.get(canvasId)
@@ -58,6 +46,7 @@ export async function moveCanvasToPostgres(canvasId: string): Promise<{ frames: 
     const revisions = content.components.flatMap((def) => revisionRows(canvasId, def.id, def.history))
     const tokens = content.tokens.map((token) => tokenRow(canvasId, token))
     for (const rows of chunksOf(components, INSERT_BATCH)) await tx.insert(t.components).values(rows)
+    await insertDependencies(tx, canvasId, content.components)
     for (const rows of chunksOf(revisions, INSERT_BATCH)) await tx.insert(t.componentRevisions).values(rows)
     for (const rows of chunksOf(tokens, INSERT_BATCH)) await tx.insert(t.designTokens).values(rows)
     await tx

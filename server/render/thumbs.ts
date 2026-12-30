@@ -4,22 +4,7 @@ import { renderSource } from '../canvas/frames/unloadedFrames.ts'
 import { stampRender } from '../canvas/frames/frameCompose.ts'
 import { renderStamp, stampCurrent, type RenderStamp } from '../canvas/frames/styleVersion.ts'
 
-/**
- * Persisted dashboard previews: `thumb/<frameId>.jpg` in byte storage,
- * stale-while-revalidate on top.
- *
- * The stored object survives redeploys — which wipe the in-process image
- * cache — so a dashboard never shows blank tiles waiting on Chromium: a
- * possibly-stale thumbnail is served instantly and refreshed in the
- * background. The key is deliberately unversioned; freshness lives in the
- * in-memory `written` map (frameId → the render version the stored thumb
- * was rendered from). After a restart freshness is simply unknown, which
- * degrades to one background re-render per previewed frame — never to a
- * blank tile.
- */
-
-/** what the stored thumb was rendered from: the frame's version and what its canvas
- *  supplied to it (styleVersion.ts); absent = unknown */
+/* A stored preview can survive a restart. A missing stamp means its freshness is unknown. */
 const written = new Map<string, RenderStamp>()
 /** in-flight render+persist per frame — concurrent callers share it */
 const pending = new Map<string, Promise<Buffer>>()
@@ -122,7 +107,7 @@ export async function getStored(frame: Frame): Promise<Buffer | null> {
   const fresh = stampCurrent(frame, written.get(frame.id))
   const throttled = Date.now() - (lastAttempt.get(frame.id) ?? 0) < MIN_REVALIDATE_MS
   if (!fresh && !throttled && !pending.has(frame.id))
-    create(frame).catch((e) => console.error(`thumb revalidate failed for ${frame.id}:`, e))
+    create(frame).catch((e: unknown) => console.error(`thumb revalidate failed for ${frame.id}:`, e))
   return buf
 }
 

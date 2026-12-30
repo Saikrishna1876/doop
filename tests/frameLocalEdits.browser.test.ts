@@ -53,7 +53,7 @@ describe.skipIf(!findBrowserPath())('local frame edits', () => {
       html: '<!doctype html><html><body><div id="target" style="width:100px;height:50px">Edit me</div></body></html>',
     }
     await page.evaluate((frame) => window.elementPanelHarness.seed(frame), saved)
-    const frame = (await (await page.waitForSelector('iframe'))!.contentFrame())!
+    const frame = await (await page.waitForSelector('iframe'))!.contentFrame()
     await frame.waitForSelector('#target')
     return frame
   }
@@ -126,7 +126,7 @@ describe.skipIf(!findBrowserPath())('local frame edits', () => {
       })
     })
     const iframe = (await page.waitForSelector('iframe[data-doop-frame]'))!
-    const frame = (await iframe.contentFrame())!
+    const frame = await iframe.contentFrame()
     await frame.waitForSelector('#preview')
     await frame.evaluate(() => {
       window.addEventListener('message', ({ data }) => {

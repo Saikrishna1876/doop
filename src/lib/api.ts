@@ -1,3 +1,4 @@
+import { recordOf } from '../../shared/isRecord'
 import { nanoid } from 'nanoid'
 import type { PropertyCommand } from '../../shared/componentPropertyCommand'
 import type { InstanceChange } from '../../shared/componentCommands'
@@ -74,7 +75,7 @@ export class ApiError extends Error {
     this.status = status
     if (retryAfterS !== undefined) this.retryAfterS = retryAfterS
     try {
-      this.body = JSON.parse(text)
+      this.body = recordOf(JSON.parse(text))
     } catch {
       this.body = {}
     }
@@ -122,16 +123,17 @@ export async function req<T>(url: string, init?: RequestInit, route?: string): P
     error.request = `${(asked.method ?? 'GET').toUpperCase()} ${route ?? routeOf(url)}`
     throw error
   }
-  return res.status === 204 ? (undefined as T) : res.json()
+  const body: unknown = res.status === 204 ? undefined : await res.json()
+  return body as T
 }
 
 type CallInput<Key extends ApiRouteKey> = RouteInput<Key> & Pick<RequestInit, 'signal'>
+/** What `call` takes after the key: nothing is needed for a route that asks for nothing. */
+export type CallArgs<Key extends ApiRouteKey> =
+  object extends CallInput<Key> ? [input?: CallInput<Key>] : [input: CallInput<Key>]
 type Sent = { body?: unknown; file?: Blob; signal?: AbortSignal }
 
-export function call<Key extends ApiRouteKey>(
-  key: Key,
-  ...[input]: object extends CallInput<Key> ? [input?: CallInput<Key>] : [input: CallInput<Key>]
-): Promise<RouteAnswer<Key>> {
+export function call<Key extends ApiRouteKey>(key: Key, ...[input]: CallArgs<Key>): Promise<RouteAnswer<Key>> {
   const { body, file, signal } = (input ?? {}) as Sent
   const [method, path] = key.split(' ') as [string, string]
   const init = { method, signal, ...(file ? fileBody(file) : body !== undefined && { body: JSON.stringify(body) }) }
@@ -322,7 +324,6 @@ export const api = {
     }),
   copyCommunityCanvas: (id: string) => call('POST /api/community/:id/copy', { id }),
   /* collaborators: the owner plus invited members */
-  listMembers: (canvasId: string) => call('GET /api/canvases/:id/members', { id: canvasId }),
   inviteMember: (canvasId: string, email: string, role: CanvasRole = 'edit') =>
     call('POST /api/canvases/:id/members', { id: canvasId, body: { email, role } }),
   setMemberRole: (canvasId: string, userId: string, role: CanvasRole) =>
@@ -337,7 +338,6 @@ export const api = {
     call('DELETE /api/canvases/:id/sync-keys/:keyId', { id: canvasId, keyId }),
   syncFlow: (canvasId: string) => call('GET /api/canvases/:id/sync-flow', { id: canvasId }),
   /* agent keys: bearer credentials for headless MCP clients */
-  listAgentKeys: () => call('GET /api/agent-keys'),
   createAgentKey: (name: string) => call('POST /api/agent-keys', { body: { name } }),
   deleteAgentKey: (keyId: string) => call('DELETE /api/agent-keys/:id', { id: keyId }),
   listMcpConnections: () => call('GET /api/mcp-connections'),
@@ -379,8 +379,6 @@ export const api = {
     call('PUT /api/canvases/:id/decision-capture', { id: canvasId, body: { enabled } }),
   deleteDecision: (canvasId: string, decisionId: string) =>
     call('DELETE /api/canvases/:id/decisions/:decisionId', { id: canvasId, decisionId }),
-  resolveProposal: (canvasId: string, pid: string, accept: boolean) =>
-    call('POST /api/canvases/:id/proposals/:pid', { id: canvasId, pid, body: { accept } }),
   /* raw image bytes -> permanent /a/ URL (plan limit and type checked server-side) */
   uploadAsset: (canvasId: string, file: Blob) =>
     call('POST /api/canvases/:id/assets', { id: canvasId, file }).catch((error: unknown) => {
@@ -545,7 +543,6 @@ export const api = {
     }),
   updateLibraryEverywhere: (canvasId: string) =>
     call('POST /api/canvases/:id/library/update-consumers', { id: canvasId }),
-  workspaceLibraries: (workspaceId: string) => call('GET /api/workspaces/:id/libraries', { id: workspaceId }),
   /** `stands`: is the element still where `element` says? */
   createComponent: (canvasId: string, body: RouteBody<'POST /api/canvases/:id/components'>, stands: () => boolean) =>
     sendWhileBusy(() => call('POST /api/canvases/:id/components', { id: canvasId, body }), stands),
@@ -685,7 +682,6 @@ export const api = {
   /* workspaces: the shared, per-seat paid space for a team */
   listWorkspaces: () => call('GET /api/workspaces'),
   createWorkspace: (name: string) => call('POST /api/workspaces', { body: { name } }),
-  getWorkspace: (id: string) => call('GET /api/workspaces/:id', { id }),
   updateWorkspace: (id: string, change: RouteBody<'PATCH /api/workspaces/:id'>) =>
     call('PATCH /api/workspaces/:id', { id, body: change }),
   /* the workspace's frame statuses; null goes back to the defaults */
@@ -695,8 +691,6 @@ export const api = {
   listFolders: (workspaceId: string) => call('GET /api/workspaces/:id/folders', { id: workspaceId }),
   createFolder: (workspaceId: string, name: string, parentId: string | null = null) =>
     call('POST /api/workspaces/:id/folders', { id: workspaceId, body: { name, parentId } }),
-  getFolder: (workspaceId: string, folderId: string) =>
-    call('GET /api/workspaces/:id/folders/:folderId', { id: workspaceId, folderId }),
   updateFolder: (
     workspaceId: string,
     folderId: string,
@@ -711,7 +705,6 @@ export const api = {
     grant: RouteBody<'PUT /api/workspaces/:id/folders/:folderId/grants'>,
   ) => call('PUT /api/workspaces/:id/folders/:folderId/grants', { id: workspaceId, folderId, body: grant }),
   /* user groups: named sets of a workspace's members that folders are shared with */
-  listGroups: (workspaceId: string) => call('GET /api/workspaces/:id/groups', { id: workspaceId }),
   createGroup: (workspaceId: string, name: string) =>
     call('POST /api/workspaces/:id/groups', { id: workspaceId, body: { name } }),
   renameGroup: (workspaceId: string, groupId: string, name: string) =>
@@ -734,7 +727,6 @@ export const api = {
   revokeWorkspaceInvite: (id: string, inviteId: string) =>
     call('DELETE /api/workspaces/:id/invites/:inviteId', { id, inviteId }),
   /* billing: the catalogue, and the hosted Stripe pages */
-  billingPlans: () => call('GET /api/billing/plans'),
   /** `seats` is how many to pay for; the bill never counts fewer than the members */
   workspaceCheckout: (id: string, interval: BillingInterval, seats?: number) =>
     call('POST /api/workspaces/:id/billing/checkout', { id, body: { interval, seats } }),
