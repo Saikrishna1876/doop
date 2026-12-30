@@ -28,6 +28,13 @@ or a lint test. The rules code has to follow are in [CODESTYLE.md](CODESTYLE.md#
     nothing else is).
   - `doop/isolated-functions` on `server/`, `shared/` and `cli/`
     ([CODESTYLE.md](CODESTYLE.md#isolated-functions)).
+- `typescript/no-namespace` allows declarations: `declare global { namespace Express }` is how Express request typing
+  is extended here. `no-unused-vars` exempts `_`-prefixed names and rest siblings.
+- `reportUnusedDisableDirectives` reports a disable comment that switches nothing off, a misspelt or outdated rule name
+  included. oxlint reads `eslint-disable` and `oxlint-disable` comments alike.
+- `unicorn/filename-case` checks file names ([CODESTYLE.md](CODESTYLE.md#file-names)) through three overrides, one per
+  style. The last one that matches a file counts, so `src/components/ui/**` comes after `src/components/**`.
+  `tests/fileNamesLint.fast.test.ts` checks a good and a bad name in each folder.
 - `public/**/*.js` (the embeddable snippet) is treated as plain, unbundled, ES5-flavoured browser
   JS on purpose - it ships as-is to run wherever the host page runs. It gets a relaxed rule set
   (no-unused-expressions off, unused-vars allows caught errors) rather than the TS-project rules.
@@ -42,6 +49,9 @@ or a lint test. The rules code has to follow are in [CODESTYLE.md](CODESTYLE.md#
   ([TESTING.md](TESTING.md)), to what is safe there: no `vi.mock`, `vi.doMock`, `vi.hoisted`, `vi.resetModules`,
   `vi.stubGlobal`, `vi.stubEnv` or `vi.useFakeTimers`, and no `@vitest-environment` (found anywhere in the file's
   text, with vitest's own pattern). Its message says the fix: drop `.fast` from the file name.
+- `boundaries/server-areas` reads the areas of `server/`, their order and the imports it lets through from
+  `scripts/lint-server-areas.mjs`. A new area gets its place in `AREAS` there. An entry of `POINTING_UP` whose import
+  is gone is reported on its file. A file a worker is started from (`new URL('…', import.meta.url)`) is not an import.
 - `doop/isolated-functions` is eslint-plugin-unicorn's rule of that name, written out as an oxlint JS plugin with its
   messages kept: the package itself needs ESLint beside it.
 

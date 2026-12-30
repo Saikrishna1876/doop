@@ -4,7 +4,7 @@ import { rosterFor } from '../../workspaces/customAgents.ts'
 import type { AgentTask } from '../../../shared/types.ts'
 
 /* ------------------------------------------------------------------ */
-/* Agent routing: a board card carries an ordered pipeline of roles and */
+/* Agent routing: a card carries an ordered pipeline of roles and       */
 /* is only ever visible to the role at its current stage. Feedback and  */
 /* element comments carry a target agent instead. Untargeted work stays */
 /* open to anyone — that's what outside MCP agents pick up.             */
@@ -17,7 +17,7 @@ export function pipelineOf(task: AgentTask): string[] {
 
 /** The roster a canvas's work is addressed with: the built-in team plus its
  *  custom agents. */
-export function canvasRoster(canvasId: string): Roster {
+export function canvasRoster(canvasId: string): Promise<Roster> {
   return rosterFor(store.getCanvas(canvasId))
 }
 

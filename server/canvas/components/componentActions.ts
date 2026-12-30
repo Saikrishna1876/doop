@@ -1,5 +1,4 @@
 import { htmlComponentRuntime } from '../../../shared/htmlComponentRuntime.ts'
-import { isApproved } from '../../../shared/frameStatuses.ts'
 import {
   USE_TAG,
   activeComponents,
@@ -8,24 +7,18 @@ import {
   type ComponentDef,
   type LibraryComponent,
 } from '../../../shared/components.ts'
+import type { LibraryStatus } from '../../../shared/api/components.ts'
 import * as commands from '../../../shared/componentCommands.ts'
 import * as libraryCommands from '../../../shared/libraryCommands.ts'
 import {
   ComponentError,
   fail,
   freeNameIn,
-  type CreateFromElement,
   type CreateFromHtml,
-  type CreateResult,
   type DeleteResult,
-  type InsertInput,
-  type InstanceChange,
-  type RestoreResult,
-  type UpdateInput,
-  type UpdateResult,
 } from '../../../shared/componentCommands.ts'
 import { agentDocument, describeInstances, type AgentInstance } from '../../../shared/agentFrame.ts'
-import { editInForms, frameForms, type FrameEdit, type FrameForms } from '../../../shared/frameCommands.ts'
+import type { FrameEdit } from '../../../shared/frameCommands.ts'
 import type { Actor, Canvas, Frame } from '../../../shared/types.ts'
 import { decodeQuotes, familyKey, fontFaceRule, usesFamily, type CustomFont } from '../../../shared/fonts.ts'
 import { fontsForCanvas } from '../../assets/fonts.ts'
@@ -49,14 +42,12 @@ import {
   snapshotClosure,
   unpublishLibrary as dropLibrary,
   workspaceCanvases,
-  type LibraryChangeEntry,
 } from './componentLibrary.ts'
 import * as propagation from '../frames/propagation.ts'
 import { WorkBudgetError } from '../workBudget.ts'
 import { afterCommit, atomic } from '../../db/writes/journal.ts'
 import { NOT_PLACED, placementsOf } from './componentPlacements.ts'
-import { instancesOf, usageOf } from './componentUsage.ts'
-import { RetryLaterError } from '../../lib/retryLater.ts'
+import { usageOf } from './componentUsage.ts'
 import { store } from '../store.ts'
 import { readAgentFrame } from '../frames/framePatch.ts'
 import { mayPublishLibrary } from '../../workspaces/workspaces.ts'
@@ -70,7 +61,7 @@ import { mayPublishLibrary } from '../../workspaces/workspaces.ts'
  * restored; instances placed and changed) are
  * shared/componentCommands.ts, run here over the server's store
  * (server/canvas/components/componentCommandStore.ts) as a canvas actor runs them over its own.
- * Spec: .context/specs/components.md.
+ * See .context/reference/component-model.md.
  */
 
 export { ComponentError }
@@ -298,26 +289,6 @@ export function compactFrameHtml(frame: Frame): string {
   return agentDocument(frame.html, contextFor(frame.canvasId), store.getCanvas(frame.canvasId)?.components ?? [])
 }
 
-/**
- * One exact find-and-replace in a frame, tried in each form an agent may have copied the
- * text from (shared/frameCommands.ts `editInForms`): the compact form, the stored source and
- * the composed document. An edit that only changed what the canvas supplies is refused.
- */
-export function editFrameHtml(frame: Frame, find: string, replace: string): FrameEdit {
-  return editInForms(serverFrameForms(frame), find, replace, store.getCanvas(frame.canvasId)?.components ?? [])
-}
-
-/** A frame's HTML in every form an agent may have read it in (shared/frameCommands.ts). */
-export function serverFrameForms(frame: Frame): FrameForms {
-  const canvas = store.getCanvas(frame.canvasId)
-  const source = {
-    components: canvas?.components ?? [],
-    tokens: canvas?.tokens ?? [],
-    themes: canvas?.tokenThemes ?? [],
-  }
-  return frameForms(frame.html, source, contextFor(frame.canvasId))
-}
-
 const SUPPLIED_EDIT =
   'that text is part of what Doop supplies to the frame (a component’s stylesheet or the design-token values), not of the frame itself: change the component with update_component or the token with set_tokens'
 
@@ -384,12 +355,9 @@ export type {
   CommandIds,
   CreateFromElement,
   CreateFromHtml,
-  CreateResult,
   InsertInput,
   InstanceChange,
-  RestoreResult,
   UpdateInput,
-  UpdateResult,
 } from '../../../shared/componentCommands.ts'
 
 /** A command's work over the server's store, its element ids and part keys drawn from the
@@ -411,79 +379,16 @@ function requireCanvas(canvasId: string): Canvas {
   return canvas
 }
 
-/** A component made from an element. */
-export const createComponentFromElement = atomic(function createComponentFromElement(
-  canvasId: string,
-  input: CreateFromElement,
-  actor: Actor,
-  ids?: commands.CommandIds,
-): CreateResult {
-  return withStore(canvasId, actor, ids, (host) => commands.createFromElement(host, input))
-})
-
-/** A new design with nowhere to live yet: its main goes on the Components page, as a frame of its own. */
-export const createComponentFromHtml = atomic(function createComponentFromHtml(
-  canvasId: string,
-  input: CreateFromHtml,
-  actor: Actor,
-  ids?: commands.CommandIds,
-): CreateResult {
-  return withStore(canvasId, actor, ids, (host) => commands.createFromHtml(host, input))
-})
-
 /** Several components from new markup, each its own unit (shared/componentCommands.ts
- *  `createComponentsIn`); `after` runs right after each is made, before the next. */
-export function createComponents<T extends commands.CreatedEntry>(
+ *  `createComponentsIn`). */
+export function createComponents(
   canvasId: string,
   entries: readonly CreateFromHtml[],
   actor: Actor,
-  after?: (made: Extract<commands.CreatedEntry, { ok: true }>, entry: CreateFromHtml) => T,
   ids?: commands.CommandIds,
-) {
-  return withStore(canvasId, actor, ids, (host) => commands.createComponentsIn(host, entries, after))
+): commands.CreatedEntry[] {
+  return withStore(canvasId, actor, ids, (host) => commands.createComponentsIn(host, entries))
 }
-
-export const updateComponent = atomic(function updateComponent(
-  canvasId: string,
-  ref: string,
-  input: UpdateInput,
-  actor: Actor,
-  ids?: commands.CommandIds,
-): UpdateResult {
-  requireCanvas(canvasId)
-  return withStore(canvasId, actor, ids, (host) => commands.updateComponentIn(host, ref, input))
-})
-
-export function restoreComponentVersion(
-  canvasId: string,
-  ref: string,
-  rev: number,
-  actor: Actor,
-  ids?: commands.CommandIds,
-): UpdateResult {
-  return withStore(canvasId, actor, ids, (host) => commands.restoreComponentVersionIn(host, ref, rev))
-}
-
-export const insertInstance = atomic(function insertInstance(
-  canvasId: string,
-  input: InsertInput,
-  actor: Actor,
-  ids?: commands.CommandIds,
-): { frame: Frame; instanceId: string } {
-  return withStore(canvasId, actor, ids, (host) => commands.insertInstanceIn(host, input))
-})
-
-/** One frame write however many instances change, so the whole batch is one undo step. */
-export const changeInstances = atomic(function changeInstances(
-  canvasId: string,
-  frameId: string,
-  changes: InstanceChange[],
-  actor: Actor,
-  ids?: commands.CommandIds,
-  detachComponents?: readonly string[],
-): { frame: Frame; missing: string[]; detached?: number } {
-  return withStore(canvasId, actor, ids, (host) => commands.changeInstancesIn(host, frameId, changes, detachComponents))
-})
 
 /** Delete a component, softly (shared/componentCommands.ts `deleteComponentIn`): no frame is
  *  written and its instances keep their look. restoreComponent undoes it; cutting the instances
@@ -496,17 +401,6 @@ export const deleteComponent = atomic(function deleteComponent(
 ): DeleteResult {
   requireCanvas(canvasId)
   return withStore(canvasId, actor, ids, (host) => commands.deleteComponentIn(host, ref))
-})
-
-/** Bring a deleted component back (shared/componentCommands.ts `restoreComponentIn`). */
-export const restoreComponent = atomic(function restoreComponent(
-  canvasId: string,
-  ref: string,
-  actor: Actor,
-  ids?: commands.CommandIds,
-): RestoreResult {
-  requireCanvas(canvasId)
-  return withStore(canvasId, actor, ids, (host) => commands.restoreComponentIn(host, ref))
 })
 
 export interface DetachQueued {
@@ -536,56 +430,6 @@ export function detachAllInstances(canvasId: string, ref: string, actor: Actor):
     frameIds: usage.instances ? usage.frames.map((frame) => frame.id) : [],
   }
 }
-
-type Detached = Pick<ReturnType<typeof changeInstances>, 'frame' | 'detached'>
-
-/** One frame's turn in the detach queue: an ordinary write, so history is filed, sign-off on
- *  an approved frame goes back to review and the room sees it. `detach` cuts the instances of
- *  these components loose, on this thread when it is left out. */
-export async function detachInFrame(
-  canvasId: string,
-  frameId: string,
-  componentIds: string[],
-  actor: Actor,
-  turn?: propagation.FrameTurn,
-  detach: (componentIds: string[]) => Detached | Promise<Detached> = (ids) =>
-    changeInstances(canvasId, frameId, [], actor, undefined, ids),
-): Promise<propagation.FrameOutcome> {
-  turn?.signal.throwIfAborted()
-  const canvas = store.getCanvas(canvasId)
-  const frame = store.getFrame(frameId)
-  if (!canvas || !frame || frame.canvasId !== canvasId) return {}
-  /* a frame an agent is streaming into is not rewritten under it. The request is kept until
-     the stream closes (actions.finishStream resumes it), not dropped and not retried meanwhile */
-  if (actions.isFrameMidStream(frameId)) return { defer: true }
-  const used = componentIds.filter((id) => instancesOf(canvas, frame, id))
-  if (!used.length) return {}
-  const approvalLost = isApproved(frame.approval)
-  try {
-    const { frame: updated, detached } = await detach(used)
-    if (!detached) return {}
-    return { count: detached, touched: { id: updated.id, name: updated.name, approvalLost } }
-  } catch (error) {
-    if (error instanceof RetryLaterError) return { requeue: true }
-    throw error
-  }
-}
-
-function detachDrained(canvasId: string, report: propagation.DrainReport, actor: Actor) {
-  if (!report.count) return
-  const names = report.components.flatMap((id) => {
-    const def = store.getComponents(canvasId).find((candidate) => candidate.id === id)
-    return def ? [`“${def.name}”`] : []
-  })
-  const frames = report.frames.length
-  actions.logComponent(
-    canvasId,
-    actor,
-    `detached ${report.count} instance${report.count === 1 ? '' : 's'} of ${names.join(', ')} in ${frames} frame${frames === 1 ? '' : 's'}; ${report.count === 1 ? 'it keeps its' : 'they keep their'} look as plain markup`,
-  )
-}
-
-propagation.registerFrameTask('detach', { frame: detachInFrame, drained: detachDrained })
 
 /* ------------------------------------------------------------------ */
 /* Libraries: another canvas's component, pulled in on request.         */
@@ -664,7 +508,7 @@ export function syncComponent(
 
 /* ------------------------------------------------------------------ */
 /* Workspace libraries: published once, used on every canvas there.     */
-/* Spec: .context/specs/workspace-component-library.md.                 */
+/* See .context/reference/component-libraries.md.                   */
 /* ------------------------------------------------------------------ */
 
 export function requireLibraryPlan(canvas: Canvas, doing: string) {
@@ -682,14 +526,17 @@ export function requireLibraryPlan(canvas: Canvas, doing: string) {
 
 /** Whether the workspace's publish setting lets this person publish from the
  *  canvas (true where there is no workspace: the plan check speaks there). */
-export function mayPublishFrom(canvas: Pick<Canvas, 'workspaceId'>, userId: string | undefined): boolean {
+export async function mayPublishFrom(
+  canvas: Pick<Canvas, 'workspaceId'>,
+  userId: string | undefined,
+): Promise<boolean> {
   return !canvas.workspaceId || mayPublishLibrary(canvas.workspaceId, userId)
 }
 
 /** The one gate on who publishes and withdraws: REST, MCP and the resident
  *  agent all reach the library through the two functions that call it. */
-export function requireLibraryPublisher(canvas: Canvas, userId: string | undefined) {
-  if (mayPublishFrom(canvas, userId)) return
+export async function requireLibraryPublisher(canvas: Canvas, userId: string | undefined): Promise<void> {
+  if (await mayPublishFrom(canvas, userId)) return
   throw new LibraryPublisherError(
     "Publishing to this workspace's library is limited to its owner and admins. One of them can publish this, or change who may publish in the workspace's General settings.",
   )
@@ -758,14 +605,6 @@ function pullFromLibrary(canvasId: string, def: ComponentDef, actor: Actor, quie
   )
 }
 
-export interface LibraryStatus {
-  /** whether this canvas has published anything */
-  library: boolean
-  changes: LibraryChangeEntry[]
-  published_at?: number
-  published_by?: string
-}
-
 /** A canvas as a library: what it has published and what publishing now would change. */
 export function libraryStatus(canvas: Canvas): LibraryStatus {
   const snapshots = publishedOn(canvas.id)
@@ -822,7 +661,7 @@ export function waitingLibraryUpdates(canvas: Canvas): ComponentDef[] {
  *  (each with what it is built from). Other canvases see an update and pull it when they choose.
  *  `publisherId` is the account acting (the agent's person, for an agent), checked against the
  *  workspace's publish setting. */
-export const publishToLibrary = atomic(function publishToLibrary(
+export async function publishToLibrary(
   canvasId: string,
   refs: readonly string[] | undefined,
   actor: Actor,
@@ -831,7 +670,13 @@ export const publishToLibrary = atomic(function publishToLibrary(
   const canvas = store.getCanvas(canvasId)
   if (!canvas) fail('canvas not found')
   requireLibraryPlan(canvas, 'Publishing a library')
-  requireLibraryPublisher(canvas, publisherId)
+  await requireLibraryPublisher(canvas, publisherId)
+  return publish(canvasId, refs, actor)
+}
+
+const publish = atomic(function publish(canvasId: string, refs: readonly string[] | undefined, actor: Actor) {
+  const canvas = store.getCanvas(canvasId)
+  if (!canvas) fail('canvas not found')
   const ids = refs?.map((ref) => {
     const def = requireComponent(canvasId, ref)
     if (def.source?.library)
@@ -857,7 +702,7 @@ export const publishToLibrary = atomic(function publishToLibrary(
 })
 
 /** Stop offering this canvas's components to the workspace. Nothing changes on canvases using them. */
-export const unpublishFromLibrary = atomic(function unpublishFromLibrary(
+export async function unpublishFromLibrary(
   canvasId: string,
   refs: readonly string[] | undefined,
   actor: Actor,
@@ -865,11 +710,17 @@ export const unpublishFromLibrary = atomic(function unpublishFromLibrary(
 ) {
   const canvas = store.getCanvas(canvasId)
   if (!canvas) fail('canvas not found')
-  requireLibraryPublisher(canvas, publisherId)
+  await requireLibraryPublisher(canvas, publisherId)
+  return unpublish(canvasId, refs, actor)
+}
+
+const unpublish = atomic(function unpublish(canvasId: string, refs: readonly string[] | undefined, actor: Actor) {
+  const canvas = store.getCanvas(canvasId)
+  if (!canvas) fail('canvas not found')
   const ids = refs?.map(
     (ref) => publishedOn(canvasId).find((entry) => entry.id === ref || entry.name === ref)?.id ?? ref,
   )
-  const gone = dropLibrary(canvasId, ids)
+  const gone = dropLibrary(canvas, ids)
   if (gone.length) {
     actions.logComponent(
       canvasId,
@@ -894,56 +745,19 @@ export interface LibraryUpdateOptions {
   publisherId: string | undefined
 }
 
-export interface LibraryConsumerUpdate {
-  canvas_id: string
-  canvas_name: string
-  /** the linked components brought up to the publication */
-  updated: string[]
-  /** frames that show the update: rendered again from their components, and written only
-   *  where what they store changed too */
-  frames_changed: number
-  /** always 0: a frame following its components keeps its sign-off (2026-11-12). Kept so
-   *  readers of the report do not break */
-  approvals_withdrawn: number
-}
-
-export interface LibrarySkippedConsumer {
-  /** absent for a canvas the account cannot open */
-  canvas_id?: string
-  canvas_name?: string
-  /** `not_reached`: the update stopped at an earlier canvas, and left this one as it was */
-  reason: 'no_edit_access' | 'failed' | 'not_reached'
-  message: string
-}
-
-export interface LibraryUpdateReport {
-  library: { canvas_id: string; canvas_name: string }
-  canvases: LibraryConsumerUpdate[]
-  skipped: LibrarySkippedConsumer[]
-}
-
 /** Pull the library's publication into one loaded canvas. A refusal part of the way
  *  leaves what was already pulled in place, so both halves are returned. */
 export function pullIntoConsumer(canvas: Canvas, from: Canvas, actor: Actor) {
   const pulled = libraryCommands.pullLibraryIn(waitingLibraryUpdates(canvas), from.id, (def) =>
     pullFromLibrary(canvas.id, def, actor, true),
   )
-  const updated = new Set(pulled.updated)
-  const { frames, refusal } = pulled
-  if (updated.size)
+  const { updated, frames, refusal } = pulled
+  if (updated.length)
     actions.logComponent(
       canvas.id,
       actor,
-      `updated ${[...updated].map((name) => `“${name}”`).join(', ')} from the workspace library “${from.name}”, which was updated on every canvas using it`,
+      `updated ${updated.map((name) => `“${name}”`).join(', ')} from the workspace library “${from.name}”, which was updated on every canvas using it`,
     )
-  const update: LibraryConsumerUpdate | undefined = updated.size
-    ? {
-        canvas_id: canvas.id,
-        canvas_name: canvas.name,
-        updated: [...updated],
-        frames_changed: frames.size,
-        approvals_withdrawn: [...frames.values()].filter(Boolean).length,
-      }
-    : undefined
-  return { update, refusal }
+  const approvalsWithdrawn = [...frames.values()].filter(Boolean).length
+  return { updated, framesChanged: frames.size, approvalsWithdrawn, refusal }
 }

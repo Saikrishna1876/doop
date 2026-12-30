@@ -6,7 +6,7 @@ import { Client, sharedServer, type Server } from './harness.ts'
  * View-only and comment-only share links, against the real server: what a
  * link visitor may read, comment and change over REST, the WebSocket room
  * and MCP (authenticated with the visitor's own agent key). Spec:
- * .context/specs/share-link-roles.md
+ * .context/reference/access.md
  */
 
 let server: Server
@@ -269,6 +269,31 @@ describe('share link roles', () => {
       expect(res.status).toBe(403)
     })
 
+    it('distinguishes a reply to an agent from a reply to its operator when enforcing blocks', async () => {
+      const ownerId = (await (await owner.get('/api/me')).json()).id
+      const block = await visitor.post('/api/safety/blocks', { canvasId, userId: ownerId })
+      expect(block.ok).toBe(true)
+      try {
+        const post = (client: Client) =>
+          client.post(`/api/canvases/${canvasId}/comments`, { pageId, x: 1, y: 2, text: 'Question' })
+        const thread = await (await post(owner)).json()
+        const agent = await mcpCall(visitorKey, 'reply_to_comment', {
+          canvas_id: canvasId,
+          comment_id: thread.id,
+          text: 'Draft',
+          agent_name: 'A',
+        })
+        expect(agent.isError, agent.text).toBe(false)
+        const reply = JSON.parse(agent.text)
+        const answer = (id: string) => owner.post(`/api/comments/${id}/replies`, { text: 'Feedback' })
+        expect((await answer(reply.id)).status).toBe(200)
+        const human = await (await post(visitor)).json()
+        expect((await answer(human.id)).status).toBe(403)
+      } finally {
+        await visitor.delete('/api/safety/blocks/' + ownerId)
+      }
+    })
+
     it('lets the visitor’s agent reply over MCP but not edit', async () => {
       const root = await (
         await visitor.post(`/api/canvases/${canvasId}/comments`, { pageId, x: 2, y: 2, text: 'Question' })
@@ -289,6 +314,43 @@ describe('share link roles', () => {
       expect(write.isError).toBe(true)
       expect(write.text).toContain('can only comment')
     })
+  })
+
+  it('has agents wait for somebody typing in a frame only while that person may edit it', async () => {
+    const ownerKey = (await (await owner.post('/api/agent-keys', { name: 'owner-agent' })).json()).secret
+    const redesign = (title: string) =>
+      fetch(`${server.base}/api/v1/frames/${frameId}/html`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${ownerKey}`, 'Doop-Agent': 'Designer', 'Content-Type': 'text/html' },
+        body: `<h1>${title}</h1>`,
+      })
+    await setLink('view')
+    const watcher = await Room.join(owner, canvasId)
+    const room = await Room.join(visitor, canvasId)
+    /* what one connection sends is taken in order: the cursor is here, so the typing has been heard */
+    const type = async (x: number) => {
+      room.send({ type: 'typing', frameId })
+      room.send({ type: 'cursor', x, y: 0 })
+      await watcher.waitFor((m) => m.type === 'cursor' && m.x === x)
+    }
+    try {
+      await type(1)
+      expect((await redesign('While a viewer claims to type')).status).toBe(200)
+
+      await setLink('edit')
+      await room.waitFor((m) => m.type === 'role' && m.role === 'edit')
+      await type(2)
+      const refused = await redesign('While an editor types')
+      expect([refused.status, refused.headers.get('retry-after')]).toEqual([503, '1'])
+      expect(await refused.text()).toContain('is typing in this frame, so nothing was written')
+
+      await setLink('view')
+      await room.waitFor((m) => m.type === 'role' && m.role === 'view')
+      expect((await redesign('Once the editor is a viewer again')).status).toBe(200)
+    } finally {
+      watcher.close()
+      room.close()
+    }
   })
 
   it('lets an editor turn off capture and delete a decision for everyone on that canvas', async () => {
@@ -318,7 +380,7 @@ describe('share link roles', () => {
       await server.sql('create table hold_decision(id text references decisions(id))')
       try {
         await server.sql(`insert into hold_decision values ('${id}')`)
-        expect((await visitor.delete(`${base}/decisions/${id}`)).status).toBe(422)
+        expect((await visitor.delete(`${base}/decisions/${id}`)).status).toBe(503)
         expect(await rows()).toEqual([{ id }])
         expect(room.messages.some((m) => m.type === 'decision:deleted')).toBe(false)
       } finally {

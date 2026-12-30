@@ -8,12 +8,12 @@ import type { StoryCapture } from '../../../shared/storybookCapture.ts'
 import { readStorybook } from './importer.ts'
 import { jobById, jobView, runningJobOn, startStorybookJob, waitForJob, type StorybookJob } from './jobs.ts'
 import { publicView, sourceByUrl, sourcesOf } from './sources.ts'
-import { parsePicks } from './routes.ts'
+import { storybookPicks } from '../../../shared/api/storybook.ts'
 
 /**
  * Storybook over MCP: list a Storybook's components, import them (or what the CLI captured on the
  * developer's machine), sync what a canvas imports from. Imports run on as a job; a call waits up
- * to `WAIT_MS` and then answers with its progress. Spec: .context/specs/storybook-import.md.
+ * to `WAIT_MS` and then answers with its progress. See .context/reference/storybook.md.
  */
 
 const WAIT_MS = 50_000
@@ -190,7 +190,7 @@ export function registerStorybookMcpTools(server: McpServer, helpers: McpToolHel
       if (!url) return err('pass the Storybook url')
       try {
         const base = storybookBase(url).href
-        const picks = parsePicks(
+        const { data: picks } = storybookPicks.safeParse(
           (components ?? []).map((pick) =>
             typeof pick === 'string' ? pick : { title: pick.title, storyId: pick.story_id, select: pick.select },
           ),

@@ -10,32 +10,34 @@ process.env.DOOP_WRITE_OUT_GUARD = 'throw'
 
 const actions = await import('../server/canvas/actions.ts')
 const { store } = await import('../server/canvas/store.ts')
-const { compactFrameHtml, createComponentFromHtml, instancesIn } =
-  await import('../server/canvas/components/componentActions.ts')
+const { createComponentFromHtml } = await import('../server/canvas/frames/frameComponents.ts')
+const { compactFrameHtml, instancesIn } = await import('../server/canvas/components/componentActions.ts')
 const { composedHtml } = await import('../server/canvas/frames/frameCompose.ts')
 const { forgetView, htmlAtHand, withHtml } = await import('../server/canvas/frames/frameHtml.ts')
 const { keepFrameMap, standingMap } = await import('../server/canvas/frames/frameMaps.ts')
 const { inspectFrameInstances, readFrame } = await import('../server/canvas/frames/frameRead.ts')
+const { readDesign, rewriteFrame } = await import('../server/canvas/frames/frameRewrite.ts')
 const { runOperation } = await import('../server/canvas/workBudget.ts')
 
 const user: Actor = { name: 'Ada', kind: 'user', color: '#2743ee' }
 let canvasId: string
 let card: string
 
-beforeEach(() => {
+beforeEach(async () => {
   canvasId = store.createCanvas('reads', 'ada').id
   actions.wire(
     () => {},
     () => {},
   )
-  component('Tag', '<b class="tag"><i class="dot"></i><span data-doop-prop="label">New</span></b>')
-  component('Row', `<section>${'<doop-use component="Tag"></doop-use><p>Cell</p>'.repeat(30)}</section>`)
-  card = component('Card', '<div class="card"><h3 data-doop-slot="title">Title</h3></div>')
+  await component('Tag', '<b class="tag"><i class="dot"></i><span data-doop-prop="label">New</span></b>')
+  await component('Row', `<section>${'<doop-use component="Tag"></doop-use><p>Cell</p>'.repeat(30)}</section>`)
+  card = await component('Card', '<div class="card"><h3 data-doop-slot="title">Title</h3></div>')
   actions.createTokens(canvasId, [{ name: '--ink', value: '#123456', type: 'color' }], user)
 })
 afterEach(() => vi.restoreAllMocks())
 
-const component = (name: string, html: string) => createComponentFromHtml(canvasId, { name, html }, user).component.id
+const component = async (name: string, html: string) =>
+  (await createComponentFromHtml(canvasId, { name, html }, user)).component.id
 
 const ROWS = '<doop-use component="Row"></doop-use>'.repeat(90)
 const SLOTTED = '<doop-use component="Card"><doop-slot name="title"><b>Hello</b></doop-slot></doop-use>'
@@ -112,6 +114,37 @@ it('answers of the frame as it was asked about, not of a write that came meanwhi
   expect(html).toContain('>Before</h1>')
   expect(html).toContain('--ink:#123456')
   expect(frame.html).toContain('>After</h1>')
+})
+
+describe('to be rewritten (server/canvas/frames/frameRewrite.ts)', () => {
+  const claude = actions.resolveActor({ name: 'Claude', kind: 'agent' })
+  const restyle = (frame: Frame) =>
+    actions.updateFrame(frame.id, { html: frame.html.replace('<body', '<body class="new"') }, user)
+
+  it('comes with the version that was read, not one written meanwhile', async () => {
+    const frame = held(ROWS)
+    const version = String(frame.updatedAt)
+    const reading = asAgent(() => readDesign(frame, { rendered: true }))
+    restyle(frame)
+    const design = await reading
+    expect(design.html).not.toContain('class="new"')
+    expect(design.version).toBe(version)
+    expect(String(frame.updatedAt)).not.toBe(version)
+  })
+
+  it('is refused for a change the agent has not seen without being read on this thread', async () => {
+    const frame = held(`${ROWS}<div data-doop-component="${card}" class="card"><h3>Mine</h3></div>`)
+    const { version } = await asAgent(() => readDesign(frame))
+    restyle(frame)
+    keepFrameMap(frame, restingMap(frame.html, store.getComponents(canvasId)).map)
+    forgetView(frame)
+    const write = vi.fn()
+    const rewriting = runOperation('mcp set_frame_html', canvasId, () =>
+      rewriteFrame(frame, { actor: claude, surface: 'mcp', version }, write),
+    )
+    await expect(rewriting).rejects.toThrow('Refused, nothing was written: this frame was changed by Ada')
+    expect(write).not.toHaveBeenCalled()
+  })
 })
 
 it('leaves the frame written out for whoever reads it next', async () => {

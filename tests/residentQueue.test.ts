@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { storeTasks, storedComments, storedFeedback } from './support/persistStandIn.ts'
 import type { AgentTask, ElementComment, TaskFeedback } from '../shared/types.ts'
 
 /* The queue functions mirror every claim into Postgres and broadcast it; a
@@ -62,13 +63,9 @@ function comment(id: string, userId: string, at: number): ElementComment {
 }
 
 function seed(opts: { tasks?: AgentTask[]; feedback?: TaskFeedback[]; comments?: ElementComment[] }) {
-  actions.hydrateLogs({
-    tasks: new Map([[CANVAS, opts.tasks ?? []]]),
-    feedback: new Map([[CANVAS, opts.feedback ?? []]]),
-    decisions: new Map(),
-    proposals: new Map(),
-  })
-  actions.setComments(CANVAS, opts.comments ?? [])
+  storeTasks(CANVAS, opts.tasks ?? [])
+  storedFeedback.splice(0, Infinity, ...(opts.feedback ?? []))
+  storedComments.splice(0, Infinity, ...(opts.comments ?? []))
 }
 
 beforeEach(() => {
@@ -82,7 +79,7 @@ beforeEach(() => {
 describe('who pays for the next run', () => {
   it('picks the requester behind the oldest claimable item', async () => {
     seed({ tasks: [card('newer', 'bob', 2000), card('older', 'alice', 1000)] })
-    expect(await actions.nextWorkPayer(CANVAS, AGENT)).toBe('alice')
+    expect((await actions.nextWork(CANVAS, AGENT))?.payer).toBe('alice')
   })
 
   it('compares ages across cards, comments and feedback, not within each kind', async () => {
@@ -91,22 +88,25 @@ describe('who pays for the next run', () => {
       comments: [comment('m1', 'alice', 1000)],
       feedback: [feedback('f1', 'carol', 2000)],
     })
-    expect(await actions.nextWorkPayer(CANVAS, AGENT)).toBe('alice')
+    expect((await actions.nextWork(CANVAS, AGENT))?.payer).toBe('alice')
   })
 
   it('reports work with no recorded requester as unattributed', async () => {
     seed({ tasks: [card('legacy', undefined, 1000)] })
-    expect(await actions.nextWorkPayer(CANVAS, AGENT)).toBe('')
+    expect((await actions.nextWork(CANVAS, AGENT))?.payer).toBe('')
   })
 
   it('skips a requester who cannot pay so they never block the queue behind them', async () => {
     seed({ tasks: [card('c1', 'alice', 1000), card('c2', 'bob', 2000)] })
-    expect(await actions.nextWorkPayer(CANVAS, AGENT, new Set(['alice']))).toBe('bob')
-    expect(await actions.nextWorkPayer(CANVAS, AGENT, new Set(['alice', 'bob']))).toBeUndefined()
+    expect((await actions.nextWork(CANVAS, AGENT, new Set([actions.workKey('alice', undefined)])))?.payer).toBe('bob')
+    expect(
+      (await actions.nextWork(CANVAS, AGENT, new Set(['alice', 'bob'].map((id) => actions.workKey(id, undefined)))))
+        ?.payer,
+    ).toBeUndefined()
   })
 
   it('is undefined when nothing is waiting', async () => {
-    expect(await actions.nextWorkPayer(CANVAS, AGENT)).toBeUndefined()
+    expect((await actions.nextWork(CANVAS, AGENT))?.payer).toBeUndefined()
   })
 })
 
@@ -116,7 +116,7 @@ describe('a run claims only its payer', () => {
     const claimed = await actions.takeQueuedCardsFor(CANVAS, AGENT, 'alice')
     expect(claimed.map((c) => c.id).sort()).toEqual(['a1', 'a2'])
     /* bob's card is still open, so the next run picks him up and bills him */
-    expect(await actions.nextWorkPayer(CANVAS, AGENT)).toBe('bob')
+    expect((await actions.nextWork(CANVAS, AGENT))?.payer).toBe('bob')
   })
 
   it('isolates comments and feedback by requester too', async () => {
@@ -125,14 +125,14 @@ describe('a run claims only its payer', () => {
       feedback: [feedback('f-alice', 'alice', 1200), feedback('f-bob', 'bob', 1300)],
     })
     expect((await actions.takeAgentCommentsFor(CANVAS, AGENT, 'alice')).map((c) => c.id)).toEqual(['m-alice'])
-    expect((await actions.takeFeedbackFor(CANVAS, { name: AGENT }, 'alice')).map((f) => f.id)).toEqual(['f-alice'])
-    expect(await actions.nextWorkPayer(CANVAS, AGENT)).toBe('bob')
+    expect((await actions.takeResidentFeedbackFor(CANVAS, AGENT, 'alice')).map((f) => f.id)).toEqual(['f-alice'])
+    expect((await actions.nextWork(CANVAS, AGENT))?.payer).toBe('bob')
   })
 
   it('claims unattributed work without dragging in an identified requester', async () => {
     seed({ tasks: [card('legacy', undefined, 1000), card('a1', 'alice', 2000)] })
     expect((await actions.takeQueuedCardsFor(CANVAS, AGENT, '')).map((c) => c.id)).toEqual(['legacy'])
-    expect(await actions.nextWorkPayer(CANVAS, AGENT)).toBe('alice')
+    expect((await actions.nextWork(CANVAS, AGENT))?.payer).toBe('alice')
   })
 
   it('still claims everything when no payer is given (the pre-existing callers)', async () => {

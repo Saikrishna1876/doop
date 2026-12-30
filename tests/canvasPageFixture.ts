@@ -1,8 +1,18 @@
 import type { Page } from 'puppeteer-core'
 import type { WireComponentDef } from '../shared/components'
 import type { DesignToken } from '../shared/designTokens'
-import type { CanvasLibrary } from '../src/lib/api'
-import type { AgentTask, Canvas, CanvasPageInfo, Frame, Presence } from '../shared/types'
+import type { CanvasLibrary } from '../shared/api/components.ts'
+import type {
+  AgentTask,
+  Canvas,
+  CanvasPageInfo,
+  DesignDecision,
+  ElementComment,
+  Frame,
+  MemoryProposal,
+  Presence,
+} from '../shared/types'
+import type { EditFailure } from '../src/lib/editFailures'
 import { fixtureUrl } from './browser'
 
 declare global {
@@ -17,6 +27,10 @@ declare global {
       setComponent: (component: WireComponentDef) => void
       /** the agents' tasks as the room's init would carry them */
       setTasks: (tasks: AgentTask[]) => void
+      /** the comments as the room's init would carry them */
+      setComments: (comments: ElementComment[]) => void
+      /** Design memory as the room would send it after a change */
+      remember: (memory: { decisions?: DesignDecision[]; proposals?: MemoryProposal[] }) => void
       join: (presence: Presence) => void
       leave: (clientId: string) => void
       /** a frame changed as a peer's drag step or an agent's streamed chunk changes it */
@@ -25,6 +39,8 @@ declare global {
       frameHtml: (id: string) => string
       /** the canvas tool in use */
       tool: () => string
+      /** the failed edits reported so far, as analytics would get them */
+      editFailures: EditFailure[]
       /** a pan to the right that takes effect at once, where a wheel's waits for the next animation frame */
       pan: (x: number) => void
     }
@@ -103,4 +119,17 @@ export async function showCanvasPage(
   await page.evaluate((frames, canvas) => window.canvasPageHarness.seed(frames, canvas), frames, canvas)
   /* an empty canvas has no frame title to wait for: its Layers rail is what shows */
   await page.waitForSelector(frames.length ? '[data-frame-title]' : '[data-slot="pages-panel"]')
+  await pageOpened(page)
+}
+
+/** Until the page is in sight and at rest. The stage takes no input before the designs in view are drawn, and an event
+ *  can miss what is on it while Chromium captures it to change their density (`waitForFrameZoom`). */
+export async function pageOpened(page: Page): Promise<void> {
+  await page.waitForFunction(() => {
+    const stage = document.querySelector<HTMLElement>('.stage')
+    if (!stage || document.querySelector('[data-page-cover]') || stage.matches(':active-view-transition')) return false
+    const density = Math.max(1, Math.ceil(Number(stage.style.getPropertyValue('--zoom'))))
+    const inView = [...document.querySelectorAll<HTMLIFrameElement>('.world iframe[data-doop-frame]')]
+    return inView.every((el) => Number(el.style.zoom || 1) === density)
+  })
 }

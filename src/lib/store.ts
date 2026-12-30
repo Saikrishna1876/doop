@@ -205,7 +205,7 @@ export interface State {
    *  notice (an export in flight) stays up until the next notice replaces it. */
   notice: Notice | null
   /** the free-tier wall is showing — in the store so any surface that hits
-   *  the resident-task limit (board, prompt bar, element comment) can raise it */
+   *  the resident-task limit (prompt bar, element comment) can raise it */
   limitWall: boolean
   /** bumped whenever the allowance could have changed (a model account was
    *  connected or dropped) so every meter on screen re-reads it */
@@ -410,6 +410,8 @@ export interface State {
   setSnapGuides(guides: SnapGuide[]): void
   toggleRulers(): void
   toggleViewOption(name: ViewOption): void
+  /** Switch hidden comment pins (⇧C) back on: someone is about to comment, and must keep seeing what they post */
+  showCommentPins(): void
   toggleOutlines(): void
   requestCollapseLayers(): void
   selectGuide(id: string | null): void
@@ -456,8 +458,8 @@ function layersOpenAtRest(): boolean {
 const LAYERS_CLOSED = { layersOpen: false, find: null } satisfies Partial<State>
 
 /** What opening a side panel closes: a narrow window has room for one. The
- *  properties are not closed but wait behind Layers and Agents (CanvasPage's
- *  `propertiesFit`), so a pick made in Layers leaves Layers open. */
+ *  properties are not closed but wait behind Layers and Agents (`fits` in
+ *  CanvasPage), so a pick made in Layers leaves Layers open. */
 function roomForPanel(): Partial<State> {
   return readCanvasLayout() === 'narrow' ? { ...LAYERS_CLOSED, agentsOpen: false } : {}
 }
@@ -1053,8 +1055,11 @@ export const useStore = create<State>((set, get) => ({
     set((s) => frameSelection(s, ids, opts))
   },
   /* the Frame tool opens its templates in the properties slot */
-  setTool: (tool) =>
-    set((s) => (toolAllowed(tool, roleOf(s)) ? { ...(tool === 'frame' && roomForPanel()), tool } : {})),
+  setTool: (tool) => {
+    if (!toolAllowed(tool, roleOf(get()))) return
+    if (tool === 'comment') get().showCommentPins()
+    set({ ...(tool === 'frame' && roomForPanel()), tool })
+  },
   setRole: (role, approver) =>
     set((s) => {
       if (!s.canvas) return {}
@@ -1187,11 +1192,15 @@ export const useStore = create<State>((set, get) => ({
       return { outlines: !s.outlines }
     }),
   requestCollapseLayers: () => set({ layersCollapseAt: Date.now() }),
+  showCommentPins: () => {
+    if (!get().viewOptions.comments) get().toggleViewOption('comments')
+  },
   toggleViewOption: (name) =>
     set((s) => {
       const viewOptions = { ...s.viewOptions, [name]: !s.viewOptions[name] }
       writeViewOptions(viewOptions)
-      return { viewOptions }
+      /* nobody comments on a canvas that hides its pins: the new one would not show */
+      return { viewOptions, ...(!viewOptions.comments && s.tool === 'comment' && { tool: 'select' }) }
     }),
   selectGuide: (selectedGuideId) => set((s) => (s.selectedGuideId === selectedGuideId ? s : { selectedGuideId })),
   setGuideLocal: (id, guide) =>
@@ -1326,8 +1335,8 @@ function offPage(s: State, frameId: string, pageId: string): Partial<State> {
 }
 
 /** A frame read from the actor over the copy here: the read's fields and HTML, keeping what the
- *  room alone says: the sign-off (it lives in Postgres, .context/plans/actor-owns-writes.md
- *  Decisions, with `approvedVia`) and the rendering count at this version. */
+ *  room alone says: the sign-off (it lives in Postgres, .context/reference/actor-writes.md,
+ *  with `approvedVia`) and the rendering count at this version. */
 function mergeRead(held: Frame, read: Frame): Frame {
   const { rendered, approval, ...rest } = held
   const { approval: _actorApproval, ...fields } = read

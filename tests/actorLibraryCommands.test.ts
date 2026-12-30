@@ -26,23 +26,30 @@ import { stubEnv, unstubAllEnvs } from './envStub.ts'
 /* access reads from the server's memory: there is no database here */
 vi.mock('../server/workspaces/accessReads.ts', () => import('./memoryAccess.ts'))
 vi.mock('../server/db/persist.ts', async () => (await import('./support/persistStandIn.ts')).persistStandIn())
+/* the random bytes are the test's (`sameRandomBytes`): they reach no worker */
+vi.mock('../server/canvas/frames/frameThread.ts', async (original) =>
+  (await import('./support/frameJobsHere.ts')).frameJobsHere(await original()),
+)
 vi.mock('../server/assets/fonts.ts', () => ({ fontsForCanvas: () => [] }))
-/* a workspace is its id here, on a plan with a library unless a test lapses it */
+/* a workspace is its id here, on a plan with a library unless a test lapses it (`onPlan`) */
 const plan = vi.hoisted(() => ({ active: true }))
+vi.mock('../server/workspaces/workspaceBilling.ts', () => ({ workspaceActive: async () => plan.active }))
 vi.mock('../server/workspaces/workspaces.ts', async (original) => ({
   ...(await original<typeof import('../server/workspaces/workspaces.ts')>()),
   getWorkspace: (id: string) => ({ id, name: 'Team' }),
-  isActive: () => plan.active,
-  mayPublishLibrary: () => true,
+  mayPublishLibrary: async () => true,
 }))
 
 const actions = await import('../server/canvas/actions.ts')
 const { store } = await import('../server/canvas/store.ts')
+const { setWorkspace } = await import('../server/canvas/canvasSharing.ts')
+const { createComponentFromHtml, updateComponent } = await import('../server/canvas/frames/frameComponents.ts')
 const propagation = await import('../server/canvas/frames/propagation.ts')
 const { runCanvasWrite, wireCanvasWrites } = await import('../server/canvas/canvasWrites.ts')
-const { createComponentFromHtml, deleteComponent, publishToLibrary, updateComponent } =
-  await import('../server/canvas/components/componentActions.ts')
+const { deleteComponent, publishToLibrary } = await import('../server/canvas/components/componentActions.ts')
 const { unpublishLibrary } = await import('../server/canvas/components/componentLibrary.ts')
+const { workspacesInUse } = await import('../server/canvas/heldWorkspaces.ts')
+const { forgetPeopleAccess } = await import('../server/workspaces/accessReads.ts')
 const { libraryAttachmentFor, libraryDryRunCommand, runResolvingLibraries, withLibraryAttached } =
   await import('../server/canvas/components/libraryAttachment.ts')
 const { restingHtml } = await import('../server/canvas/frames/frameRest.ts')
@@ -87,8 +94,15 @@ let consumerId: string
 
 async function workspaceCanvas(name: string) {
   const canvas = store.createCanvas(name, OWNER)
-  await store.setWorkspace(canvas.id, workspaceId)
+  await setWorkspace(canvas.id, workspaceId)
   return canvas.id
+}
+
+/** The workspace's plan starts or lapses, and its canvas is opened again. */
+async function onPlan(active: boolean) {
+  plan.active = active
+  forgetPeopleAccess()
+  await workspacesInUse.load(consumerId)
 }
 
 const defs = (canvasId: string) => store.getComponents(canvasId)
@@ -149,7 +163,7 @@ function sameRandomBytes() {
   })
 }
 
-function fieldsOf(frame: Frame) {
+function fieldsOf(frame: Omit<Frame, 'html'> & { html?: string }) {
   const { html: _html, rendered: _rendered, ...fields } = frame
   return normalizeFrameFields(fields)
 }
@@ -305,10 +319,7 @@ function expectSameState(canvasId: string, actor: ActorRun, wrote: string[] = []
 beforeAll(() => wireCanvasWrites())
 
 beforeEach(async () => {
-  for (const canvas of [...store.canvases.values()]) {
-    unpublishLibrary(canvas.id)
-    store.canvases.delete(canvas.id)
-  }
+  store.canvases.clear()
   plan.active = true
   workspaceId = `ws-${++workspaces}`
   /* a library whose Card nests its Button; the Button's color is an alias of its brand */
@@ -323,9 +334,9 @@ beforeEach(async () => {
     ],
     human,
   )
-  createComponentFromHtml(libraryId, BUTTON, human)
-  createComponentFromHtml(libraryId, CARD, human)
-  publishToLibrary(libraryId, undefined, human, OWNER)
+  await createComponentFromHtml(libraryId, BUTTON, human)
+  await createComponentFromHtml(libraryId, CARD, human)
+  await publishToLibrary(libraryId, undefined, human, OWNER)
   consumerId = await workspaceCanvas('Landing')
 })
 
@@ -358,17 +369,17 @@ describe('the server’s attachment for what an actor needs', () => {
 
   it('says a name more than one library publishes is ambiguous, as a frame write is told', async () => {
     const other = await workspaceCanvas('Marketing kit')
-    createComponentFromHtml(other, { name: 'Card', html: '<div class="other">x</div>' }, human)
-    publishToLibrary(other, undefined, human, OWNER)
+    await createComponentFromHtml(other, { name: 'Card', html: '<div class="other">x</div>' }, human)
+    await publishToLibrary(other, undefined, human, OWNER)
     const [entry] = libraryAttachmentFor(consumerId, ['Card']).names ?? []
     expect(entry?.issue).toMatchObject({ code: 'library_ambiguous' })
     expect(entry?.issue?.message).toContain('Marketing kit')
   })
 
-  it('resolves nothing for a canvas whose plan has no libraries, or outside a workspace', () => {
-    plan.active = false
+  it('resolves nothing for a canvas whose plan has no libraries, or outside a workspace', async () => {
+    await onPlan(false)
     expect(libraryAttachmentFor(consumerId, ['Card'])).toEqual({ names: [{ ref: 'Card' }] })
-    plan.active = true
+    await onPlan(true)
     const personal = store.createCanvas('Mine', OWNER).id
     expect(libraryAttachmentFor(personal, ['Card'])).toEqual({ names: [{ ref: 'Card' }] })
   })
@@ -431,7 +442,7 @@ describe.skipIf(!!sqliteUnavailable)('a write taking components up, by the serve
   })
 
   it('leaves a name the canvas has to the canvas, needing nothing', async () => {
-    createComponentFromHtml(consumerId, { name: 'Card', html: '<div class="mine">Mine</div>' }, human)
+    await createComponentFromHtml(consumerId, { name: 'Card', html: '<div class="mine">Mine</div>' }, human)
     const screen = actions.createFrame(consumerId, { name: 'Screen', html: page('<main></main>') }, human)!.id
     await settled()
     const html = page('<main><doop-use component="card"></doop-use></main>')
@@ -456,8 +467,8 @@ describe.skipIf(!!sqliteUnavailable)('a write taking components up, by the serve
 
   it('says what the server says of a name two libraries publish, and of one no library may serve', async () => {
     const other = await workspaceCanvas('Marketing kit')
-    createComponentFromHtml(other, { name: 'Card', html: '<div class="other">x</div>' }, human)
-    publishToLibrary(other, undefined, human, OWNER)
+    await createComponentFromHtml(other, { name: 'Card', html: '<div class="other">x</div>' }, human)
+    await publishToLibrary(other, undefined, human, OWNER)
     const screen = actions.createFrame(consumerId, { name: 'Screen', html: page('<main></main>') }, human)!.id
     await settled()
     const html = page('<main><doop-use component="Card"></doop-use></main>')
@@ -478,7 +489,7 @@ describe.skipIf(!!sqliteUnavailable)('a write taking components up, by the serve
     }
     expect(await compare()).toContain('library_ambiguous')
     /* the workspace's plan lapsed: the server resolves nothing, and the name is unknown */
-    plan.active = false
+    await onPlan(false)
     expect(await compare()).toEqual(['unknown_component'])
   })
 
@@ -729,10 +740,10 @@ describe.skipIf(!!sqliteUnavailable)('the library commands, by the server and as
 
   const editions = { n: 0 }
   /** The library moves its Card on (now naming --space twice) and publishes again. */
-  function publishNewCard() {
+  async function publishNewCard() {
     const text = `Plans ${++editions.n}`
-    updateComponent(libraryId, 'Card', { find: '>Plans', replace: `>${text}` }, human)
-    publishToLibrary(libraryId, undefined, human, OWNER)
+    await updateComponent(libraryId, 'Card', { find: '>Plans', replace: `>${text}` }, human)
+    await publishToLibrary(libraryId, undefined, human, OWNER)
     return text
   }
 
@@ -762,8 +773,8 @@ describe.skipIf(!!sqliteUnavailable)('the library commands, by the server and as
 
   it('copies a component from a canvas that is not a library, mains and all, under the ids it is given', async () => {
     const scratch = store.createCanvas('Scratch', OWNER).id
-    createComponentFromHtml(scratch, { name: 'Dot', html: '<i class="dot"></i>', css: '.dot{width:4px}' }, human)
-    createComponentFromHtml(
+    await createComponentFromHtml(scratch, { name: 'Dot', html: '<i class="dot"></i>', css: '.dot{width:4px}' }, human)
+    await createComponentFromHtml(
       scratch,
       { name: 'Pill', html: '<span class="pill"><doop-use component="Dot"></doop-use>Hi</span>' },
       human,
@@ -782,7 +793,7 @@ describe.skipIf(!!sqliteUnavailable)('the library commands, by the server and as
       if (html !== undefined) expect(html).toBe(frameOf(frame.id).html)
 
     /* the copy pulls its source as it is now, only for a caller who may read it */
-    updateComponent(scratch, 'Dot', { css: '.dot{width:6px}' }, human)
+    await updateComponent(scratch, 'Dot', { css: '.dot{width:6px}' }, human)
     const refused = await libraryBothHosts(consumerId, {
       type: 'sync-component',
       component: 'Dot',
@@ -810,7 +821,7 @@ describe.skipIf(!!sqliteUnavailable)('the library commands, by the server and as
     )!.id
     await settled()
 
-    publishNewCard()
+    await publishNewCard()
     const synced = await libraryBothHosts(consumerId, {
       type: 'sync-component',
       component: 'Card',
@@ -821,13 +832,13 @@ describe.skipIf(!!sqliteUnavailable)('the library commands, by the server and as
     expect(synced.store.queued.size).toBe(1)
     expectSameState(consumerId, synced.actor)
 
-    publishNewCard()
+    await publishNewCard()
     const all = await libraryBothHosts(consumerId, { type: 'sync-library-updates', readable: [], actor: human })
     expect(all.outcome).toMatchObject({ type: 'sync-library-updates', waiting: 1 })
     expect((all.server as { waiting: number }).waiting).toBe(1)
     expectSameState(consumerId, all.actor)
 
-    const text = publishNewCard()
+    const text = await publishNewCard()
     const pulled = await libraryBothHosts(consumerId, { type: 'pull-library', library: libraryId, actor: human })
     const update = (pulled.server as { update: { updated: string[]; frames_changed: number } }).update
     expect(pulled.outcome).toMatchObject({ type: 'pull-library', updated: update.updated })
@@ -852,14 +863,14 @@ describe.skipIf(!!sqliteUnavailable)('the library commands, by the server and as
       })
     await settled()
     /* the library's Card now nests a Badge of its own */
-    createComponentFromHtml(libraryId, { name: 'Badge', html: '<b class="badge">New</b>' }, human)
-    updateComponent(
+    await createComponentFromHtml(libraryId, { name: 'Badge', html: '<b class="badge">New</b>' }, human)
+    await updateComponent(
       libraryId,
       'Card',
       { find: '</article>', replace: '<doop-use component="Badge"></doop-use></article>' },
       human,
     )
-    publishToLibrary(libraryId, undefined, human, OWNER)
+    await publishToLibrary(libraryId, undefined, human, OWNER)
     const badge = defs(libraryId).find((def) => def.name === 'Badge')!
 
     const grown = await libraryBothHosts(consumerId, { type: 'pull-library', library: libraryId, actor: human })
@@ -985,21 +996,22 @@ describe.skipIf(!!sqliteUnavailable)('library names resolved in rounds, restyles
        publishing it: the Promo's closure no longer reaches it. A third library publishes a Badge
        under the same id (a copy of the first), which the canvas's own writes take up by that id */
     const first = await workspaceCanvas('Badges')
-    const badge = createComponentFromHtml(first, { name: 'Badge', html: '<b class="badge">New</b>' }, human).component
-    publishToLibrary(first, undefined, human, OWNER)
+    const badge = (await createComponentFromHtml(first, { name: 'Badge', html: '<b class="badge">New</b>' }, human))
+      .component
+    await publishToLibrary(first, undefined, human, OWNER)
     await runCanvasWrite(libraryId, { type: 'import-component', from: first, component: 'Badge', actor: human })
-    createComponentFromHtml(
+    await createComponentFromHtml(
       libraryId,
       { name: 'Promo', html: '<div class="promo"><doop-use component="Badge"></doop-use></div>' },
       human,
     )
-    publishToLibrary(libraryId, undefined, human, OWNER)
-    unpublishLibrary(first)
+    await publishToLibrary(libraryId, undefined, human, OWNER)
+    unpublishLibrary(store.getCanvas(first)!)
     const kit = await workspaceCanvas('Badges copy')
-    createComponentFromHtml(kit, { name: 'Badge', html: '<b class="badge">Copy</b>' }, human, {
+    await createComponentFromHtml(kit, { name: 'Badge', html: '<b class="badge">Copy</b>' }, human, {
       components: [badge.id],
     })
-    publishToLibrary(kit, undefined, human, OWNER)
+    await publishToLibrary(kit, undefined, human, OWNER)
     expect(libraryAttachmentFor(consumerId, ['Promo']).names?.[0]?.closure).toHaveLength(1)
 
     const screen = actions.createFrame(consumerId, { name: 'Screen', html: page('<main></main>') }, human)!.id

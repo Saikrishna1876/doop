@@ -1,4 +1,4 @@
-import { activityOf } from './support/persistStandIn.ts'
+import { activityOf, decisionsOf, forgetDecisions, storedComments } from './support/persistStandIn.ts'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Canvas, Frame, ServerMessage } from '../shared/types.ts'
 import type { CanvasEvent } from '../server/canvas/events.ts'
@@ -12,9 +12,11 @@ import { isCanvasComment } from '../shared/comments.ts'
  */
 
 vi.mock('../server/db/persist.ts', async () => (await import('./support/persistStandIn.ts')).persistStandIn())
+vi.mock('../server/workspaces/customAgents.ts', () => import('./support/shippedAgents.ts'))
 vi.mock('../server/canvas/distill.ts', () => ({ onDecision: () => {} }))
 
 const actions = await import('../server/canvas/actions.ts')
+const persist = await import('../server/db/persist.ts')
 const events = await import('../server/canvas/events.ts')
 const { commentLink } = await import('../server/lib/links.ts')
 const { createFrameInput, describeCommentAnchor, placeBeside, placementFor } =
@@ -57,24 +59,18 @@ const seen: CanvasEvent[] = []
 
 beforeEach(async () => {
   broadcast.mockClear()
+  forgetDecisions()
   seen.length = 0
   actions.wire(broadcast, () => {})
-  actions.hydrateLogs({
-    tasks: new Map(),
-    feedback: new Map(),
-    decisions: new Map([[CANVAS.id, []]]),
-    proposals: new Map(),
-  })
-  actions.setComments(CANVAS.id, [])
+  storedComments.length = 0
   /* in memory, as the entry point that reached it opened it */
   store.init([CANVAS])
   vi.spyOn(store, 'getCanvas').mockImplementation((id) => (id === CANVAS.id ? CANVAS : undefined))
   vi.spyOn(store, 'getFrame').mockImplementation((id) => CANVAS.frames.find((f) => f.id === id))
   /* a comment stamps its element's id into the frame: apply it to the fixture */
-  vi.spyOn(store, 'updateFrame').mockImplementation((id, patch) => {
-    const f = store.getFrame(id)
-    return f ? Object.assign(f, patch) : undefined
-  })
+  vi.spyOn(store, 'keepFrame').mockImplementation((frame, fields, { html = frame.html } = {}) =>
+    Object.assign(frame, fields, { html }),
+  )
   unsubscribe = events.onCanvasEvent((_id, event) => void seen.push(event))
 })
 
@@ -92,7 +88,7 @@ describe('addCanvasComment', () => {
     expect(c).toMatchObject({ canvasId: 'c1', pageId: 'p1', x: 820, y: 240, snippet: '', from: 'alice' })
     expect(c.frameId).toBeUndefined()
     expect(isCanvasComment(c)).toBe(true)
-    expect(await actions.comments(CANVAS.id)).toEqual([c])
+    expect(await persist.readComments(CANVAS.id)).toEqual([c])
   })
 
   it('reaches the room and the activity feed, and the event bus without a frame', async () => {
@@ -110,7 +106,7 @@ describe('addCanvasComment', () => {
       await actions.addCanvasComment('c1', { pageId: 'p1', x: 0, y: Infinity, text: 'hi' }, 'alice'),
     ).toBeUndefined()
     expect(await actions.addCanvasComment('c1', { pageId: 'p1', x: 0, y: 0, text: '   ' }, 'alice')).toBeUndefined()
-    expect(await actions.comments(CANVAS.id)).toEqual([])
+    expect(await persist.readComments(CANVAS.id)).toEqual([])
     expect(broadcast).not.toHaveBeenCalled()
   })
 
@@ -130,7 +126,7 @@ describe('threads on a canvas comment', () => {
     const reply = (await actions.replyToComment(root.id, 'Agreed', 'bob', 'bob'))!
     expect(reply).toMatchObject({ parentId: root.id, pageId: 'p1', x: 820, y: 240, snippet: '' })
     expect(reply.frameId).toBeUndefined()
-    expect(actions.commentThread(reply).map((c) => c.text)).toEqual(['Move the pricing closer', 'Agreed'])
+    expect((await persist.readThread(reply)).map((c) => c.text)).toEqual(['Move the pricing closer', 'Agreed'])
     expect(activityOf(CANVAS.id)[0]?.message).toBe('replied to a comment on the canvas: “Agreed”')
   })
 
@@ -139,12 +135,12 @@ describe('threads on a canvas comment', () => {
     await actions.replyToComment(root.id, 'On it', AGENT, 'alice', 'agent')
     seen.length = 0
     await actions.resolveComment(root.id, AGENT)
-    expect((await actions.comments(CANVAS.id)).every((c) => c.resolvedAt)).toBe(true)
+    expect((await persist.readComments(CANVAS.id)).every((c) => c.resolvedAt)).toBe(true)
     expect(await actions.openThread(root.id)).toBeUndefined()
     expect(seen.at(-1)).toMatchObject({ type: 'comment.resolved', frame: undefined, by: AGENT })
     /* an @agent instruction that got carried out is a decision, frame or not */
-    expect(actions.getDecisions(CANVAS.id)).toMatchObject([{ text: '@doop tighten the gap', source: 'comment' }])
-    expect(actions.getDecisions(CANVAS.id)[0]?.frameId).toBeUndefined()
+    expect(decisionsOf(CANVAS.id)).toMatchObject([{ text: '@doop tighten the gap', source: 'comment' }])
+    expect(decisionsOf(CANVAS.id)[0]?.frameId).toBeUndefined()
   })
 
   it('still needs the frame for an element comment thread', async () => {

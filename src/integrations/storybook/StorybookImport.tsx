@@ -4,7 +4,8 @@ import { FIDELITY_WARNING, MAX_STORYBOOK_COMPONENTS } from '../../../shared/stor
 import type { ImportSectionProps } from '../index'
 import { ApiError } from '../../lib/api'
 import { posthog } from '../../lib/posthog'
-import { storybookApi, type StorybookDiscovery, type StorybookJobView } from './api'
+import type { StorybookDiscovery, StorybookJobView } from '../../../shared/api/storybook'
+import { storybookApi } from './api'
 import { Badge } from '../../components/ui/badge'
 import { Button } from '../../components/ui/button'
 import { Checkbox } from '../../components/ui/checkbox'
@@ -22,7 +23,7 @@ import { AppIcon } from '@/components/ui/brand-mark'
 import { cn } from '@/lib/utils'
 import { useChecklist } from '@/hooks/use-checklist'
 
-/* Storybook as one of the import modal's sources (spec: .context/specs/storybook-import.md):
+/* Storybook as one of the import modal's sources (.context/reference/storybook.md):
    a published Storybook's URL, the components to bring over, then the run and how each came
    across. What the canvas already imports from is listed with Sync now. A Storybook only the
    developer's machine reaches goes through the CLI, shown here too. */

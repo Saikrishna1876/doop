@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ComponentDef } from '../shared/components.ts'
 import type { CustomFont } from '../shared/fonts.ts'
 import type { FrameCommandOutcome, FrameFields, FrameHtmlCommand } from '../shared/frameCommands.ts'
@@ -27,20 +27,22 @@ vi.mock('../server/assets/fonts.ts', () => ({ fontsForCanvas: () => FONTS }))
 
 const actions = await import('../server/canvas/actions.ts')
 const { store } = await import('../server/canvas/store.ts')
+const { createComponentFromHtml } = await import('../server/canvas/frames/frameComponents.ts')
 const propagation = await import('../server/canvas/frames/propagation.ts')
 const { FrameVersionConflict, runCanvasWrite } = await import('../server/canvas/canvasWrites.ts')
-const { createComponentFromHtml, serverFrameForms } = await import('../server/canvas/components/componentActions.ts')
+const { contextFor } = await import('../server/canvas/components/components.ts')
 const { describeInlineData } = await import('../server/canvas/frames/inlineData.ts')
 const { restingHtml } = await import('../server/canvas/frames/frameRest.ts')
-const { checkFrameHtmlCommand, InvalidCommandError, runFrameCommand } = await import('../shared/frameCommands.ts')
+const { checkFrameHtmlCommand, frameForms, InvalidCommandError, runFrameCommand } =
+  await import('../shared/frameCommands.ts')
 const { canvasPages } = await import('../shared/pages.ts')
 const { dryRunOf, dryRunSettingsFor } = await import('../server/canvas/actor/actorDryRun.ts')
 const { normalizeFrameFields } = await import('../shared/frameFields.ts')
 const { WriteRefusedError } = await import('../shared/writeRefusal.ts')
 
-/* The frame HTML commands of the canvas write entry, run twice from the same state: by the
-   server's local host (its actions, as every write runs today) and by a canvas actor's dry
-   run (shared/frameCommands.ts over actors/actorCommandStore.ts, on a SQLite with the actor's
+/* The frame HTML commands of the canvas write entry (shared/frameCommands.ts), run twice from
+   the same state: by the server's local host over its memory (server/canvas/actions/frames.ts) and by a
+   canvas actor's dry run over its rows (actors/actorCommandStore.ts, on a SQLite with the actor's
    schema holding what the server would have saved there), rolled back as `CanvasActor.dryRun`
    rolls it back. Both must give the same frame (fields, the HTML memory holds and the form it
    is stored in), the same issues and definitions, and the same refusals; and the dry run must
@@ -114,7 +116,7 @@ function sameRandomBytes() {
 }
 
 /** A frame's fields as every host keeps them. */
-function fieldsOf(frame: Frame): FrameFields {
+function fieldsOf(frame: FrameFields & Partial<Frame>): FrameFields {
   const { html: _html, rendered: _rendered, ...fields } = frame
   return normalizeFrameFields(fields)
 }
@@ -160,11 +162,11 @@ function expectSameFrame(run: { actor: FrameCommandOutcome; saved: ComponentDef[
   const frame = frameOf(frameId)
   expect(run.actor.ok).toBe(true)
   if (!run.actor.ok) return
-  expect(run.actor.frame.html).toBe(frame.html)
   expect(fieldsOf(run.actor.frame)).toEqual(fieldsOf(frame))
-  /* what a write of the HTML stored, and had to say (a write of fields alone says nothing, and
-     leaves the server's issues of the last write that did) */
+  /* what a write of the HTML left and stored, and had to say (a write of fields alone says nothing,
+     and leaves the server's issues of the last write that did) */
   if (run.actor.stored !== null) {
+    expect(run.actor.frame.html).toBe(frame.html)
     expect(run.actor.stored).toBe(restingHtml(frame.html, defs()))
     expect(run.actor.issues).toEqual(actions.peekComponentIssues(frameId))
   }
@@ -194,10 +196,12 @@ describe.skipIf(!!sqliteUnavailable)('a frame HTML command run by the server and
       ],
       human,
     )
-    badge = createComponentFromHtml(
-      canvas.id,
-      { name: 'Badge', html: BADGE, css: `.badge { padding: var(--space); background: url(${PNG}) }` },
-      human,
+    badge = (
+      await createComponentFromHtml(
+        canvas.id,
+        { name: 'Badge', html: BADGE, css: `.badge { padding: var(--space); background: url(${PNG}) }` },
+        human,
+      )
     ).component
     mains = badge.mainFrameId!
     screen = actions.createFrame(canvas.id, { name: 'Screen', html: '' }, human)!.id
@@ -511,6 +515,99 @@ describe.skipIf(!!sqliteUnavailable)('a frame HTML command run by the server and
     expect(() => checkCommandSettings(dryRunSettingsFor(store.getCanvas(canvas.id)!))).not.toThrow()
   })
 
+  describe('one element edited', () => {
+    const TITLE = '<h1 data-doop-id="title0">Before</h1>'
+    const around = (title: string) =>
+      page(`<main>${title}<doop-use component="Badge" label="Open"></doop-use><p class='price'>From $10</p></main>`)
+    const edit = (frameId: string, change: { element: string; html: string; was?: string }) =>
+      bothHosts(() => ({ type: 'edit-element', frameId, ...change, by: human.name }), {
+        type: 'edit-element',
+        frameId,
+        ...change,
+        actor: human,
+      })
+
+    beforeEach(async () => {
+      await runCanvasWrite(canvas.id, {
+        type: 'write-frame',
+        frameId: screen,
+        patch: { html: around(TITLE) },
+        actor: human,
+      })
+    })
+
+    it('changes that element and nothing else, supplied with what it names', async () => {
+      const before = frameOf(screen).html
+      const now = '<h1 data-doop-id="title0" style="font-family: &quot;Brand Sans&quot;">After</h1>'
+      const run = await edit(screen, { element: 'title0', html: now })
+      expectSameFrame(run, screen)
+      const { html } = frameOf(screen)
+      expect(html).toContain('data-doop-fonts')
+      const body = (document: string) => document.slice(document.indexOf('<body>'))
+      expect(body(html)).toBe(body(before).replace(TITLE, now))
+    })
+
+    it('leaves the lock and the name that somebody has given it meanwhile', async () => {
+      const marks = ' data-doop-locked="true" data-doop-name="Hero"'
+      const marked = around(TITLE.replace('>Before', `${marks}>Before`))
+      await runCanvasWrite(canvas.id, { type: 'write-frame', frameId: screen, patch: { html: marked }, actor: human })
+      const run = await edit(screen, { element: 'title0', html: TITLE.replace('Before', 'After'), was: TITLE })
+      expectSameFrame(run, screen)
+      expect(frameOf(screen).html).toContain(`<h1 data-doop-id="title0"${marks}>After</h1>`)
+    })
+
+    it('writes nothing for an element that reads as asked, and says it is there', async () => {
+      const version = frameOf(screen).updatedAt
+      const run = await edit(screen, { element: 'title0', html: TITLE, was: '<h1>Long gone</h1>' })
+      expectSameFrame(run, screen)
+      expect(run.actor).toMatchObject({ ok: true, stored: null })
+      expect(run.server).toMatchObject({ ok: true, frame: { id: screen } })
+      expect(frameOf(screen).updatedAt).toBe(version)
+    })
+
+    it.each([
+      ['gone', { element: 'other0', html: '<h1>After</h1>' }],
+      ['changed', { element: 'title0', html: '<h1>After</h1>', was: '<h1>Something else</h1>' }],
+      ['malformed', { element: 'title0', html: '<h1>After</h1><p>and more</p>' }],
+    ])('refuses one that is %s', async (why, change) => {
+      const before = { ...frameOf(screen) }
+      const run = await edit(screen, change)
+      expect(run.actor).toEqual({ ok: false, element: why })
+      expect(run.server).toEqual({ ok: false, element: why })
+      expect(frameOf(screen).html).toBe(before.html)
+      expect(frameOf(screen).updatedAt).toBe(before.updatedAt)
+    })
+
+    it('answers a frame that is not there as any edit does', async () => {
+      const run = await edit('nowhere', { element: 'title0', html: TITLE })
+      expect(run.actor).toEqual({ ok: false, missing: true })
+      expect(run.server).toEqual({ ok: false, missing: true })
+    })
+
+    it('folds a text of a main into its component', async () => {
+      const label = /<b[^>]*badge-label[^>]*>/
+      const named = frameOf(mains).html.replace(label, (tag) => tag.replace('>', ' data-doop-id="label0">'))
+      await runCanvasWrite(canvas.id, { type: 'write-frame', frameId: mains, patch: { html: named }, actor: human })
+      const { rev } = defs().find((def) => def.id === badge.id)!
+      const text = /<b[^>]*data-doop-id="label0"[^>]*>[^<]*<\/b>/.exec(frameOf(mains).html)![0]
+      const run = await edit(mains, { element: 'label0', html: text.replace(/>[^<]*</, '>Brand new<') })
+      expectSameFrame(run, mains)
+      expect(run.saved.map((def) => def.rev)).toEqual([rev + 1])
+      expect(run.saved[0]!.template).toContain('Brand new')
+      expect(run.saved[0]!.template).not.toContain('label0')
+    })
+
+    it.each([
+      ['no element id', { element: 'TITLE!', html: TITLE }],
+      ['no markup', { element: 'title0' }],
+      ['what it was as something else', { element: 'title0', html: TITLE, was: 1 }],
+    ])('is refused with %s', (_what, change) => {
+      expect(() => checkFrameHtmlCommand({ type: 'edit-element', frameId: screen, by: 'Ada', ...change })).toThrow(
+        InvalidCommandError,
+      )
+    })
+  })
+
   describe('edit_frame_html', () => {
     const edit = (find: string, replace: string) =>
       bothHosts(() => ({ type: 'edit-frame-html', frameId: screen, find, replace, by: agent.name, inline: 'mcp' }), {
@@ -529,8 +626,14 @@ describe.skipIf(!!sqliteUnavailable)('a frame HTML command run by the server and
       await runCanvasWrite(canvas.id, { type: 'write-frame', frameId: screen, patch: { html }, actor: human })
     })
 
+    /** The frame in every form an agent may have read it in. */
+    const formsOf = (frameId: string) => {
+      const { components = [], tokens = [], tokenThemes: themes = [] } = store.getCanvas(canvas.id)!
+      return frameForms(frameOf(frameId).html, { components, tokens, themes }, contextFor(canvas.id))
+    }
+
     it('matches the compact form', async () => {
-      const forms = serverFrameForms(frameOf(screen))
+      const forms = formsOf(screen)
       expect(forms.compact).toContain('label="Alone"')
       expect(forms.stored).not.toContain('label="Alone"')
       const run = await edit('label="Alone"', 'label="Solo"')
@@ -540,7 +643,7 @@ describe.skipIf(!!sqliteUnavailable)('a frame HTML command run by the server and
     })
 
     it('matches the stored form', async () => {
-      const forms = serverFrameForms(frameOf(screen))
+      const forms = formsOf(screen)
       expect(forms.stored).toContain('badge-dot')
       expect(forms.compact).not.toContain('badge-dot')
       const run = await edit('<h1>Edit me</h1>', '<h1>Edited</h1><i class="badge-dot"></i>')
@@ -549,7 +652,7 @@ describe.skipIf(!!sqliteUnavailable)('a frame HTML command run by the server and
     })
 
     it('matches the composed form', async () => {
-      const { composed, stored, compact } = serverFrameForms(frameOf(screen))
+      const { composed, stored, compact } = formsOf(screen)
       /* the end of the token block and the first of the design after it: only the composed
          document has the two side by side */
       const end = composed.indexOf('</style>', composed.indexOf('data-doop-tokens'))

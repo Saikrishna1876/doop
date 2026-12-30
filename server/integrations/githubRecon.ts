@@ -11,12 +11,12 @@ import * as actions from '../canvas/actions.ts'
 import { runImportWrite } from '../canvas/canvasWrites.ts'
 import { unattended } from '../db/writes/journal.ts'
 import { store } from '../canvas/store.ts'
+import * as persist from '../db/persist.ts'
 import {
   fetchRepoBinary,
   fetchRepoFile,
   fetchTreePaths,
   getConnection,
-  githubFrameMarker,
   markSynced,
   wrapGeneratedHtml,
   wrapRepoHtml,
@@ -24,6 +24,8 @@ import {
 } from './github.ts'
 import type Anthropic from '@anthropic-ai/sdk'
 import { inlineDataRefusal } from '../canvas/frames/inlineData.ts'
+import { fromGithub } from '../canvas/frames/importMarker.ts'
+import { frameImportedFrom } from '../canvas/frames/storedText.ts'
 import type { Actor, AgentTask, Frame, RepoScreenRef } from '../../shared/types.ts'
 
 /**
@@ -33,7 +35,7 @@ import type { Actor, AgentTask, Frame, RepoScreenRef } from '../../shared/types.
  * closure from the repo, has the model rewrite it into ONE self-contained
  * HTML document, and lands it as a properly sized frame next to its siblings
  * from the same import. Nothing exists on the canvas until a card finishes,
- * so a failed card leaves no debris — it waits on the board for a retry.
+ * so a failed card leaves no debris — it waits for a retry.
  *
  * This is the one-time, code-only contract: everything the model sees comes
  * from the repository. Nothing here touches the live site.
@@ -393,11 +395,11 @@ const ROW_WIDTH = 3200
  *  grid is derived from the frames on the canvas, not remembered, so it
  *  survives restarts and frames finishing in any order. */
 export function nextRepoFramePosition(
-  frames: Pick<Frame, 'x' | 'y' | 'width' | 'height' | 'html'>[],
+  frames: readonly Frame[],
   connectionId: string,
   width: number,
 ): { x: number; y: number } {
-  const siblings = frames.filter((f) => githubFrameMarker(f.html)?.connectionId === connectionId)
+  const siblings = frames.filter((f) => frameImportedFrom(f) === fromGithub(connectionId))
   if (!siblings.length) {
     const rightmost = frames.reduce((right, f) => Math.max(right, f.x + f.width), 0)
     return { x: frames.length ? rightmost + GAP : 120, y: 120 }
@@ -432,7 +434,7 @@ function isRepoCard(card: AgentTask): card is RepoCard {
   return (card.kind === 'sketch' || card.kind === 'design-system') && !!card.payload
 }
 
-/** Why a card failed, in words a human can act on from the board. */
+/** Why a card failed, in words a human can act on. */
 function failureReason(err: unknown): string {
   /* its message is the fix, in words for the person */
   if (err instanceof ModelConfigurationError) return err.message
@@ -462,16 +464,18 @@ function isAccountError(err: unknown): boolean {
  * cards, so every outcome here is a card outcome: advanced on success,
  * failed with a reason otherwise. Design-system cards run first — the guide
  * they pin grounds the sketches — then sketches, a couple at a time.
+ * A card that is over meanwhile (`isOver`), as when a person stops it, is not worked on.
  */
 export async function runRepoCards(
   canvasId: string,
   cards: AgentTask[],
   model: AgentModel,
   actor: Actor,
+  isOver: (card: AgentTask) => boolean,
 ): Promise<void> {
   /* the Claude Plan runs whole agent sessions on the person's desktop and
      cannot take single model turns: hand it the cards with repo tools */
-  if (model.runHarness) return runRepoCardsOnHarness(canvasId, cards, model, actor)
+  if (model.runHarness) return runRepoCardsOnHarness(canvasId, cards, model, actor, isOver)
   const repoCards = cards.filter(isRepoCard)
   const byConnection = new Map<string, RepoCard[]>()
   for (const card of repoCards) {
@@ -508,6 +512,7 @@ export async function runRepoCards(
     /* the design system first: it becomes a pinned canvas guideline every
        agent follows, and it grounds the sketches below */
     for (const card of group.filter((c) => c.kind === 'design-system')) {
+      if (isOver(card)) continue
       if (accountDead) {
         await actions.failCard(canvasId, card.id, accountDead)
         continue
@@ -529,6 +534,7 @@ export async function runRepoCards(
     console.log(`[github-recon] ${queue.length} screen(s) from ${repo} on ${model.label}`)
     const worker = async () => {
       for (let card = queue.shift(); card; card = queue.shift()) {
+        if (isOver(card)) continue
         if (accountDead) {
           await actions.failCard(canvasId, card.id, accountDead)
           continue
@@ -838,13 +844,13 @@ async function landDesignSystemFromAgent(
   return landDesignSystem(canvasId, card, card.payload.repo, markdown.trim(), actor)
 }
 
-/** Store a repo's design system as its guideline and move the card on, together. */
+/** Store a repo's design system as its guideline, then move the card on. */
 async function landDesignSystem(canvasId: string, card: AgentTask, repo: string, markdown: string, actor: Actor) {
   const name = designSystemSlug(repo)
-  await unattended(async () => {
-    actions.setGuideline(canvasId, name, markdown, actor, undefined, `${repo} design system`)
-    await actions.advanceCard(canvasId, card.id, actor)
-  })
+  await unattended(async () =>
+    actions.setGuideline(canvasId, name, markdown, actor, undefined, `${repo} design system`),
+  )
+  await actions.advanceCard(canvasId, card.id, actor)
   return name
 }
 
@@ -867,10 +873,12 @@ export async function deliverRepoCard(
   actor: Actor,
   surface: 'mcp' | 'resident',
 ): Promise<{ guideline: string } | { frame: Frame }> {
-  if (delivering.has(card.id) || card.endedAt || card.failedAt)
-    throw new Error(`card ${card.id} is already delivered or being delivered`)
+  const refused = new Error(`card ${card.id} is already delivered or being delivered`)
+  if (delivering.has(card.id)) throw refused
   delivering.add(card.id)
   try {
+    const now = await persist.readTask(canvasId, card.id)
+    if (!now || now.endedAt || now.failedAt) throw refused
     if (card.kind === 'design-system') {
       if (!input.markdown?.trim()) throw new Error('a design-system card takes `markdown`')
       return { guideline: await landDesignSystemFromAgent(canvasId, card, input.markdown, actor) }
@@ -940,6 +948,7 @@ async function runRepoCardsOnHarness(
   cards: AgentTask[],
   model: AgentModel,
   actor: Actor,
+  isOver: (card: AgentTask) => boolean,
 ): Promise<void> {
   const open = new Map<string, AgentTask>()
   const sections = new Map<string, string>()
@@ -988,7 +997,7 @@ async function runRepoCardsOnHarness(
     content,
     ...(isError ? { is_error: true } : {}),
   })
-  const done = () => [...open.values()].every((c) => c.endedAt || c.failedAt)
+  const done = () => [...open.values()].every(isOver)
   let result: Awaited<ReturnType<NonNullable<AgentModel['runHarness']>>>
   try {
     result = await model.runHarness!({
@@ -1001,7 +1010,7 @@ async function runRepoCardsOnHarness(
       execute: async (block) => {
         const input = (block.input ?? {}) as Record<string, unknown>
         const card = open.get(String(input.card_id ?? ''))
-        if (!card || card.endedAt || card.failedAt) return reply(block, `No open card ${String(input.card_id)}.`, true)
+        if (!card || isOver(card)) return reply(block, `No open card ${String(input.card_id)}.`, true)
         try {
           if (block.name === 'read_repo_files') {
             const paths = Array.isArray(input.paths) ? input.paths.map(String) : []
@@ -1047,6 +1056,5 @@ async function runRepoCardsOnHarness(
     : result.fromDoop
       ? result.text
       : `Your Claude Plan stopped: ${result.text.slice(0, 200)}. Retry when you are ready.`
-  for (const card of open.values())
-    if (!card.endedAt && !card.failedAt) await actions.failCard(canvasId, card.id, reason)
+  for (const card of open.values()) if (!isOver(card)) await actions.failCard(canvasId, card.id, reason)
 }

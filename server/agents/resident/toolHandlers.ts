@@ -7,10 +7,11 @@ import { describeLibrary, MAX_FONT_BYTES } from '../../../shared/fonts.ts'
 import { addCanvasFont, uploadedFontResult } from '../../assets/canvasFontUpload.ts'
 import type { Frame } from '../../../shared/types.ts'
 import { rendersOnRead } from '../../canvas/frames/frameHtml.ts'
-import { inspectFrameInstances, readFrame } from '../../canvas/frames/frameRead.ts'
+import { inspectFrameInstances } from '../../canvas/frames/frameRead.ts'
 import { inlineDataRefusal, storedHtmlOf } from '../../canvas/frames/inlineData.ts'
 import { webFontFamilies } from '../../../shared/webFonts.ts'
 import * as actions from '../../canvas/actions.ts'
+import { readComment } from '../../db/persist.ts'
 import { captureFeature } from '../../ops/featureEvents.ts'
 import { inspectFrame } from '../../render/screenshot.ts'
 import { fitNotes, readFitAxes, updateFrameMetaWithFit } from '../frameFit.ts'
@@ -39,8 +40,9 @@ import {
   noteFrameScreenshot,
   unverifyFrame,
 } from '../changeChecks.ts'
-import { keep, savepoint } from '../../db/writes/journal.ts'
+import { afterCommit, keep, savepoint } from '../../db/writes/journal.ts'
 import { createDocument, saveDocument } from '../agentDocuments.ts'
+import { readDesign, rewriteFrame, versionRead } from '../../canvas/frames/frameRewrite.ts'
 import { COMPONENT_TOOL_NAMES, componentWriteNotes, libraryFeatureEvent, runComponentTool } from '../componentTools.ts'
 import { canApproveCanvas, canvasesFor } from '../../workspaces/access.ts'
 import { PreviewQueryError, previewCombinations, previewProps } from '../../render/componentPreview.ts'
@@ -158,7 +160,7 @@ export async function runResidentTool(
         if (!canvas) return fail('canvas not found')
         const pageId = typeof raw.pageId === 'string' && raw.pageId.trim() ? raw.pageId.trim() : undefined
         if (pageId && !canvasPages(canvas).some((page) => page.id === pageId))
-          return fail(frameMetaError({ unknownPage: pageId }, canvas))
+          return fail(frameMetaError({ kind: 'unknown_page', pageId }, canvas))
         const html = completeHtml(raw.html)
         if (!html) return fail(`Invalid create_frame HTML. ${DOCUMENT_HINT}`)
         /* the inline-data guidance before the size refusal, as this tool always answered: the
@@ -193,10 +195,12 @@ export async function runResidentTool(
         if (!f) return fail(FRAME_NOT_READABLE)
         const asked = (input as Record<string, unknown>).selectors
         const selectors = Array.isArray(asked) ? asked.filter((x): x is string => typeof x === 'string') : undefined
-        const inspection = await inspectFrame(f, { selectors })
+        const version = versionRead(f)
+        const inspection = await inspectFrame({ ...f }, { selectors })
         return ok(
           JSON.stringify({
             ...inspection,
+            version,
             ...actions.frameStatusView(f),
             approval: f.approval ?? null,
           }),
@@ -211,9 +215,10 @@ export async function runResidentTool(
           const read = await inspectFrameInstances(f, raw.inspect_instances)
           return read.error ? fail(read.error) : ok(JSON.stringify(read))
         }
-        const approval = `Status: ${JSON.stringify({ ...actions.frameStatusView(f), approval: f.approval ?? null })}`
+        const status = JSON.stringify({ ...actions.frameStatusView(f), approval: f.approval ?? null })
         /* instances read as <doop-use>: a long way down from their full markup */
-        const { html: source } = await readFrame(f)
+        const { version, html: source } = await readDesign(f)
+        const state = `Status: ${status}\nVersion: ${version}`
         const query = String(raw.query || '').trim()
         const limit = Math.max(1000, Math.min(Number(raw.limit) || 20_000, MAX_HTML_READ_CHARS))
         if (query) {
@@ -240,13 +245,13 @@ export async function runResidentTool(
             return `--- match ${match + 1} at ${index}, chars ${start}-${end} ---\n${source.slice(start, end)}`
           })
           return ok(
-            `Frame HTML: ${source.length} characters; ${matches.length} match(es) for "${query}".\n${approval}\n${snippets.join('\n')}`,
+            `Frame HTML: ${source.length} characters; ${matches.length} match(es) for "${query}".\n${state}\n${snippets.join('\n')}`,
           )
         }
         const offset = Math.max(0, Math.min(Number(raw.offset) || 0, source.length))
         const end = Math.min(source.length, offset + limit)
         return ok(
-          `Frame HTML: ${source.length} characters. Returning chars ${offset}-${end}.${end < source.length ? ` Continue with offset=${end}, or use query for a targeted snippet.` : ''}\n${approval}\n\n${source.slice(offset, end)}`,
+          `Frame HTML: ${source.length} characters. Returning chars ${offset}-${end}.${end < source.length ? ` Continue with offset=${end}, or use query for a targeted snippet.` : ''}\n${state}\n\n${source.slice(offset, end)}`,
         )
       }
       case 'edit_frame_html': {
@@ -296,12 +301,14 @@ export async function runResidentTool(
           )
         }
         /* refused there if it adds inline data the frame's stored HTML does not hold */
-        const saved = await saveDocument(f, { html, actor, surface: 'resident', fit: fitAxes.value })
+        const saved = await rewriteFrame(f, { actor, surface: 'resident', version: input.version }, (ifUpdatedAt) =>
+          saveDocument(f, { html, actor, surface: 'resident', fit: fitAxes.value, ifUpdatedAt }),
+        )
         if (!saved.ok) return fail('inline' in saved ? saved.inline : 'frame not found on this canvas')
         noteFrameChange(runState, input.frame_id)
         return ok(
           [
-            'applied — the new design is revealing to viewers now',
+            `applied as version ${saved.version} — the new design is revealing to viewers now`,
             ...fitNotes(saved.fit),
             ...(await saved.review).notes,
           ].join('\n'),
@@ -345,14 +352,16 @@ export async function runResidentTool(
           return fail('rewrite draft is not a complete HTML document ending in </html>; append the missing content')
         /* again at the commit, where the write runs: the frame may have changed since the
            chunks were checked */
-        const committed = await saveDocument(f, { html, actor, surface: 'resident' })
-        /* the draft stays for another try */
+        const committed = await rewriteFrame(f, { actor, surface: 'resident', version: input.version }, (ifUpdatedAt) =>
+          saveDocument(f, { html, actor, surface: 'resident', ifUpdatedAt }),
+        )
+        /* the draft stays for another try, also when the new design is not stored */
         if (!committed.ok) return fail('inline' in committed ? committed.inline : 'frame not found on this canvas')
-        runState.rewriteDrafts.delete(input.frame_id)
+        afterCommit(() => runState.rewriteDrafts.delete(input.frame_id))
         noteFrameChange(runState, input.frame_id)
         return ok(
           [
-            `committed ${html.length} characters — the new design is revealing to viewers now`,
+            `committed ${html.length} characters as version ${committed.version} — the new design is revealing to viewers now`,
             ...(await committed.review).notes,
           ].join('\n'),
         )
@@ -439,15 +448,11 @@ export async function runResidentTool(
         ])
       }
       case 'list_backgrounds': {
-        if (!backgrounds.backgroundsEnabled())
-          return fail(
-            'the background library is empty on this server — draw the background as layered CSS gradients instead',
-          )
         const raw = block.input as { query?: string; tone?: string; style?: string; slot?: string; count?: number }
         const query = String(raw.query || '').trim() || undefined
         const pick = <T extends string>(list: readonly T[], v: unknown): T | undefined =>
           list.includes(v as T) ? (v as T) : undefined
-        const listing = backgrounds.browseBackgrounds(
+        const listing = await backgrounds.browseBackgrounds(
           {
             query,
             tone: pick(backgrounds.BACKGROUND_TONES, raw.tone),
@@ -457,6 +462,10 @@ export async function runResidentTool(
           },
           env.BETTER_AUTH_URL,
         )
+        if (!listing)
+          return fail(
+            'the background library is empty on this server — draw the background as layered CSS gradients instead',
+          )
         const { results } = listing
         if (results.length === 0)
           return ok('no backgrounds match the tone/style/slot filters you set — drop one and call again')
@@ -628,10 +637,9 @@ export async function runResidentTool(
       case 'reply_to_comment': {
         const awaiting = (block.input as { awaiting_answer?: unknown }).awaiting_answer === true
         const commentId = String(input.comment_id ?? '')
-        /* a run about a card may answer a thread whose comments are not in memory yet: read here */
-        const thread = await actions.comment(commentId)
+        const thread = await readComment(commentId)
         const canvas = store.getCanvas(canvasId)
-        const people = canvas && thread ? await commentPeople(canvas, threadAuthorIds(thread)) : []
+        const people = canvas && thread ? await commentPeople(canvas, await threadAuthorIds(thread)) : []
         const posted = await replyInThread(
           canvasId,
           commentId,

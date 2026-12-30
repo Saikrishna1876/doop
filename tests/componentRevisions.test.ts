@@ -87,7 +87,7 @@ async function booted(canvasId: string): Promise<Canvas | undefined> {
   return persist.readCanvas(canvasId)
 }
 
-/** A canvas's components as a boot and then a read of its revisions leave them (store.loadRevisions). */
+/** A canvas's components as a boot and then a read of its revisions leave them (store.revisions.load). */
 async function loaded(canvasId: string): Promise<ComponentDef[]> {
   const defs = (await booted(canvasId))?.components ?? []
   const read = await persist.readComponentRevisions(canvasId)
@@ -150,15 +150,6 @@ describe('component revisions', () => {
     await save(canvasId, { ...second, name: 'Renamed', updatedAt: 9 })
     expect(await revisions(canvasId)).toEqual(before)
     expect((await loaded(canvasId))[0]!.name).toBe('Renamed')
-  })
-
-  it('leaves the retired inline column alone', async () => {
-    await save(canvasId, next(next(def())))
-    const row = await database.client.query<{ history: unknown[] }>(
-      'select history from components where canvas_id = $1',
-      [canvasId],
-    )
-    expect(row.rows).toEqual([{ history: [] }])
   })
 
   it('keeps the newest revisions and prunes the rest', async () => {
@@ -276,15 +267,15 @@ describe('the store reading a canvas’s revisions when needed', () => {
     const revs = () => store.getComponents(canvasId)[0]!.history.map((entry) => entry.rev)
     expect(revs()).toEqual([])
 
-    const reading = store.loadRevisions(canvasId)
-    expect(store.loadRevisions(canvasId)).toBe(reading)
+    const reading = store.revisions.load(canvasId)
+    expect(store.revisions.load(canvasId)).toBe(reading)
     /* a save lands while the read is in flight, carrying only what it added */
     const added = next(store.getComponents(canvasId)[0]!)
     canvas.components![0] = added
     await save(canvasId, added, false)
     await reading
     expect(revs()).toEqual([1, 2, 3, 4])
-    expect(store.revisionsGate(canvasId)).toBeUndefined()
+    expect(store.revisions.gate(canvasId)).toBeUndefined()
 
     /* not while a save of them has not landed: memory holds a revision the table lacks */
     persist.saveComponent(canvasId, next(added), true)
@@ -295,7 +286,7 @@ describe('the store reading a canvas’s revisions when needed', () => {
     /* left alone, they go; asked again, they come back from the table */
     store.evictIdle(0, Date.now() + 1)
     expect(revs()).toEqual([])
-    await store.revisionsGate(canvasId)
+    await store.revisions.gate(canvasId)
     expect(revs()).toEqual([1, 2, 3, 4])
   })
 })

@@ -3,7 +3,7 @@ import type { Frame } from '../../shared/types'
 import { canEditOpenCanvas, useStore } from '../lib/store'
 import { isCanvasElement } from '../lib/drawing'
 import { cn } from '../lib/utils'
-import { useElementMove } from './ElementMove'
+import { useElementMove } from './frame/useElementMove'
 import { useFrameEditors } from './frame/useFrameEditors'
 import { useFrameSession } from './frame/useFrameSession'
 import { DUP_CURSOR } from './frame/frameDuplicate'
@@ -48,7 +48,9 @@ export const FrameView = memo(function FrameView({
   const tool = useStore((s) => s.tool)
   /* a view or comment link: the frame can be selected and looked at, never
      moved, resized or edited — the server refuses those writes anyway */
-  const readOnly = useStore((s) => !canEditOpenCanvas(s) || !!s.pendingFrames[frame.id])
+  const viewOnly = useStore((s) => !canEditOpenCanvas(s))
+  /* nor is anything begun on a frame whose HTML is on its way */
+  const readOnly = useStore((s) => viewOnly || !!s.pendingFrames[frame.id])
   const flash = useStore((s) => s.flashes[frame.id])
   const stream = useStore((s) => s.streams[frame.id])
   const editors = useFrameEditors(frame.id)
@@ -77,6 +79,7 @@ export const FrameView = memo(function FrameView({
     session,
     iframeRef,
     selected,
+    viewOnly,
     readOnly,
     tool,
     streaming: !!stream,

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from 'react'
 import { pickedSelectors, useStore, type ComposerSend } from '../lib/store'
-import { api, type Allowance } from '../lib/api'
+import type { Allowance } from '../../shared/api/agentSettings'
+import { api } from '../lib/api'
 import { posthog } from '../lib/posthog'
 import { formatMegabytes } from '../lib/planFeatures'
 import { PRO_UPLOAD_BYTES } from '../../shared/billing'
@@ -31,9 +32,8 @@ import { cn } from '@/lib/utils'
 
 /**
  * The canvas's front door to the resident team: the prompt composer
- * docked to the bottom of the Agents tab. It queues a board card without
- * anyone having to discover the board first; the tasks it starts show up in
- * the list above it.
+ * docked to the bottom of the Agents tab. It queues cards, and the tasks
+ * they start show up in the list above it.
  *
  * Screenshots and images attach via the paperclip (or a paste into the
  * field); on send they land on the canvas as reference frames and the card

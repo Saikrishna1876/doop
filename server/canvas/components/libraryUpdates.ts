@@ -1,3 +1,4 @@
+import type { LibrarySkippedConsumer, LibraryUpdateReport } from '../../../shared/api/components.ts'
 import type { Actor, Canvas } from '../../../shared/types.ts'
 import * as actions from '../actions.ts'
 import { runCanvasWrite } from '../canvasWrites.ts'
@@ -6,9 +7,7 @@ import {
   libraryConsumers,
   requireLibraryPlan,
   requireLibraryPublisher,
-  type LibrarySkippedConsumer,
   type LibraryUpdateOptions,
-  type LibraryUpdateReport,
 } from './componentActions.ts'
 import { isLibrary, LibraryAdoptError } from './componentLibrary.ts'
 import { detached, stand, transaction } from '../../db/writes/journal.ts'
@@ -42,7 +41,7 @@ export async function updateLibraryConsumers(
   const library = store.getCanvas(libraryCanvasId)
   if (!library) throw new ComponentError('canvas not found')
   requireLibraryPlan(library, 'Updating the canvases that use a library')
-  requireLibraryPublisher(library, options.publisherId)
+  await requireLibraryPublisher(library, options.publisherId)
   if (!isLibrary(library.id))
     throw new ComponentError(
       'this canvas has not published a library, so no canvas follows it — publish_library comes first',

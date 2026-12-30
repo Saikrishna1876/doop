@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 /* access reads from the server's memory: there is no database here */
 vi.mock('../server/workspaces/accessReads.ts', () => import('./memoryAccess.ts'))
+vi.mock('../server/workspaces/customAgents.ts', () => import('./support/shippedAgents.ts'))
 vi.mock('../server/db/persist.ts', async () => (await import('./support/persistStandIn.ts')).persistStandIn())
 
 import { buildMcpServer } from '../server/agents/mcp.ts'
@@ -16,22 +17,21 @@ import * as propagation from '../server/canvas/frames/propagation.ts'
 import { blankComponent } from '../server/canvas/components/components.ts'
 import {
   catalog,
-  changeInstances,
   compactFrameHtml,
   ComponentError,
   deleteComponent,
   deletedComponentsInUse,
   detachAllInstances,
   importComponent,
-  insertInstance,
-  restoreComponent,
   syncComponent,
-  updateComponent,
 } from '../server/canvas/components/componentActions.ts'
 import { DEFAULT_ROLE_ID, roleName } from '../shared/agents.ts'
 import { renderedHtml } from './rendered.ts'
 import type { Actor } from '../shared/types.ts'
 import { DOOP_ATTR } from '../shared/doopAttrs.ts'
+import { streamChunk } from './support/streamChunk.ts'
+import { changeInstances, insertInstance } from '../server/canvas/frames/frameInstances.ts'
+import { restoreComponent, updateComponent } from '../server/canvas/frames/frameComponents.ts'
 
 const OWNER = 'owner-soft-delete'
 const actor = { name: 'Tester', kind: 'user', color: '#000', clientId: 'x' } as unknown as Actor
@@ -96,7 +96,7 @@ describe('deleting a component', () => {
     const { canvas, button } = setup()
     await propagation.whenIdle()
     const before = allHtml(canvas.id)
-    const frameWrites = vi.spyOn(store, 'updateFrame')
+    const frameWrites = vi.spyOn(store, 'keepFrame')
 
     const result = deleteComponent(canvas.id, 'Button', actor)
 
@@ -118,11 +118,13 @@ describe('deleting a component', () => {
     ])
   })
 
-  it('is refused twice, and names what can be done instead', () => {
+  it('is refused twice, and names what can be done instead', async () => {
     const { canvas } = setup(2)
     deleteComponent(canvas.id, 'Button', actor)
     expect(() => deleteComponent(canvas.id, 'Button', actor)).toThrow(/already deleted/)
-    expect(() => updateComponent(canvas.id, 'Button', { description: 'x' }, actor)).toThrow(/was deleted.*restore/i)
+    await expect(updateComponent(canvas.id, 'Button', { description: 'x' }, actor)).rejects.toThrow(
+      /was deleted.*restore/i,
+    )
   })
 
   it('leaves its instances out of everything that follows a main', async () => {
@@ -164,7 +166,7 @@ describe('deleting a component', () => {
     expect(actions.takeComponentIssues(fresh.id)).toEqual([])
   })
 
-  it('refuses a new use, in markup and through insert_instance', () => {
+  it('refuses a new use, in markup and through insert_instance', async () => {
     const { canvas, frames } = setup(2)
     deleteComponent(canvas.id, 'Button', actor)
     const page = frames[0]!
@@ -181,8 +183,12 @@ describe('deleting a component', () => {
       /“Button” was deleted.*restore/i,
     )
 
-    expect(() => insertInstance(canvas.id, { frameId: page.id, component: 'Button' }, actor)).toThrow(ComponentError)
-    expect(() => insertInstance(canvas.id, { frameId: page.id, component: 'Button' }, actor)).toThrow(/was deleted/)
+    await expect(insertInstance(canvas.id, { frameId: page.id, component: 'Button' }, actor)).rejects.toThrow(
+      ComponentError,
+    )
+    await expect(insertInstance(canvas.id, { frameId: page.id, component: 'Button' }, actor)).rejects.toThrow(
+      /was deleted/,
+    )
   })
 
   it('reads back as full markup, so writing a frame back never asks for it again', () => {
@@ -221,15 +227,15 @@ describe('deleting a component', () => {
     expect(actions.takeComponentIssues(frames[0]!.id)).toEqual([])
   })
 
-  it('still lets one instance be detached, and refuses to change one', () => {
+  it('still lets one instance be detached, and refuses to change one', async () => {
     const { canvas, frames } = setup(2)
     const page = frames[0]!
     const instanceId = /data-doop-id="([^"]+)"/.exec(framed(page.id))![1]!
     deleteComponent(canvas.id, 'Button', actor)
-    expect(() => changeInstances(canvas.id, page.id, [{ instanceId, props: { label: 'x' } }], actor)).toThrow(
-      /was deleted/,
-    )
-    changeInstances(canvas.id, page.id, [{ instanceId, detach: true }], actor)
+    await expect(
+      changeInstances(canvas.id, { frameId: page.id, changes: [{ instanceId, props: { label: 'x' } }], actor }),
+    ).rejects.toThrow(/was deleted/)
+    await changeInstances(canvas.id, { frameId: page.id, changes: [{ instanceId, detach: true }], actor })
     expect(framed(page.id)).not.toContain(` ${DOOP_ATTR.instance}="`)
     expect(framed(page.id)).toContain('data-doop-detached-from')
     expect(framed(page.id)).toContain('Go 0')
@@ -263,7 +269,9 @@ describe('importing a component built from a deleted one', () => {
     expect(framed(page.id)).toContain(`data-doop-component-css="${source.button.id}"`)
     expect(actions.takeComponentIssues(page.id)).toEqual([])
     /* and it is not there to be used by itself */
-    expect(() => insertInstance(target.id, { frameId: page.id, component: 'Button' }, actor)).toThrow(/was deleted/)
+    await expect(insertInstance(target.id, { frameId: page.id, component: 'Button' }, actor)).rejects.toThrow(
+      /was deleted/,
+    )
   })
 
   it('leaves a dependency this canvas already has, deleted or not, as it is on a later sync', async () => {
@@ -276,7 +284,7 @@ describe('importing a component built from a deleted one', () => {
     expect(mine.status ?? 'active').toBe('active')
     /* the source deletes its Button, then changes the Card */
     deleteComponent(source.canvas.id, 'Button', actor)
-    updateComponent(source.canvas.id, 'Card', { find: 'class="card"', replace: 'class="card v2"' }, actor)
+    await updateComponent(source.canvas.id, 'Card', { find: 'class="card"', replace: 'class="card v2"' }, actor)
     await propagation.whenIdle()
 
     const synced = syncComponent(target.id, 'Card', actor, () => true)
@@ -295,7 +303,7 @@ describe('restoring a component', () => {
     const frameCount = canvas.frames.length
     deleteComponent(canvas.id, 'Button', actor)
 
-    const restored = restoreComponent(canvas.id, 'Button', actor)
+    const restored = await restoreComponent(canvas.id, 'Button', actor)
     await propagation.whenIdle()
 
     expect(restored.component.id).toBe(button.id)
@@ -331,7 +339,7 @@ describe('restoring a component', () => {
     actions.deleteFrame(buttonMain.id, actor)
     const before = framed(frames[0]!.id)
 
-    const restored = restoreComponent(canvas.id, button.id, actor)
+    const restored = await restoreComponent(canvas.id, button.id, actor)
     await propagation.whenIdle()
 
     expect(restored.main).toBe('written')
@@ -355,20 +363,20 @@ describe('restoring a component', () => {
     )
     expect(current(canvas.id, button.id).rev).toBe(1)
 
-    restoreComponent(canvas.id, 'Button', actor)
+    await restoreComponent(canvas.id, 'Button', actor)
     expect(current(canvas.id, button.id).rev).toBe(2)
     await propagation.whenIdle()
     expect(framed(frames[0]!.id)).toContain('btn late')
   })
 
-  it('takes another name when its own was given away meanwhile', () => {
+  it('takes another name when its own was given away meanwhile', async () => {
     const { canvas, button } = setup(2)
     deleteComponent(canvas.id, 'Button', actor)
     const replacement = blankComponent({ name: 'Button', by: 'Tester' })
     store.saveComponent(canvas.id, replacement)
-    const restored = restoreComponent(canvas.id, button.id, actor)
+    const restored = await restoreComponent(canvas.id, button.id, actor)
     expect(restored.component.name).toBe('Button (restored)')
-    expect(() => restoreComponent(canvas.id, button.id, actor)).toThrow(/not deleted/)
+    await expect(restoreComponent(canvas.id, button.id, actor)).rejects.toThrow(/not deleted/)
   })
 })
 
@@ -386,9 +394,9 @@ describe('detaching every instance', () => {
         run()
       })) as typeof setImmediate)
     const perTurn = new Map<number, number>()
-    vi.spyOn(store, 'updateFrame').mockImplementation(function (this: typeof store, ...args) {
+    vi.spyOn(store, 'keepFrame').mockImplementation(function (this: typeof store, ...args) {
       perTurn.set(turn, (perTurn.get(turn) ?? 0) + 1)
-      return Object.getPrototypeOf(store).updateFrame.apply(store, args)
+      return Object.getPrototypeOf(store).keepFrame.apply(store, args)
     })
 
     const queued = detachAllInstances(canvas.id, 'Button', actor)
@@ -413,7 +421,7 @@ describe('detaching every instance', () => {
     await propagation.whenIdle()
     const agent = actions.resolveActor({ name: 'Streamer', kind: 'agent' })
     const streaming = frames[0]!
-    actions.appendFrameHtml(
+    await streamChunk(
       streaming.id,
       '<!doctype html><html><head></head><body><doop-use component="Button" label="Streamed"></doop-use>',
       agent,
@@ -442,7 +450,7 @@ describe('detaching every instance', () => {
     expect(visits).toBeLessThanOrEqual(settled + 1)
     expect(visits).toBeLessThan(60)
 
-    actions.appendFrameHtml(streaming.id, '<p>last</p></body></html>', agent, { done: true })
+    await streamChunk(streaming.id, '<p>last</p></body></html>', agent, { done: true })
     await propagation.whenIdle()
     expect(framed(streaming.id)).not.toContain(` ${DOOP_ATTR.instance}="${button.id}"`)
     expect(framed(streaming.id)).toContain(`data-doop-detached-from="${button.id}.`)
@@ -456,7 +464,7 @@ describe('detaching every instance', () => {
     await propagation.whenIdle()
     const agent = actions.resolveActor({ name: 'Streamer', kind: 'agent' })
     const streaming = frames[0]!
-    actions.appendFrameHtml(
+    await streamChunk(
       streaming.id,
       '<!doctype html><html><head></head><body><doop-use component="Button" label="Left"></doop-use></body></html>',
       agent,

@@ -4,13 +4,8 @@ import { MAX_AGENT_WEBHOOKS_PER_CANVAS, WEBHOOK_EVENTS } from '../../../../share
 import type { Canvas } from '../../../../shared/types.ts'
 import { hasDurableCanvasAccess } from '../../../workspaces/access.ts'
 import { captureFeature } from '../../../ops/featureEvents.ts'
-import {
-  WebhookInputError,
-  createWebhook,
-  deleteWebhook,
-  listCanvasWebhooks,
-  testWebhook,
-} from '../../../integrations/webhooks.ts'
+import { InputError } from '../../../http/inputError.ts'
+import { createWebhook, deleteWebhook, listWebhooks, testWebhook } from '../../../integrations/webhooks.ts'
 import type { ToolContext } from '../context.ts'
 import { err, text } from '../responses.ts'
 
@@ -48,7 +43,7 @@ export function registerWebhookTools(server: McpServer, ctx: ToolContext): void 
     return { canvas, userId: ownerId }
   }
   const failed = (e: unknown) => {
-    if (e instanceof WebhookInputError) return err(e.message)
+    if (e instanceof InputError) return err(e.message)
     throw e
   }
 
@@ -103,7 +98,7 @@ export function registerWebhookTools(server: McpServer, ctx: ToolContext): void 
       const target = await hookCanvas(canvas_id)
       if ('content' in target) return target
       arrive(canvas_id, agent_name)
-      return text({ webhooks: listCanvasWebhooks(target.userId, canvas_id) })
+      return text({ webhooks: await listWebhooks(target.userId, canvas_id) })
     },
   )
 

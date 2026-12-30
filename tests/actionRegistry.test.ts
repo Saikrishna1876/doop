@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../src/lib/posthog', () => ({ posthog: { capture: vi.fn() } }))
 
-const { ACTIONS, dispatchActionKey, setActionHost } = await import('../src/lib/actions/registry')
+const { ACTIONS, actionById, dispatchActionKey, isEnabled, setActionHost } = await import('../src/lib/actions/registry')
 const { TOOLS } = await import('../src/lib/tools')
 const { boundOn } = await import('../src/lib/actions/chords')
 const { useStore } = await import('../src/lib/store')
@@ -38,7 +38,6 @@ function stubHost(): ActionHost {
     canvasId: 'c1',
     guest: false,
     presenting: false,
-    hideUiActive: true,
     openPalette: vi.fn(),
     openAgent: vi.fn(),
     openShortcuts: vi.fn(),
@@ -104,6 +103,12 @@ describe('dispatchActionKey', () => {
     expect(dispatchActionKey(keyEvent('k', { metaKey: true }), false, true)).toBe(false)
   })
 
+  it('offers to hide the UI over the canvas only, as the player keeps its own controls', () => {
+    expect(isEnabled(actionById('ui'))).toBe(true)
+    setActionHost({ ...host, presenting: true })
+    expect(isEnabled(actionById('ui'))).toBe(false)
+  })
+
   it('keeps a bare key out of fields', () => {
     expect(dispatchActionKey(keyEvent('n'), true, true)).toBe(false)
   })
@@ -120,6 +125,16 @@ describe('dispatchActionKey', () => {
     expect(useStore.getState().viewOptions.comments).toBe(!before)
     dispatchActionKey(keyEvent('y', { metaKey: true }), false, true)
     expect(useStore.getState().outlines).toBe(true)
+  })
+
+  it('says what ⇧C did, and puts the Comment tool away with the pins it hides', () => {
+    useStore.getState().setTool('comment')
+    dispatchActionKey(keyEvent('C', { shiftKey: true }), false, true)
+    expect(useStore.getState()).toMatchObject({ tool: 'select', viewOptions: { comments: false } })
+    expect(useStore.getState().notice?.text).toBe('Comments hidden')
+    dispatchActionKey(keyEvent('C', { shiftKey: true }), false, true)
+    expect(useStore.getState().viewOptions.comments).toBe(true)
+    expect(useStore.getState().notice?.text).toBe('Comments visible')
   })
 
   it('swallows a held key for a command that must not repeat', () => {

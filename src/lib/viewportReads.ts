@@ -1,15 +1,22 @@
 import { sourceOf } from '../../shared/frameCompose'
 import { framePageId } from '../../shared/pages'
 import type { WireFrame } from '../../shared/types'
+import { ActorViews } from './actorViews'
 import { useCamera } from './camera'
 import { editorSession } from './editorSession'
 import { FrameRenderer } from './frameRenderer'
 import { useFrameSaves } from './frameSaves'
 import { readWindow, viewportOrder } from './frameWindow'
-import { hasLocalEdit, onLocalEditSettled } from './localEdits'
+import { getIdentity } from './identity'
+import { hasLocalEdit, isSaving, onLocalEditSettled, onSaveAnswered } from './localEdits'
 import { useStore } from './store'
 
-type Demand = { pages: ReadonlyMap<string, number>; shown: ReadonlyMap<number, readonly string[]> }
+type Demand = {
+  pages: ReadonlyMap<string, number>
+  shown: ReadonlyMap<number, readonly string[]>
+  /** the canvas is kept in an actor, which answers this browser's reads itself */
+  fromActor: boolean
+}
 const empty = [] as const
 function protectedIds() {
   const ids = new Set(Object.keys(useFrameSaves.getState().pending))
@@ -20,9 +27,12 @@ function protectedIds() {
   return ids
 }
 
-type Request = { ids: string[]; controller: AbortController }
+type Request = { ids: string[]; controller: AbortController; direct?: ActorViews }
 
 const BATCH_SIZE = 12
+// How long a frame read at a later version than the room has told of waits for the room, and how often in a row.
+const ROOM_WAIT_MS = 500
+const MAX_ROOM_WAITS = 10
 // Hundreds of unfinished iframe loads can block even the next page's documents.
 // Allow two batches to start together. A missing acknowledgement must never
 // hold up the rest of the page indefinitely.
@@ -35,10 +45,21 @@ function busyStartingFrames(starts: ReadonlyMap<string, number>) {
 
 export function startViewportReads(canvasId: string, demand: Demand, failed: () => void) {
   const renderer = new FrameRenderer()
+  const actor = demand.fromActor ? new ActorViews(canvasId) : undefined
   const snapshots = new Set<string>()
+  /** Frames to read again though their HTML here is current: the server may have written it another way. */
+  const refreshes = new Set<string>()
+  /* The HTML of a version this tab's own save made is held here, so the frame stays open for edits. Which versions those
+     are, only the answers say: the other tabs of a browser share its client id, and the server changes frames in its
+     name too. The room often tells first, so what may be such a save waits for the answer. */
+  const written = new Map<string, Set<number>>()
+  const echoes = new Map<string, WireFrame[]>()
+  const ahead = new Set<string>()
   let flight: Request | undefined
   let stopped = false
   let misses = 0
+  let roomWaits = 0
+  let roomTimer: ReturnType<typeof setTimeout> | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
 
   function schedule() {
@@ -50,16 +71,65 @@ export function startViewportReads(canvasId: string, demand: Demand, failed: () 
     flight = undefined
     pending?.controller.abort()
   }
+  function waitForRoom() {
+    roomTimer ??= setTimeout(() => {
+      roomTimer = undefined
+      ahead.clear()
+      schedule()
+    }, ROOM_WAIT_MS)
+  }
   function invalidate(ids: readonly string[]) {
     if (!ids.length) return
     const pendingFrames = { ...useStore.getState().pendingFrames }
     for (const id of ids) {
       snapshots.delete(id)
+      ahead.delete(id)
       pendingFrames[id] = true
       if (flight?.ids.includes(id)) cancel()
     }
     useStore.setState({ pendingFrames })
     schedule()
+  }
+  function refresh(id: string) {
+    snapshots.delete(id)
+    ahead.delete(id)
+    refreshes.add(id)
+    if (flight?.ids.includes(id)) cancel()
+    schedule()
+  }
+  function forget(id: string) {
+    snapshots.delete(id)
+    ahead.delete(id)
+    refreshes.delete(id)
+    session.references.delete(id)
+  }
+
+  function answered(id: string, versions: readonly number[]) {
+    if (versions.length) written.set(id, new Set([...(written.get(id) ?? empty), ...versions]))
+    const waiting = echoes.get(id)
+    if (!waiting) return
+    while (waiting[0] && (!isSaving(id) || written.get(id)?.has(waiting[0].updatedAt))) adopt(waiting.shift()!)
+    if (!waiting.length) echoes.delete(id)
+  }
+
+  /** Take the frame's fields from the room, and read its HTML where it is not here. */
+  function adopt(frame: WireFrame) {
+    const { id, updatedAt } = frame
+    const state = useStore.getState()
+    const prior = state.canvas?.frames.find((f) => f.id === id)
+    if (
+      prior &&
+      (prior.updatedAt > updatedAt || (prior.updatedAt === updatedAt && (prior.rendered ?? 0) > (frame.rendered ?? 0)))
+    )
+      return
+    const current = !!prior && !state.pendingFrames[id] && (prior.rendered ?? 0) === (frame.rendered ?? 0)
+    if (current && !state.streams[id] && prior.updatedAt === updatedAt) return
+    const versions = written.get(id) ?? new Set()
+    const own = versions.has(updatedAt)
+    for (const version of versions) if (version <= updatedAt) versions.delete(version)
+    state.upsertFrameMeta(frame)
+    if (current && own) refresh(id)
+    else invalidate([id])
   }
 
   function tick() {
@@ -103,8 +173,7 @@ export function startViewportReads(canvasId: string, demand: Demand, failed: () 
       const pendingFrames = { ...state.pendingFrames }
       for (const frame of drop) {
         pendingFrames[frame.id] = true
-        snapshots.delete(frame.id)
-        session.references.delete(frame.id)
+        forget(frame.id)
       }
       const frames = canvas.frames.map((frame) => (keep.has(frame.id) || !frame.html ? frame : { ...frame, html: '' }))
       useStore.setState({ canvas: { ...canvas, frames }, pendingFrames })
@@ -113,21 +182,31 @@ export function startViewportReads(canvasId: string, demand: Demand, failed: () 
       if (flight.ids.some((id) => keep.has(id))) return
       cancel()
     }
-    const ids = (priority ?? [...keep])
-      .filter((id) => state.pendingFrames[id] && !snapshots.has(id) && !hasLocalEdit(id) && !protectedFrames.has(id))
-      .slice(0, BATCH_SIZE)
-    if (!ids.length) return
-    const request = { ids, controller: new AbortController() }
+    const wanted = (priority ?? [...keep]).filter(
+      (id) =>
+        (state.pendingFrames[id] || refreshes.has(id)) &&
+        !snapshots.has(id) &&
+        !ahead.has(id) &&
+        !hasLocalEdit(id) &&
+        !protectedFrames.has(id),
+    )
+    const [first] = wanted
+    if (first === undefined) return
+    // What is streaming or being revealed is only the server's to show, so those frames are read apart.
+    const live = (id: string) => !!state.streams[id]
+    const direct = live(first) ? undefined : actor
+    const ids = (actor ? wanted.filter((id) => live(id) === live(first)) : wanted).slice(0, BATCH_SIZE)
+    const request = { ids, controller: new AbortController(), direct }
     flight = request
     void load(request)
   }
 
   async function load(request: Request) {
-    const { controller, ids } = request
+    const { controller, ids, direct } = request
     const deadline = setTimeout(() => controller.abort(), 15_000)
     try {
       const defs = useStore.getState().canvas?.components ?? empty
-      const views = await readWindow(canvasId, ids, defs, renderer, controller.signal)
+      const views = await readWindow(canvasId, ids, defs, renderer, controller.signal, direct)
       if (flight !== request) return
       controller.signal.throwIfAborted()
       const { canvas, pendingFrames: waiting, streams } = useStore.getState()
@@ -136,27 +215,41 @@ export function startViewportReads(canvasId: string, demand: Demand, failed: () 
       const protectedFrames = protectedIds()
       const pendingFrames = { ...waiting }
       let accepted = false
+      let overtaken = false
       const frames = canvas.frames.map((frame) => {
         const { id } = frame
         const view = byId.get(id)
-        if (!view || !pendingFrames[id] || protectedFrames.has(id) || hasLocalEdit(id)) return frame
-        if (frame.updatedAt !== view.updatedAt || (frame.rendered ?? 0) !== view.rendered) return frame
+        if (!view || !(pendingFrames[id] || refreshes.has(id))) return frame
+        if (protectedFrames.has(id) || hasLocalEdit(id)) {
+          overtaken = true
+          return frame
+        }
+        if (view.updatedAt > frame.updatedAt) {
+          // The actor is ahead of the room, whose message for this version reads the frame again.
+          ahead.add(id)
+          return frame
+        }
+        if (frame.updatedAt !== view.updatedAt) return frame
+        if (view.rendered !== undefined && (frame.rendered ?? 0) !== view.rendered) return frame
         if (view.kind === 'fallback') {
           // A restarted server can know about an unfinished actor stream
           // before the room does. Show the snapshot once, keeping the
           // frame pending (read-only) until the next invalidation.
           if (!streams[id] && view.streaming !== true) return frame
           snapshots.add(id)
+          pendingFrames[id] = true
         } else delete pendingFrames[id]
+        refreshes.delete(id)
         accepted = true
         if (view.references) session.references.set(id, view.references)
         else session.references.delete(id)
         return { ...frame, html: sourceOf(view.html, canvas.components ?? empty) }
       })
       if (accepted) {
-        misses = 0
+        misses = roomWaits = 0
         useStore.setState({ canvas: { ...canvas, frames }, pendingFrames })
-      } else if (++misses >= 3) failed()
+      } else if (ahead.size ? ++roomWaits >= MAX_ROOM_WAITS : !overtaken && ++misses >= 3) return failed()
+      if (ahead.size) waitForRoom()
     } catch {
       // The room can still supply ordinary page documents on a fresh join.
       if (flight === request) failed()
@@ -164,6 +257,7 @@ export function startViewportReads(canvasId: string, demand: Demand, failed: () 
       clearTimeout(deadline)
       if (flight === request) {
         flight = undefined
+        void actor?.open()
         schedule()
       }
     }
@@ -175,6 +269,7 @@ export function startViewportReads(canvasId: string, demand: Demand, failed: () 
     session.htmlDrafts.subscribe(schedule),
     session.propertyDrafts.subscribe(schedule),
     onLocalEditSettled(schedule),
+    onSaveAnswered(answered),
     useStore.subscribe((s, prev) => {
       if (
         s.activePageId !== prev.activePageId ||
@@ -199,43 +294,35 @@ export function startViewportReads(canvasId: string, demand: Demand, failed: () 
       invalidate([...ids])
     },
     forget(id: string) {
-      snapshots.delete(id)
-      session.references.delete(id)
+      forget(id)
+      written.delete(id)
+      echoes.delete(id)
     },
-    roomFrame(frame: WireFrame, own: boolean) {
+    /** A frame the room says has changed, by the client id of whoever changed it. */
+    roomFrame(frame: WireFrame, clientId?: string) {
       // The receipt carries the full frame. Keep the pre-command version
       // usable for idempotent retry while its room echo is ahead of HTTP.
-      const saving = own && session.instanceEdits.get(frame.id)
+      const saving = clientId === session.instanceEditClientId && session.instanceEdits.get(frame.id)
       if (saving) {
         const reconcile = () => {
-          if (!stopped && useStore.getState().canvas?.frames.some((f) => f.id === frame.id))
-            this.roomFrame(frame, false)
+          if (!stopped && useStore.getState().canvas?.frames.some((f) => f.id === frame.id)) adopt(frame)
         }
         void saving.then(reconcile, reconcile)
         return
       }
-      const state = useStore.getState()
-      const prior = state.canvas?.frames.find((f) => f.id === frame.id)
-      if (
-        prior &&
-        (prior.updatedAt > frame.updatedAt ||
-          (prior.updatedAt === frame.updatedAt && (prior.rendered ?? 0) > (frame.rendered ?? 0)))
-      )
+      if (clientId === getIdentity().clientId && isSaving(frame.id)) {
+        const waiting = echoes.get(frame.id) ?? []
+        echoes.set(frame.id, waiting)
+        waiting.push(frame)
         return
-      if (
-        prior &&
-        !state.streams[frame.id] &&
-        !state.pendingFrames[frame.id] &&
-        prior.updatedAt === frame.updatedAt &&
-        (prior.rendered ?? 0) === (frame.rendered ?? 0)
-      )
-        return
-      state.upsertFrameMeta(frame)
-      invalidate([frame.id])
+      }
+      adopt(frame)
     },
     stop() {
       stopped = true
       clearTimeout(timer)
+      clearTimeout(roomTimer)
+      actor?.stop()
       cancel()
       renderer.stop()
       for (const off of unsubscribe) off()

@@ -12,10 +12,15 @@ import { slackWebhookRouter, validSignature } from '../server/integrations/slack
 import { buildPrompt, plainText, titleFor } from '../server/integrations/slack/prompt.ts'
 import { store } from '../server/canvas/store.ts'
 import * as actions from '../server/canvas/actions.ts'
+import { transaction } from '../server/db/writes/journal.ts'
+import * as persist from '../server/db/persist.ts'
+import { DEFAULT_ROLE_NAME } from '../shared/agents.ts'
 import { onFeedback } from '../server/agents/resident.ts'
 import { pickModel } from '../server/models/agentModel.ts'
 import { consumeResidentTask } from '../server/workspaces/allowance.ts'
 import { isBanned } from '../server/accounts/auth.ts'
+import { finishCard } from './support/cards.ts'
+import { addPeople } from './support/people.ts'
 
 vi.mock('../server/db/index.ts', async () => {
   // Real Postgres semantics, without starting a model or hitting Slack.
@@ -84,6 +89,7 @@ function eventBody(overrides: Record<string, unknown> = {}) {
 }
 
 beforeAll(async () => {
+  await addPeople(userId, 'stranger', 'other-owner')
   const app = express()
   app.use('/webhooks/slack', slackWebhookRouter())
   webhookServer = app.listen(0)
@@ -92,6 +98,14 @@ beforeAll(async () => {
   if (!address || typeof address === 'string') throw new Error('no port')
   base = `http://localhost:${address.port}`
 }, 30_000)
+
+/** Someone looked at the canvas and left, so it is out of memory. */
+async function leaveAlone(canvasId: string) {
+  await store.open(canvasId)
+  await persist.settleWrites((id) => store.getFrame(id))
+  store.evictIdle(0)
+  expect(store.canvasIfLoaded(canvasId)).toBeUndefined()
+}
 
 beforeEach(async () => {
   stubEnv('SLACK_CLIENT_ID', 'slack-client')
@@ -258,10 +272,14 @@ describe('design jobs', () => {
     await tickSlack()
     const row = await session()
     expect(row.reported).toBe(false)
-    const frame = store.createFrame(row.canvasId!, { name: 'Checkout', html: '<h1>Hi</h1>' }, 'tester')!
+    /* the agent that took the card designs one frame, a person another */
+    await actions.takeQueuedCardsFor(row.canvasId!, DEFAULT_ROLE_NAME)
+    const doop = actions.resolveActor({ name: DEFAULT_ROLE_NAME, kind: 'agent' })
+    const checkout = { name: 'Checkout', html: '<h1>Hi</h1>' }
+    const frame = (await transaction(async () => actions.createFrame(row.canvasId!, checkout, doop)))!
     const unrelated = store.createFrame(row.canvasId!, { name: 'Private notes', html: '<p>mine</p>' }, 'tester')!
-    ;(await actions.task(row.canvasId!, row.taskId!))!.frameIds = [frame.id]
-    await actions.completeCard(row.canvasId!, row.taskId!)
+    await finishCard(row.canvasId!, row.taskId!)
+    await leaveAlone(row.canvasId!)
     await tickSlack()
     expect((await session()).status).toBe('complete')
     expect((await session()).reported).toBe(true)
@@ -279,7 +297,7 @@ describe('design jobs', () => {
     await tickSlack()
     const row = await session()
     store.createFrame(row.canvasId!, { name: 'Unrelated', html: '<p>mine</p>' }, 'tester')
-    await actions.completeCard(row.canvasId!, row.taskId!)
+    await finishCard(row.canvasId!, row.taskId!)
     await tickSlack()
     const result = sent.filter((request) => request.method === 'chat.postMessage').at(-1)!
     expect(JSON.stringify(result.body.blocks)).not.toContain('/i/')
@@ -308,7 +326,7 @@ describe('design jobs', () => {
       return working(url, options)
     })
     const second = await session()
-    await actions.completeCard(second.canvasId!, second.taskId!)
+    await finishCard(second.canvasId!, second.taskId!)
     await tickSlack()
     expect((await session()).status).toBe('complete')
     expect((await session()).reported).toBe(true)
@@ -361,7 +379,7 @@ describe('design jobs', () => {
     await receiveRequest(mention())
     await tickSlack()
     const first = await session()
-    await actions.completeCard(first.canvasId!, first.taskId!)
+    await finishCard(first.canvasId!, first.taskId!)
     await tickSlack()
     if (state === 'evicted') store.canvases.delete(first.canvasId!)
     const followUpId = 'EvFOLLOWUP1'
@@ -428,7 +446,7 @@ describe('design jobs', () => {
     await tickSlack()
     expect((await session()).status).toBe('canceled')
     expect((await session()).reported).toBe(true)
-    expect((await actions.tasks(row.canvasId!)).find((task) => task.id === row.taskId)?.failedAt).toBeTruthy()
+    expect((await persist.readTask(row.canvasId!, row.taskId!))?.failedAt).toBeTruthy()
     const told = sent.filter((request) => request.method === 'chat.postMessage').at(-1)!
     expect(String(told.body.text)).toContain('suspended')
     const later = 'EvAFTERBAN'
@@ -436,6 +454,14 @@ describe('design jobs', () => {
     await tickSlack()
     expect((await session(later)).status).toBe('canceled')
     expect(consumeResidentTask).toHaveBeenCalledTimes(1)
+  })
+
+  it('goes on waiting for a card on a canvas nobody has open', async () => {
+    await receiveRequest(mention())
+    await tickSlack()
+    await leaveAlone((await session()).canvasId!)
+    await tickSlack()
+    expect(await session()).toMatchObject({ status: 'running', nextAttemptAt: 0, error: null })
   })
 
   it('times a run out an hour after it starts, not an hour after the mention arrived', async () => {
@@ -446,11 +472,10 @@ describe('design jobs', () => {
     await tickSlack()
     const row = await session()
     expect(row.status).toBe('running')
-    const card = (await actions.tasks(row.canvasId!)).find((task) => task.id === row.taskId)!
-    card.startedAt = twoHoursAgo
+    await db.update(tasks).set({ startedAt: twoHoursAgo }).where(eq(tasks.id, row.taskId!))
     await tickSlack()
     expect((await session()).status).toBe('failed')
-    expect(card.failedAt).toBeTruthy()
+    expect((await persist.readTask(row.canvasId!, row.taskId!))?.failedAt).toBeTruthy()
   })
 
   it('answers a slash command in the channel and threads under its own message', async () => {
@@ -501,7 +526,7 @@ describe('design jobs', () => {
     await tickSlack()
     await tickSlack()
     const row = await session()
-    await actions.completeCard(row.canvasId!, row.taskId!)
+    await finishCard(row.canvasId!, row.taskId!)
     const fetcher = vi.mocked(fetch)
     const working = fetcher.getMockImplementation()!
     fetcher.mockImplementation(async () => Response.json({ ok: false, error: 'fatal_error' }, { status: 503 }))

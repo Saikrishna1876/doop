@@ -8,14 +8,15 @@ vi.mock('../server/assets/fonts.ts', () => ({ fontsForCanvas: () => [] }))
 
 const actions = await import('../server/canvas/actions.ts')
 const { store } = await import('../server/canvas/store.ts')
+const { createComponentFromHtml, updateComponent } = await import('../server/canvas/frames/frameComponents.ts')
 const { runCanvasWrite } = await import('../server/canvas/canvasWrites.ts')
-const { createComponentFromHtml, updateComponent } = await import('../server/canvas/components/componentActions.ts')
 const { restingHtml } = await import('../shared/frameRest.ts')
 const { composedHtml } = await import('../server/canvas/frames/frameCompose.ts')
 const { versionAsShown } = await import('../server/canvas/frames/frameRestore.ts')
 const { RetryLaterError } = await import('../server/lib/retryLater.ts')
 
 const user: Actor = { name: 'Ada', kind: 'user', color: '#2743ee' }
+const agent: Actor = { name: 'Bot', kind: 'agent', color: '#2743ee' }
 const FILLER = 'plain text '.repeat(3500)
 const doc = (body: string) => `<!doctype html><html><head><title>Page</title></head><body>${body}</body></html>`
 let run: MockInstance<typeof Piscina.prototype.run>
@@ -23,7 +24,7 @@ let sent: ServerMessage[]
 let canvasId: string
 let badge: string
 
-beforeEach(() => {
+beforeEach(async () => {
   filedVersions.length = 0
   sent = []
   canvasId = store.createCanvas('versions', 'ada').id
@@ -32,7 +33,8 @@ beforeEach(() => {
     () => {},
   )
   actions.createTokens(canvasId, [{ name: '--ink', type: 'color', value: '#123456' }], user)
-  badge = createComponentFromHtml(canvasId, { name: 'Badge', html: '<b class="badge">New</b>' }, user).component.id
+  badge = (await createComponentFromHtml(canvasId, { name: 'Badge', html: '<b class="badge">New</b>' }, user)).component
+    .id
   run = vi.spyOn(Piscina.prototype, 'run')
 })
 afterEach(() => vi.restoreAllMocks())
@@ -67,34 +69,31 @@ const restore = (frame: Frame) =>
 const jobsRun = () => run.mock.calls.map(([task]) => (task as { job: string }).job)
 
 /** Something else happens each time the worker has answered, until it has `times`. */
-function meanwhile(happens: () => void, times = 1) {
+function meanwhile(happens: () => unknown, times = 1) {
   run.mockRestore()
   const real = Piscina.prototype.run
   run = vi.spyOn(Piscina.prototype, 'run').mockImplementation(async function (this: Piscina, ...args) {
     const reply = await real.apply(this, args)
-    if (times-- > 0) happens()
+    if (times-- > 0) await happens()
     return reply
   })
 }
 
-it('leaves what a restore on this thread leaves, and tells the room the same', async () => {
-  async function outcome(put: (frame: Frame, version: FrameVersion) => unknown) {
-    const { frame, version } = screen(EARLIER)
-    sent = []
-    const answer = await put(frame, version)
-    const versions = filedVersions.filter((v) => v.frameId === frame.id && v !== version)
-    return JSON.stringify({ answer, frame, sent, versions }, null, 1)
-      .replaceAll(frame.id, 'FRAME')
-      .replace(/(data-doop-(?:id|part-key|key)=\\?")[\w-]+/g, '$1ID')
-      .replace(/"(id|at|savedAt|createdAt|updatedAt|x|z)": ("[^"]*"|-?\d+)/g, '"$1": 0')
-  }
-  const here = await outcome((frame, version) => actions.restoreFrameVersion(frame.id, version, user))
-  expect(run).not.toHaveBeenCalled()
-  const away = await outcome(restore)
+it('puts the design and size back, files what it replaces and tells the room', async () => {
+  const { frame, version } = screen(EARLIER)
+  sent = []
+  const { replaced, replacedByAgent } = (await restore(frame))!
   expect(jobsRun()).toEqual(['restoreFrame'])
-  expect(away).toBe(here)
-  expect(here).toContain('class=\\"badge\\"')
-  expect(here).toContain('restored “Screen” to an earlier version by Grace')
+  expect(frame).toMatchObject({ name: 'Screen', width: 700, height: 500, updatedBy: 'Ada' })
+  expect(frame.html).toContain('<p>then</p>')
+  expect(frame.html).toContain('class="badge"')
+  expect(replaced.html).toContain('<p>now</p>')
+  expect(replacedByAgent).toBe(false)
+  const filed = filedVersions.filter((v) => v.frameId === frame.id && v !== version)
+  expect(filed).toHaveLength(1)
+  expect(filed[0]!.html).toContain('<p>now</p>')
+  expect(sent.map(({ type }) => type)).toContain('frame:updated')
+  expect(JSON.stringify(sent)).toContain('restored “Screen” to an earlier version by Grace')
 })
 
 it('writes nothing when the frame shows that version already', async () => {
@@ -110,8 +109,9 @@ it('writes nothing when the frame shows that version already', async () => {
 
 it('restores over what changed while the worker had it, which can be brought back', async () => {
   const { frame } = screen(EARLIER)
-  meanwhile(() => {
-    updateComponent(canvasId, badge, { html: '<b class="badge">Fresh</b>' }, user)
+  meanwhile(async () => {
+    /* an agent's, which does not wait for a person's job */
+    await updateComponent(canvasId, badge, { html: '<b class="badge">Fresh</b>' }, agent)
     actions.updateFrame(frame.id, { html: doc('<p>in between</p>') }, user, { replace: true })
   })
   const { replaced } = (await restore(frame))!
@@ -125,21 +125,14 @@ it('restores over what changed while the worker had it, which can be brought bac
 it('writes nothing on a canvas that keeps changing, and answers a frame that is gone', async () => {
   const { frame } = screen(EARLIER)
   let value = 1
-  meanwhile(() => actions.setTokens(canvasId, [{ name: '--ink', value: `#00000${value++}` }], user), 3)
+  meanwhile(() => actions.setTokens(canvasId, [{ name: '--ink', value: `#00000${value++}` }], user), Infinity)
   await expect(restore(frame)).rejects.toThrow(RetryLaterError)
   expect(frame.html).toContain('<p>now</p>')
   meanwhile(() => actions.deleteFrame(frame.id, user))
   expect(await restore(frame)).toBeUndefined()
 })
 
-it('restores a small version on this thread', async () => {
-  const { frame } = screen(doc('<p>small</p>'))
-  await restore(frame)
-  expect(run).not.toHaveBeenCalled()
-  expect(frame).toMatchObject({ width: 700, height: 500, html: expect.stringContaining('<p>small</p>') })
-})
-
-it('shows a large version as this thread would', async () => {
+it('shows a version with the components and styles as they are now', async () => {
   const { frame, version } = screen(EARLIER)
   const shown = await versionAsShown(frame, version.html)
   expect(jobsRun()).toEqual(['showVersion'])

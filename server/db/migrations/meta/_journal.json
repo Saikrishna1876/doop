@@ -631,6 +631,76 @@
       "when": 1798024495995,
       "tag": "0089_component_refs",
       "breakpoints": true
+    },
+    {
+      "idx": 90,
+      "version": "7",
+      "when": 1798033821342,
+      "tag": "0090_content_safety",
+      "breakpoints": true
+    },
+    {
+      "idx": 91,
+      "version": "7",
+      "when": 1798472687169,
+      "tag": "0091_stripe_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 92,
+      "version": "7",
+      "when": 1798492595905,
+      "tag": "0092_task_progress",
+      "breakpoints": true
+    },
+    {
+      "idx": 93,
+      "version": "7",
+      "when": 1798536639238,
+      "tag": "0093_component_history_out_of_schema",
+      "breakpoints": true
+    },
+    {
+      "idx": 94,
+      "version": "7",
+      "when": 1798538378327,
+      "tag": "0094_workspace_foreign_keys",
+      "breakpoints": true
+    },
+    {
+      "idx": 95,
+      "version": "7",
+      "when": 1798541641324,
+      "tag": "0095_workspace_billing_out_of_schema",
+      "breakpoints": true
+    },
+    {
+      "idx": 96,
+      "version": "7",
+      "when": 1798543162508,
+      "tag": "0096_account_foreign_keys",
+      "breakpoints": true
+    },
+    {
+      "idx": 97,
+      "version": "7",
+      "when": 1798552742846,
+      "tag": "0097_canvas_workspace_foreign_keys",
+      "breakpoints": true
+    },
+    {
+      "idx": 98,
+      "version": "7",
+      "when": 1798557187780,
+      "tag": "0098_frame_imported_from",
+      "breakpoints": true
+    },
+    {
+      "idx": 99,
+      "version": "7",
+      "when": 1798647723614,
+      "tag": "0099_canvas_credentials_foreign_keys",
+      "breakpoints": true
     }
   ]
 }

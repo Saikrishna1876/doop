@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { api, errorMessage, type LibraryUpdateReport } from '../lib/api'
+import type { LibraryUpdateReport } from '../../shared/api/components'
+import { api, errorMessage } from '../lib/api'
 import { trackComponentInteraction } from '../lib/componentEvents'
 import { useT } from '../lib/i18n'
 import { useStore } from '../lib/store'
@@ -11,7 +12,7 @@ import { Button } from './ui/button'
  * of the workspace using it. Publishing never does this, so it is its own
  * button behind a confirmation that says how many canvases it reaches and what
  * happens to their approved frames, and it reports what it did.
- * Spec: .context/specs/workspace-component-library.md.
+ * See .context/reference/component-libraries.md.
  */
 export function UpdateEverywhereButton({
   canvasId,

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { findBrowserPath } from '../server/render/screenshot'
 import { editingFrame, frameBarrier, nextFrames, screenshotPath, waitForFrameZoom } from './browser'
+import { pageOpened } from './canvasPageFixture'
 import {
   drag,
   drawingPage,
@@ -739,7 +740,8 @@ describe.skipIf(!findBrowserPath())('drawing on the canvas', { timeout: 30_000 }
     await page.waitForFunction(() => !document.querySelector('[aria-label="Text formatting"]'))
     await iframe.waitForFunction(() => !document.querySelector('[contenteditable]'))
     await page.evaluate(() => window.drawingHarness.undo())
-    await expect.poll(() => saved[0]?.html).toBe(source.html)
+    /* the text keeps the id it got when it was opened */
+    await expect.poll(() => saved[0]?.html.replace(/ data-doop-id="\w{6}"/, '')).toBe(source.html)
     await page.evaluate(() => window.drawingHarness.redo())
     await expect.poll(() => saved[0]?.html).toContain('<b>Hello</b> world')
   })
@@ -880,6 +882,7 @@ describe.skipIf(!findBrowserPath())('drawing on the canvas', { timeout: 30_000 }
     await page.waitForFunction(() => !!window.drawingHarness)
     await seedFrames([layerFrame('<p id="text" style="width:100px;margin:50px">Edit me</p>')])
     await page.evaluate(() => window.drawingHarness.viewport({ x: 40, y: 20, zoom: 1 }))
+    await pageOpened(page)
     const text = await visibleDrawing('Layers', '#text')
     await frameBarrier(page, 'iframe[title="Layers"]')
     await page.keyboard.press('t')
@@ -899,6 +902,7 @@ describe.skipIf(!findBrowserPath())('drawing on the canvas', { timeout: 30_000 }
     const source = layerFrame('<p id="text" style="width:100px;margin:50px">Edit me</p>')
     await seedFrames([source])
     await page.evaluate(() => window.drawingHarness.viewport({ x: 40, y: 20, zoom: 1 }))
+    await pageOpened(page)
     const text = await visibleDrawing('Layers', '#text')
     await frameBarrier(page, 'iframe[title="Layers"]')
     await page.keyboard.press('t')

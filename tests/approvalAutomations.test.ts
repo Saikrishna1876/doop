@@ -28,6 +28,7 @@ import { isBanned } from '../server/accounts/auth.ts'
 import { stubEnv, unstubAllEnvs } from './envStub.ts'
 import type { Automation, Step } from '../shared/automations.ts'
 import type { Canvas, Frame } from '../shared/types.ts'
+import { addPeople } from './support/people.ts'
 
 const sqlQueries = vi.hoisted(() => [] as string[])
 
@@ -75,6 +76,7 @@ beforeEach(async () => {
   stubEnv('BETTER_AUTH_URL', 'https://doop.example')
   canvas = store.createCanvas('Campaign', owner.id)
   source = store.createFrame(canvas.id, { name: 'Approved creative', html: '<h1>Spring sale</h1>' }, owner.name)!
+  await addPeople(owner.id, 'someone-else')
   await db.insert(integrations).values({
     id: 'linear-owner',
     userId: owner.id,
@@ -136,14 +138,12 @@ function linear(): Step {
     description: 'Check the new sizes.',
   }
 }
-async function workflow(steps: Step[] = [slack()]): Promise<Automation> {
-  const result = await createAutomation(owner.id, {
+function workflow(steps: Step[] = [slack()]): Promise<Automation> {
+  return createAutomation(owner.id, {
     name: 'Approved campaign',
     trigger: { type: 'approval', canvasId: canvas.id },
     steps,
   })
-  expect(typeof result).not.toBe('string')
-  return result as Automation
 }
 function approve(frame = source) {
   return actions.setFrameApproval(frame.id, true, owner)!
@@ -223,7 +223,7 @@ it('stops downstream actions if an approved source changes during design work', 
     status: 'failed',
     error: expect.stringContaining('approved source changed'),
   })
-  expect((await actions.tasks(canvas.id)).find((t) => t.id === run.state?.taskId)?.failedAt).toBeTruthy()
+  expect((await persist.readTasks(canvas.id)).find((t) => t.id === run.state?.taskId)?.failedAt).toBeTruthy()
   expect(sent).toHaveLength(0)
   approve()
   await tickWorkflows()
@@ -248,9 +248,9 @@ it('does not replay older approvals on setup or re-enable; Run now can process e
 })
 
 it('enforces canvas access both at setup and at execution', async () => {
-  expect(
-    await createAutomation('stranger', { trigger: { type: 'approval', canvasId: canvas.id }, steps: [slack()] }),
-  ).toBe('the approval canvas is not yours')
+  await expect(
+    createAutomation('stranger', { trigger: { type: 'approval', canvasId: canvas.id }, steps: [slack()] }),
+  ).rejects.toThrow('the approval canvas is not yours')
   const a = await workflow([agent(), slack()])
   approve()
   await tickWorkflows()
@@ -328,30 +328,9 @@ it('stops queued design work when its workflow is deleted', async () => {
   await tickWorkflows()
   const run = await rawRun(a.id)
   await deleteAutomation(owner.id, a.id)
-  expect((await actions.tasks(canvas.id)).find((t) => t.id === run.state?.taskId)?.failedAt).toBeTruthy()
+  expect((await persist.readTasks(canvas.id)).find((t) => t.id === run.state?.taskId)?.failedAt).toBeTruthy()
   expect(await db.select().from(automationApprovals)).toHaveLength(0)
   expect(sent).toHaveLength(0)
-})
-
-it('stops queued design work when its workflow is deleted after its canvas was left alone', async () => {
-  const a = await workflow([agent(), slack()])
-  approve()
-  await tickWorkflows()
-  const run = await rawRun(a.id)
-  const taskId = run.state!.taskId!
-  /* the card waits (no desktop to run it) while the canvas is opened, then left alone */
-  await actions.tasks(canvas.id)
-  await persist.flush((id) => store.getFrame(id))
-  actions.logsKeeper.evict(() => true)
-  expect(actions.tasksInMemory()).toBe(0)
-  /* nothing loads them by hand: a read from outside the module reads them back itself */
-  expect((await actions.tasks(canvas.id)).some((t) => t.id === taskId)).toBe(true)
-  actions.logsKeeper.evict(() => true)
-  await deleteAutomation(owner.id, a.id)
-  expect((await actions.tasks(canvas.id)).find((t) => t.id === taskId)?.failedAt).toBeTruthy()
-  await persist.flush((id) => store.getFrame(id))
-  const [row] = await db.select().from(tasks).where(eq(tasks.id, taskId))
-  expect(row?.failureReason).toBe('The automation was deleted')
 })
 
 it('does not dispatch work when the task allowance is unavailable', async () => {

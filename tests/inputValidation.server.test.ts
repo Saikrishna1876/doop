@@ -5,7 +5,7 @@ import { Client, sharedServer, type Server } from './harness.ts'
 
 /**
  * Input checked at the boundary, against the REAL server (see ./harness.ts): the frame routes
- * answer a body of the wrong type 400 and write nothing (server/canvas/frames/frameSchemas.ts), and the room
+ * answer a body of the wrong type 400 and write nothing (shared/api/frames.ts), and the room
  * drops a message that does not match its schema instead of relaying it to every peer
  * (shared/roomSchemas.ts).
  */
@@ -272,6 +272,12 @@ describe('clientMessageSchema', () => {
     expect(clientMessageSchema.safeParse({ ...join, clientId: { id: 1 } }).success).toBe(false)
     expect(clientMessageSchema.safeParse({ ...join, clientId: '' }).success).toBe(false)
     expect(clientMessageSchema.safeParse({ ...join, clientId: 'k'.repeat(201) }).success).toBe(false)
+  })
+
+  it('takes word of the frame somebody types in, or of none', () => {
+    const typing = (frameId: unknown) => clientMessageSchema.safeParse({ type: 'typing', frameId }).success
+    expect(['f1', null].map(typing)).toEqual([true, true])
+    expect([42, undefined, '', { id: 'f1' }, 'x'.repeat(10_000)].map(typing)).toEqual(Array(5).fill(false))
   })
 
   it('takes the page messages the browser sends and an unknown type is refused', () => {

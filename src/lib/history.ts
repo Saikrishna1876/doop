@@ -5,14 +5,16 @@ import { stackOf, type StackWrite } from '../../shared/frameStack'
 import { samePages } from '../../shared/pages'
 import { relinkHistory } from './history/frameCommands'
 import type { CanvasGuide, CanvasPageInfo, Frame, WireFrame } from '../../shared/types'
-import type { Entry, Patch, Recreation, Snapshot, Direction } from './history/entries'
+import type { Command, Entry, Patch, Recreation, Snapshot, Direction } from './history/entries'
 import { apply, PrerequisiteFailed, recreateFailed, recreates } from './history/replay'
 import { t } from './i18n'
 import { api } from './api'
 import { relinkCopies } from './copiedFrames'
 import { settleFrames } from './frameBridge'
 import { useStore } from './store'
+import { noteEditFailed, tellEditFailed } from './tellEditFailed'
 import { frameHtmlReady } from './pages'
+import { endOpenTextEdit } from './textToolTarget'
 import { loadFramePages } from './ws'
 import { posthog } from './posthog'
 
@@ -89,6 +91,33 @@ export function recordUpdate(frameId: string, before: Patch, after: Patch, discr
   }
   push(entry)
   return entry
+}
+
+/** One element's markup changed (a text that is typed in). Typing that goes on where it stopped is one step. */
+export function recordElement(change: Omit<Command<'element'>, 'type' | 'at' | 'discrete'>, discrete: boolean) {
+  const { undo, redo } = editorSession().history
+  const top = undo.at(-1)
+  if (
+    top?.type === 'element' &&
+    !discrete &&
+    !top.discrete &&
+    top.frameId === change.frameId &&
+    top.elementId === change.elementId &&
+    top.after === change.before &&
+    Date.now() - top.at < COALESCE_MS
+  ) {
+    top.after = change.after
+    top.at = Date.now()
+    redo.length = 0
+  } else push({ type: 'element', ...change, at: Date.now(), discrete })
+}
+
+/** Forget the steps of an element whose last ones were not saved. */
+export function dropElementSteps(frameId: string, elementId: string) {
+  const { history } = editorSession()
+  const others = (e: Entry) => e.type !== 'element' || e.frameId !== frameId || e.elementId !== elementId
+  history.undo = history.undo.filter(others)
+  history.redo = history.redo.filter(others)
 }
 
 export function recordLayerName(
@@ -400,7 +429,7 @@ function submitDeletes(entry: Extract<Entry, { type: 'group' | 'transfer' }>, fr
         entry.entries = entry.entries.filter((e) => e.type !== 'delete' || e.frameId !== frame.id)
         if (!entry.entries.length) dropEntry(entry)
       },
-      failure: () => t('inspector.deleteFailed'),
+      failure: { what: t('inspector.deleteFailed'), says: t('inspector.deleteFailed'), frameId: frame.id },
     })
   }
 }
@@ -473,7 +502,8 @@ async function cameBackEarlier(earlier: Recreation[]) {
     await loadFramePages(live().map(({ frame }) => frame.id))
   } catch (error) {
     console.error('Reading the frames to link failed', error)
-    if (!session.disposed) useStore.getState().pushNotice(t('inspector.saveFailed'))
+    const what = t('inspector.saveFailed')
+    tellEditFailed(what, { error, canvasId: session.canvasId, says: what, shown: !session.disposed })
   }
   return live()
 }
@@ -518,6 +548,8 @@ async function step(direction: Direction) {
     const from = direction === 'undo' ? history.undo : history.redo
     entry = from.pop()
     if (!entry) return
+    /* what is typed in an open text is saved, and part of what is undone; a layer's name is not in the text */
+    if (entry.type !== 'layer-name') endOpenTextEdit()
     pending = recreations(entry, direction)
     const applied = await apply(entry, direction)
     if (applied && !session.disposed && pending.length) await relinkRecreations(pending)
@@ -529,7 +561,9 @@ async function step(direction: Direction) {
       posthog.capture(direction === 'undo' ? 'canvas_undo' : 'canvas_redo')
     }
   } catch (err) {
-    if (session.disposed) return
+    const what = direction === 'undo' ? 'Couldn’t undo' : 'Couldn’t redo'
+    const failed = { error: err, canvasId: session.canvasId }
+    if (session.disposed) return noteEditFailed(what, failed)
     /* a page change that did not land, or a frame that was not made again, stays on its stack for another try */
     const retry =
       err instanceof PrerequisiteFailed
@@ -541,12 +575,12 @@ async function step(direction: Direction) {
             : null
     if (retry && (retry.canvasId ?? pagesCanvasId(retry.remaining)) === useStore.getState().canvas?.id) {
       if (retry.applied && entry?.type === 'group') await relinkRecreations(pending)
-      if (session.disposed) return
+      if (session.disposed) return noteEditFailed(what, failed)
       const from = direction === 'undo' ? history.undo : history.redo
       from.push(retry.remaining)
       if (retry.applied) (direction === 'undo' ? history.redo : history.undo).push(retry.applied)
-      useStore.getState().pushNotice(retry.message)
-    }
+      tellEditFailed(what, { ...failed, says: retry.message })
+    } else noteEditFailed(what, failed)
     /* the frame is gone or the canvas moved on — drop the entry */
     console.error(`${direction} failed`, err)
   } finally {

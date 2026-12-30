@@ -24,7 +24,7 @@ import {
 /**
  * The folder dialogs Home opens: naming a folder (new or renamed), moving a
  * canvas into one, and who sees a top-level folder. Spec:
- * .context/specs/folders-and-groups.md
+ * .context/reference/access.md
  */
 
 /** The top-level choice in a folder picker: Radix Select keeps '' for "nothing chosen". */
@@ -315,7 +315,7 @@ export function FolderShareModal({
 
   const setAccess = (access: FolderAccess) => run(() => api.updateFolder(workspace.id, root.id, { access }))
   const setRole = (principal: ReturnType<typeof splitKey>, role: FolderRole | null) =>
-    run(() => api.setFolderGrant(workspace.id, root.id, principal, role))
+    run(() => api.setFolderGrant(workspace.id, root.id, { ...principal, role }))
 
   async function add() {
     if (!pick) return

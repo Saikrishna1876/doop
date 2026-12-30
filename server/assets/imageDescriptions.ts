@@ -1,7 +1,7 @@
 import { and, eq, inArray, isNotNull, isNull, lt, sql } from 'drizzle-orm'
 import sharp from 'sharp'
 import { Router } from 'express'
-import { z } from 'zod'
+import { routesOn, signedIn } from '../http/apiRoute.ts'
 import { db } from '../db/index.ts'
 import * as t from '../db/schema.ts'
 import { env } from '../env.ts'
@@ -12,24 +12,8 @@ import { getAccounts, lechatMenu, runsAgent } from '../models/modelAccounts.ts'
 import { getStoredDefault } from '../models/agentDefaults.ts'
 import { getImageDescriptionMode, saveImageDescriptionMode } from './imageDescriptionPrefs.ts'
 import { NO_PAGES, store } from '../canvas/store.ts'
-import { isImageDescriptionMode, type DescriberReason, type DescriberStatus } from '../../shared/imageDescriptions.ts'
+import type { DescriberReason, DescriberStatus, ImageDescriptionPreference } from '../../shared/imageDescriptions.ts'
 import type { ServerMessage } from '../../shared/types.ts'
-
-/**
- * Image descriptions (.context/specs/image-descriptions.md): every raster
- * image stored for a canvas is described ONCE by a small vision model, and
- * the paragraph lands on its assets row, from where get_canvas, get_frame
- * and the resident kickoff read it. The upload never waits: `asset.stored`
- * queues the id, a worker drains the queue a few at a time, and boot
- * re-queues whatever an earlier process left unfinished. An image no model
- * may describe (off, no model, its canvas gone) is marked so, once, and
- * never queued again.
- *
- * Whose model: uploader first, canvas owner second, server last. Off on
- * either user stops analysis. A server-only uploader bypasses both accounts.
- * The selected payer/provider is saved before work starts and stays fixed
- * across retries, including restarts; runtime errors never change who pays.
- */
 
 export const MAX_DESCRIBE_ATTEMPTS = 3
 export const DESCRIBE_TIMEOUT_MS = 20_000
@@ -132,9 +116,7 @@ export async function describeImage(
     signal,
   )
   signal.throwIfAborted()
-  /* the signal reaches the model request, but not every step before it (a
-     ChatGPT token refresh, say) — so the whole turn is raced against it, and
-     the worker's slot comes back on time whatever stalled */
+  /* The model accepts a signal, but earlier steps such as refreshing credentials can also hang. */
   const result = await withinSignal(
     () =>
       model.run({
@@ -227,8 +209,6 @@ function withinBudget(canvasId: string): boolean {
   return true
 }
 
-/** The backlog `enqueuePending` queued at boot: what became of each image is
- *  counted and said in one line once the last has had its first try. */
 const backlog = { left: new Set<string>(), total: 0, tally: new Map<string, number>() }
 
 function settleBacklog(assetId: string, result: Described | 'crashed'): void {
@@ -288,8 +268,6 @@ function scheduleRetry(assetId: string): void {
   retries.set(assetId, timer)
 }
 
-/** Resolves when the queue is empty and nothing is in flight (a retry
- *  waiting on its timer is not in flight) — for tests and shutdown. */
 export function describeIdle(): Promise<void> {
   if (queue.length === 0 && inFlight === 0) return Promise.resolve()
   return new Promise((resolve) => void idleWaiters.push(resolve))
@@ -305,16 +283,12 @@ export type DescribeOutcome =
   /** this attempt failed and it was the last */
   | 'exhausted'
 
-/** Why an image is left undescribed for good, kept in `assets.describe_skipped`
- *  so no later boot queues it again. Connecting a model afterwards describes
- *  new uploads, not these. */
+/** Persist permanent skips so restarting the server cannot queue them again. */
 type DescribeSkip = DescriberReason | 'no-canvas' | 'missing'
 
 /** An attempt's outcome; a skip says why when the reason is worth counting. */
 type Described = { outcome: DescribeOutcome; reason?: DescribeSkip | 'over-budget' }
 
-/** Describe one stored asset: skipped when already described, out of
- *  attempts, over budget, not an image, or its owner has it off. */
 export async function describeAsset(
   assetId: string,
   signal: AbortSignal = AbortSignal.timeout(DESCRIBE_TIMEOUT_MS),
@@ -435,10 +409,7 @@ async function describeOne(
   }
 }
 
-/** Queue what an earlier process left undescribed: raster images on a canvas,
- *  with attempts left and never left undescribed for good (`describe_skipped`).
- *  Rows from before descriptions existed were marked out of attempts by
- *  migration 0049, so this never bills an owner for their history. */
+/** Recover unfinished work after a restart without retrying permanent failures. */
 export async function enqueuePending(): Promise<number> {
   const ids = await pendingIds()
   for (const id of ids) backlog.left.add(id)
@@ -468,8 +439,6 @@ export function onCanvasEvent(_canvasId: string, event: CanvasEvent): void {
   if (event.type === 'asset.stored') enqueueDescription(event.asset.id)
 }
 
-/** Wire the room broadcast and queue the backlog; called once at boot.
- *  Resolves once the backlog is queued (not described). */
 export function startImageDescriptions(b: Broadcast): Promise<void> {
   broadcast = b
   return enqueuePending()
@@ -482,32 +451,18 @@ export function startImageDescriptions(b: Broadcast): Promise<void> {
 /* ---------------------------------------------------------------- */
 
 export const imageDescriptionsRouter = Router()
+const on = routesOn(imageDescriptionsRouter, '/api/image-descriptions')
 
-async function preference(userId: string) {
+async function preference(userId: string): Promise<ImageDescriptionPreference> {
   const mode = await getImageDescriptionMode(userId)
   const describer = await describerFor(userId)
   const paidBy = !describer.model ? null : describer.payerId === userId ? 'account' : 'server'
   return { mode, describer: describer.status, paidBy }
 }
 
-imageDescriptionsRouter.get('/', (req, res, next) => {
-  preference(req.user!.id)
-    .then((body) => res.json(body))
-    .catch(next)
-})
+on('GET /api/image-descriptions', signedIn, ({ user }) => preference(user.id))
 
-const modeSchema = z.object({ mode: z.string().refine(isImageDescriptionMode, 'Unknown mode') })
-
-imageDescriptionsRouter.put('/', (req, res, next) => {
-  const parsed = modeSchema.safeParse(req.body)
-  if (!parsed.success || !isImageDescriptionMode(parsed.data.mode)) {
-    res.status(400).json({ error: 'Invalid image description mode' })
-    return
-  }
-  const mode = parsed.data.mode
-  const userId = req.user!.id
-  saveImageDescriptionMode(userId, mode)
-    .then(() => preference(userId))
-    .then((body) => res.json(body))
-    .catch(next)
+on('PUT /api/image-descriptions', signedIn, async ({ user, body }) => {
+  await saveImageDescriptionMode(user.id, body.mode)
+  return preference(user.id)
 })

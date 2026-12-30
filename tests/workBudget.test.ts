@@ -11,11 +11,11 @@ import { store } from '../server/canvas/store.ts'
 import * as actions from '../server/canvas/actions.ts'
 import * as propagation from '../server/canvas/frames/propagation.ts'
 import { blankComponent } from '../server/canvas/components/components.ts'
-import { updateComponent } from '../server/canvas/components/componentActions.ts'
 import { parse, runOperation, usage, WorkBudgetError } from '../server/canvas/workBudget.ts'
 import type { Actor } from '../shared/types.ts'
 import { stubEnv, unstubAllEnvs } from './envStub.ts'
 import { DOOP_ATTR } from '../shared/doopAttrs.ts'
+import { updateComponent } from '../server/canvas/frames/frameComponents.ts'
 
 const OWNER = 'owner-budget'
 const actor = { name: 'Tester', kind: 'user', color: '#000', clientId: 'x' } as unknown as Actor
@@ -92,7 +92,7 @@ describe('the work budget', () => {
     stubEnv('DOOP_WORK_BUDGET_PARSE_MB', '1')
     const before = snapshot(canvas.id)
     const saves = vi.spyOn(store, 'saveComponent')
-    const frameWrites = vi.spyOn(store, 'updateFrame')
+    const frameWrites = vi.spyOn(store, 'keepFrame')
     /* a changed main in a frame big enough that preparing it parses more than the limit */
     const html = framed(mainFrame.id)
       .replace('class="btn"', 'class="btn big"')
@@ -154,7 +154,7 @@ describe('the work budget', () => {
     expect(store.getTokens(canvas.id).map((token) => token.name)).toEqual(['--ink'])
   })
 
-  it('puts a component back when its update ran out part of the way', () => {
+  it('puts a component back when its update ran out part of the way', async () => {
     const { canvas, mainFrame } = setup()
     actions.updateFrame(
       mainFrame.id,
@@ -163,7 +163,7 @@ describe('the work budget', () => {
     )
     const before = snapshot(canvas.id)
     stubEnv('DOOP_WORK_BUDGET_PARSE_MB', '1')
-    expect(() =>
+    await expect(
       runOperation('mcp update_component', canvas.id, () =>
         updateComponent(
           canvas.id,
@@ -172,7 +172,7 @@ describe('the work budget', () => {
           actor,
         ),
       ),
-    ).toThrow(WorkBudgetError)
+    ).rejects.toThrow(WorkBudgetError)
     expect(snapshot(canvas.id)).toEqual(before)
   })
 
@@ -207,7 +207,12 @@ describe('the work budget', () => {
 
     const response = (await client.callTool({
       name: 'set_frame_html',
-      arguments: { frame_id: mainFrame.id, html, agent_name: 'Tester' },
+      arguments: {
+        frame_id: mainFrame.id,
+        html,
+        version: String(store.getFrame(mainFrame.id)!.updatedAt),
+        agent_name: 'Tester',
+      },
     })) as { content: { text?: string }[]; isError?: boolean }
     expect(response.isError).toBe(true)
     const text = response.content.map((block) => block.text ?? '').join('\n')

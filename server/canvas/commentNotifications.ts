@@ -1,6 +1,7 @@
-import * as actions from './actions.ts'
+import { blockedAuthors, blockedRecipients } from '../workspaces/userBlocks.ts'
+import { readComment, readThread } from '../db/persist.ts'
 import { store } from './store.ts'
-import { workspaceMemberIds } from '../workspaces/workspaces.ts'
+import { workspaceMemberIds } from '../workspaces/workspaceMembers.ts'
 import { canAccessCanvas, durableHolders, readersOf } from '../workspaces/access.ts'
 import { mailerConfigured, sendMail } from '../ops/mailer.ts'
 import { mailableForComments, type Mailable } from '../accounts/notificationPrefs.ts'
@@ -54,10 +55,10 @@ export async function recipientsFor(canvas: Canvas, comment: ElementComment, act
      share link counts for nobody here, or one link at any level would mail a
      private folder's comments to the rest of its workspace */
   const durable = [canvas.ownerId, ...(canvas.memberIds ?? [])].filter((id): id is string => !!id)
-  if (canvas.workspaceId) durable.push(...workspaceMemberIds(canvas.workspaceId))
+  if (canvas.workspaceId) durable.push(...(await workspaceMemberIds(canvas.workspaceId)))
   /* share-link visitors leave no durable trace — the thread they wrote in is
      the only record that they care about it, and the link may still let them in */
-  const writers = actions.commentThread(comment).flatMap((c) => (c.fromUserId ? [c.fromUserId] : []))
+  const writers = (await readThread(comment)).flatMap((c) => (c.fromUserId ? [c.fromUserId] : []))
   const [holders, readers] = await Promise.all([
     durableHolders([...new Set(durable)], canvas, 'view'),
     readersOf([...new Set(writers)], canvas),
@@ -96,6 +97,7 @@ export function onCanvasEvent(canvasId: string, event: CanvasEvent): void {
 async function tellMentioned(canvasId: string, item: PendingComment, ids: string[]) {
   try {
     const people = await mailableForComments(ids)
+    const blocked = await blockedRecipients(item.comment.fromUserId, ids)
     /* access is read after the lookup: it may have changed meanwhile */
     const canvas = store.canvasIfLoaded(canvasId) ?? (await store.open(canvasId))
     if (!canvas) return
@@ -107,7 +109,7 @@ async function tellMentioned(canvasId: string, item: PendingComment, ids: string
     )
     await Promise.all(
       people
-        .filter((person) => readers.has(person.id))
+        .filter((person) => readers.has(person.id) && !blocked.has(person.id))
         .map((person) =>
           sendMail(mentionEmail(person, canvas, item)).catch((err: unknown) => {
             console.error(`[comments] mention email to ${person.id} failed`, err)
@@ -161,13 +163,12 @@ async function flush(key: string) {
     if (!canvas || !(await canAccessCanvas(batch.userId, canvas))) return
     const [person] = await mailableForComments([batch.userId])
     if (!person) return
-    /* A pin move replaces the object we queued. Use the latest wording
-       even when the author edited after moving it. */
-    for (const item of batch.items) {
-      const current = actions.commentThread(item.comment).find((c) => c.id === item.comment.id)
-      if (current?.editedAt) item.comment = current
-    }
-    await sendMail(digest(person, canvas, batch.items))
+    const blocked = await blockedAuthors(batch.userId)
+    const items = batch.items.filter(({ comment }) => !comment.fromUserId || !blocked.has(comment.fromUserId))
+    if (!items.length) return
+    /* the author may have edited it since */
+    for (const item of items) item.comment = (await readComment(item.comment.id)) ?? item.comment
+    await sendMail(digest(person, canvas, items))
   } catch (err) {
     console.error(`[comments] notification email to ${batch.userId} failed`, err)
   }

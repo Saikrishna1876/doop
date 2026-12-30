@@ -25,29 +25,13 @@ export {
   hasSeenGuidelines,
 } from './actions/guidelines.ts'
 export {
-  getDecisions,
   deleteDecision,
   setDecisionCapture,
-  getProposals,
   setDecisionSummary,
   recordChatDecision,
-  undistilledDecisions,
-  markDecisionsDistilled,
   addProposal,
   resolveProposal,
 } from './actions/memory.ts'
-export { hydrateLogs, logsKeeper } from './actions/logs.ts'
-export {
-  canvasesWithOpenTasks,
-  tasksInMemory,
-  type CanvasAgent,
-  agentWorkOf,
-  tasksOf,
-  trimTaskLog,
-  tasks,
-  feedback,
-  task,
-} from './actions/taskLog.ts'
 export { pipelineOf, canvasRoster } from './actions/routing.ts'
 export {
   narrateAgent,
@@ -73,7 +57,6 @@ export {
   MAX_CARD_CHARS,
   type RepoImportInput,
   isOutsideCard,
-  addQueuedCard,
   type CardSubmission,
   planSubmission,
   startSubmission,
@@ -86,27 +69,10 @@ export {
   handRepoCardsToDoop,
   takeQueuedCardsFor,
   advanceCard,
-  completeCard,
   failCard,
   stopCard,
-  retryCard,
 } from './actions/cards.ts'
-export {
-  loadAgentComments,
-  evictIdleComments,
-  setComments,
-  commentsInMemory,
-  comments,
-  comment,
-} from './actions/commentLog.ts'
-export {
-  canvasesWithWaitingWork,
-  type NextWork,
-  workKey,
-  pendingWorkAgents,
-  nextWork,
-  nextWorkPayer,
-} from './actions/work.ts'
+export { canvasesWithWaitingWork, type NextWork, workKey, pendingWorkAgents, nextWork } from './actions/work.ts'
 export {
   streamState,
   openStreams,
@@ -121,8 +87,8 @@ export {
 } from './actions/playback.ts'
 export {
   type FrameAnchorInput,
-  MAX_ELEMENT_SELECTOR_CHARS,
   ensureElementId,
+  stampedFrame,
   backfillElementIds,
   stampElementIds,
 } from './actions/annotations.ts'
@@ -133,7 +99,6 @@ export {
   addCanvasComment,
   replyToComment,
   openThread,
-  commentThread,
   takeAgentCommentsFor,
   failComment,
   retryComment,
@@ -149,9 +114,9 @@ export {
   broadcastCustomAgents,
 } from './actions/componentEvents.ts'
 export {
-  tokenSummary,
   tellTokens,
   announceTokens,
+  runTokens,
   createTokens,
   setTokens,
   TokenThemesError,
@@ -166,23 +131,11 @@ export {
   carryLibraryTokens,
 } from './actions/components.ts'
 export { propagationPending, queuePropagation, propagateIntoFrame } from './actions/propagation.ts'
-export { adoptStreamWrite, settleStream, closeStream, appendFrameHtml } from './actions/streams.ts'
+export { adoptStreamWrite, closeStream } from './actions/streams.ts'
 export { adoptRestoredVersion, type RestoredFrame, restoreFrameVersion } from './actions/restore.ts'
-export {
-  adoptAnnotation,
-  rerenderFromActor,
-  adoptUnloadedFrame,
-  adoptUnloadedAnnotation,
-} from './actions/actorFrames.ts'
-export {
-  createFrame,
-  updateFrame,
-  restackFrames,
-  setFrameApproval,
-  setFrameStatus,
-  frameStatusesFor,
-  frameStatusView,
-  agentSetFrameApproval,
-  deleteFrame,
-} from './actions/frames.ts'
+export { rerenderFromActor } from './actions/actorFrames.ts'
+export { createFrame, updateFrame } from './actions/frames.ts'
+export { type FrameFiling, fileFrame, fileNewFrame, fileDeletion } from './actions/frameFiling.ts'
+export { runFrameDetails, restackFrames, setFrameApproval, deleteFrame } from './actions/frameDetails.ts'
+export { frameStatusesFor, frameStatusView } from './actions/frameStatuses.ts'
 export { deleteCanvas, dropCanvas, setCanvasThumbnail, renameCanvas } from './actions/canvases.ts'

@@ -4,9 +4,17 @@ import { discardCopies } from '../copiedFrames'
 import { t } from '../i18n'
 import { editorSession } from '../editorSession'
 import { useStore } from '../store'
+import { tellEditFailed } from '../tellEditFailed'
 import { savedByOthersSince } from '../theirSaves'
 import { isConflict, type Command, type Direction, type Entry } from './entries'
-import { applyExistence, applyLayerName, applyStack, applyUpdate, recreateReplacements } from './frameCommands'
+import {
+  applyElement,
+  applyExistence,
+  applyLayerName,
+  applyStack,
+  applyUpdate,
+  recreateReplacements,
+} from './frameCommands'
 import { applyGuide, applyPageBackground, applyPages } from './pageCommands'
 
 /* A frame a guarded transfer would write over or delete in `direction`,
@@ -24,9 +32,7 @@ function changedSince(e: Command<'transfer'>, direction: Direction): boolean {
 }
 
 const changedNotice = (direction: Direction) =>
-  useStore
-    .getState()
-    .pushNotice(`A shape changed since, so this step can’t be ${direction === 'undo' ? 'undone' : 'redone'}`)
+  tellEditFailed(`A shape changed since, so this step can’t be ${direction === 'undo' ? 'undone' : 'redone'}`)
 
 /* A step whose prerequisite failed is not lost: `remaining` goes back on the
    stack it came from for another try, `applied` (what did land before the
@@ -199,6 +205,8 @@ export async function apply(e: Entry, direction: Direction, guarded = false): Pr
     case 'stack':
       await applyStack(e, direction)
       return e
+    case 'element':
+      return applyElement(e, direction)
     case 'layer-name':
       return applyLayerName(e, direction)
     case 'update':

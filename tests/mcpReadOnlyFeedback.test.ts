@@ -2,15 +2,18 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as actions from '../server/canvas/actions.ts'
+import * as persist from '../server/db/persist.ts'
 import { buildMcpServer } from '../server/agents/mcp.ts'
 import { store } from '../server/canvas/store.ts'
 import type { Canvas, Frame, TaskFeedback } from '../shared/types.ts'
+import { storedFeedback } from './support/persistStandIn.ts'
 
 /* A tool annotated readOnlyHint: true must not write. Claiming human feedback
  * writes (deliveredAt, claimedBy, a broadcast), so reads only announce it and
  * the tools that change the canvas keep claiming. */
 /* access reads from the server's memory: there is no database here */
 vi.mock('../server/workspaces/accessReads.ts', () => import('./memoryAccess.ts'))
+vi.mock('../server/workspaces/customAgents.ts', () => import('./support/shippedAgents.ts'))
 vi.mock('../server/db/persist.ts', async () => (await import('./support/persistStandIn.ts')).persistStandIn())
 vi.mock('../server/agents/resident.ts', () => ({ onFeedback: () => {} }))
 
@@ -72,7 +75,7 @@ beforeEach(() => {
   vi.spyOn(store, 'getCanvas').mockImplementation((id: string) => (id === CANVAS.id ? CANVAS : undefined))
   vi.spyOn(store, 'getFrame').mockImplementation((id: string) => (id === FRAME.id ? FRAME : undefined))
   vi.spyOn(actions, 'heartbeatAgent').mockImplementation(() => {})
-  vi.spyOn(actions, 'tasks').mockResolvedValue([])
+  vi.spyOn(persist, 'readTasks').mockResolvedValue([])
 })
 
 describe('human feedback on read-only MCP tools', () => {
@@ -110,6 +113,19 @@ describe('human feedback on read-only MCP tools', () => {
         expect.objectContaining({ name: 'Claude', agentKey: expect.any(String) }),
       )
       expect(raw).toContain(FEEDBACK.text)
+    } finally {
+      await close()
+    }
+  })
+
+  it('answers a change that is made though the feedback could not be claimed', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.spyOn(actions, 'takeFeedbackFor').mockRejectedValue(new Error('database unavailable'))
+    const { client, close } = await connect()
+    try {
+      const raw = await callText(client, 'update_canvas', { canvas_id: CANVAS.id, name: 'Pay', agent_name: 'Claude' })
+      expect(raw).toContain('Pay')
+      expect(raw).not.toContain('HUMAN FEEDBACK')
     } finally {
       await close()
     }
@@ -154,17 +170,11 @@ describe('human feedback on read-only MCP tools', () => {
 describe('openFeedbackFor', () => {
   it('lists what takeFeedbackFor would claim and leaves it unclaimed', async () => {
     const entry: TaskFeedback = { ...FEEDBACK, id: 'fb-real', canvasId: 'c-open' }
-    const empty = new Map()
-    actions.hydrateLogs({
-      tasks: empty,
-      feedback: new Map([['c-open', [entry]]]),
-      decisions: empty,
-      proposals: empty,
-    })
+    storedFeedback.push(entry)
     expect((await actions.openFeedbackFor('c-open', { name: 'Claude' })).map((f) => f.id)).toEqual(['fb-real'])
-    expect(entry.deliveredAt).toBeUndefined()
+    expect(storedFeedback[0]?.deliveredAt).toBeUndefined()
     expect((await actions.takeFeedbackFor('c-open', { name: 'Claude' })).map((f) => f.id)).toEqual(['fb-real'])
-    expect(entry.claimedBy).toBe('Claude')
+    expect(storedFeedback[0]?.claimedBy).toBe('Claude')
     expect(await actions.openFeedbackFor('c-open', { name: 'Claude' })).toEqual([])
   })
 })

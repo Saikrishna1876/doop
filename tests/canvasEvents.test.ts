@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { storeTasks, storedComments } from './support/persistStandIn.ts'
 import type { AgentTask, Frame } from '../shared/types.ts'
+import { finishCard, retryCard } from './support/cards.ts'
 
 /* The event bus is what email and webhooks hang off; these tests pin down
    that every mutation that should be an event is one, after the room has
@@ -45,22 +47,16 @@ beforeEach(async () => {
     (_c, msg) => void broadcasts.push(msg.type),
     () => {},
   )
-  actions.hydrateLogs({
-    tasks: new Map([[CANVAS, [card()]]]),
-    feedback: new Map(),
-    decisions: new Map(),
-    proposals: new Map(),
-  })
-  actions.setComments(CANVAS, [])
+  storeTasks(CANVAS, [card()])
+  storedComments.length = 0
   /* the canvas in memory, as the entry point that reached it opened it */
   store.init([{ id: CANVAS, name: 'Canvas', createdAt: 0, updatedAt: 0, frames: [] }])
   vi.spyOn(store, 'getFrame').mockImplementation((id) => (id === FRAME.id ? FRAME : undefined))
   /* a comment stamps its element's id into the frame: apply it to the fixture */
-  vi.spyOn(store, 'updateFrame').mockImplementation((id, patch) => {
-    const f = store.getFrame(id)
-    return f ? Object.assign(f, patch) : undefined
-  })
-  vi.spyOn(store, 'createFrame').mockReturnValue(FRAME)
+  vi.spyOn(store, 'keepFrame').mockImplementation((frame, fields, { html = frame.html } = {}) =>
+    Object.assign(frame, fields, { html }),
+  )
+  vi.spyOn(store, 'insertFrame').mockReturnValue(FRAME)
   return events.onCanvasEvent((canvasId, event) => void seen.push({ canvasId, event }))
 })
 
@@ -94,18 +90,13 @@ describe('what is an event', () => {
     expect(seen).toEqual([{ canvasId: CANVAS, event: { type: 'frame.created', frame: FRAME, actor: alice } }])
   })
 
-  it('a board card finishing or failing — once', async () => {
-    await actions.completeCard(CANVAS, 't1')
-    await actions.completeCard(CANVAS, 't1')
+  it('a card finishing or failing — once', async () => {
+    await finishCard(CANVAS, 't1')
+    await finishCard(CANVAS, 't1')
     expect(seen.map((s) => s.event.type)).toEqual(['task.completed'])
-    actions.hydrateLogs({
-      tasks: new Map([[CANVAS, [card()]]]),
-      feedback: new Map(),
-      decisions: new Map(),
-      proposals: new Map(),
-    })
+    storeTasks(CANVAS, [card()])
     /* a card hydrated mid-flight is failed as interrupted at boot; a human retry reopens it */
-    await actions.retryCard(CANVAS, 't1', 'alice')
+    await retryCard(CANVAS, 't1', 'alice')
     await actions.failCard(CANVAS, 't1', 'rate limited')
     await actions.failCard(CANVAS, 't1', 'the runner gave up too') // a second report of the same failure
     expect(seen.filter((s) => s.event.type === 'task.failed')).toHaveLength(1)

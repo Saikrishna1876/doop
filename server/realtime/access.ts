@@ -1,9 +1,12 @@
+import { onAccessChanged } from '../canvas/canvasSharing.ts'
 import { store } from '../canvas/store.ts'
 import * as actions from '../canvas/actions.ts'
 import { connectionsAccess } from '../workspaces/access.ts'
 import { forgetPeopleAccess, readActorRevocations } from '../workspaces/accessReads.ts'
+import { detached } from '../db/writes/journal.ts'
 import { roleAllows } from '../../shared/canvasRole.ts'
 import * as workspaces from '../workspaces/workspaces.ts'
+import { tellMembers } from '../workspaces/workspaceMembers.ts'
 import * as folders from '../workspaces/folders.ts'
 import {
   actorTicketHolders,
@@ -11,7 +14,6 @@ import {
   revokeActorAccess,
   revokeAllActorAccess,
 } from '../canvas/actor/actorFrames.ts'
-import * as userEvents from '../http/userEvents.ts'
 import { openRooms, connectionFor, connections } from './rooms.ts'
 import { release, holdMessages, messagesHeld, discardMessages, send } from './delivery.ts'
 import { broadcast } from './broadcast.ts'
@@ -112,9 +114,11 @@ async function recheckConnections(canvasIds: readonly string[], seq: number, { q
     release(conn.ws)
     if (quiet && unchanged) return
     send(conn.ws, { type: 'role', role, approver: conn.approver })
-    /* the room now drops this visitor's editing messages, including the one
-       that would clear their badge, so clear it for them */
-    if (!roleAllows(role, 'edit') && conn.presence.activeFrameId) {
+    /* the room now drops this visitor's editing messages, including the ones that would clear
+       their badge and close their text field, so clear both for them */
+    if (roleAllows(role, 'edit')) return
+    conn.typing = undefined
+    if (conn.presence.activeFrameId) {
       conn.presence.activeFrameId = null
       broadcast(
         conn.canvasId,
@@ -133,12 +137,17 @@ export function sharingClosed(canvasId: string): Promise<void> {
   return refreshRoomRoles(canvasId)
 }
 
+/** Connects the rooms to the changes that decide what they show. Its listeners hear of a change once
+ *  it is stored, and tell it at once, `detached` from the operation that stored it: a message sent as
+ *  part of that one is dropped when it fails later. */
 export function startAccessChecks(): void {
   resumeActorRevocations()
-  /* a canvas's owner, link, workspace, folder or invites changed (server/canvas/store.ts): its room is
+  /* a canvas's owner, link, workspace, folder or invites changed (server/canvas/canvasSharing.ts): its room is
      decided again, and only then hears its new team, so a connection that lost access never does */
-  store.onAccessChanged((canvasId, teamChanged) => {
-    void refreshRoomRoles(canvasId).then(() => teamChanged && actions.announceTeam(canvasId))
+  onAccessChanged((canvasId, teamChanged) => {
+    detached(() =>
+      refreshRoomRoles(canvasId).then(() => (teamChanged ? actions.announceTeam(canvasId) : undefined)),
+    ).catch((error: unknown) => console.error('[access] a room could not be told its new team', canvasId, error))
   })
 
   setInterval(
@@ -147,7 +156,11 @@ export function startAccessChecks(): void {
   ).unref()
 
   workspaces.onCanvasSharingClosed(sharingClosed)
-  workspaces.onFrameStatusesChanged(actions.broadcastFrameStatuses)
+  workspaces.onFrameStatusesChanged((workspaceId) => {
+    detached(() => actions.broadcastFrameStatuses(workspaceId)).catch((error: unknown) =>
+      console.error('[access] open canvases could not be told', workspaceId, error),
+    )
+  })
 
   /* Who may see what inside a workspace changed (a folder's sharing, a group, a
      member's role or departure, its approval setting): every open room hears each
@@ -171,6 +184,6 @@ export function startAccessChecks(): void {
         revokeAllActorAccess()
       },
     )
-    userEvents.notifyUsers(workspaces.workspaceMemberIds(workspaceId), { type: 'canvases' })
+    void tellMembers(workspaceId)
   })
 }

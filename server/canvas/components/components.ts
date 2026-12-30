@@ -19,7 +19,7 @@ import { noteCanvas } from '../workBudget.ts'
  * `FrameWriteStore`; this is the server's: the in-memory store (whose writes the journal
  * records and undoes, server/db/writes/journal.ts), the storage switches from the environment, the
  * canvas noted on the operation in progress, and a component the canvas does not have
- * taken up from its workspace library. Spec: .context/specs/components.md.
+ * taken up from its workspace library. See .context/reference/component-model.md.
  */
 
 const componentSuffix = customAlphabet('abcdefghijklmnopqrstuvwxyz0123456789', 9)
@@ -119,16 +119,6 @@ export function prepareFrameDocument(
   options: pipeline.PrepareOptions = {},
 ): PreparedHtml {
   return pipeline.prepareFrameDocument(writeStoreFor(canvas.id), frameId, incoming, by, priorHtml, finish, options)
-}
-
-/** One chunk of a live stream: components render as they arrive (shared/framePipeline.ts). */
-export function prepareChunk(
-  canvas: Canvas,
-  chunk: string,
-  soFar: string,
-  by: string,
-): { html: string; issues: ComponentIssue[]; adopted: ComponentDef[] } {
-  return pipeline.prepareChunk(writeStoreFor(canvas.id), chunk, soFar, by)
 }
 
 /** A blank component, before its main has been written: the first prepare fills it in. */

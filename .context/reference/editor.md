@@ -8,16 +8,17 @@ page: [INDEX.md](INDEX.md).
 
 - Element ids (`shared/elementId.ts`): anything outside a frame that points at an element
   inside it uses the element's `data-doop-id` attribute, stamped into the frame HTML the first
-  time something needs it (a comment, an element link, a layer rename, whose undo and redo find the element by it) and kept by agents like every other
+  time something needs it (a comment, an element link, a text opened to type in, a layer rename, whose undo and redo find the element by it) and kept by agents like every other
   `data-doop-*` attribute. The server stamps (`shared/elementIds.ts`, parse5 by source offset, shared with the canvas actor's dry run,
   so nothing else is re-serialized; `actions.ensureElementId`, exposed as
-  `POST /api/frames/:id/element-id` to the comment role) as an annotation: `store.updateFrame`'s
-  `annotation` option keeps `ready_for_dev` sign-off, and no version or activity line is written.
+  `POST /api/frames/:id/element-id` to the comment role) as an annotation (`server/canvas/actions/annotate.ts`): a
+  `ready_for_dev` sign-off stands, and no version or activity line is written.
   Nor is it an edit: `updatedBy` stays the design's last author and `updatedAt` moves one step past
-  the version before (`annotationVersion` in `shared/frameFields.ts`), not to now, so a save made
+  the version before (`annotatedFields` in `shared/frameFields.ts`), not to now, so a save made
   against the older version is still a conflict, while agents reading `updatedBy`/`updatedAt` for
   who is mid-edit are not told a commenter just edited the frame. Every annotation writer (stamps,
   token and theme renames, component markup written out again) on both hosts files it so.
+  A stamp that is stored stays, and the room is told of it, also when the request it was made for is refused.
   A positional path that does not resolve in the saved HTML (a script-made element, a frame
   mid-stream) is refused, and a comment falls back to the frame at its point. The frame runtime's
   probe reports an existing id as `elementId`; a positional path is only the editor's internal
@@ -48,15 +49,64 @@ page: [INDEX.md](INDEX.md).
   `richText.browser.test.ts`. Opening a text edit hands the page's keyboard to the frame
   (`enterEdit` in `frame/useFrameEditing.ts` focuses the iframe): the double-click lands on the shield, and
   the sandboxed document's own `focus()` on the text often cannot take the keyboard without a click
-  of its own, so typed letters ran the canvas's tool keys (T, R…). Tests:
+  of its own, so typed letters ran the canvas's tool keys (T, R…). What a double-click opens is looked for
+  in the document the frame shows then: when it gets another one before that is open, nothing opens (the
+  `open` turn in `src/lib/frameSession.ts`). Tests:
   `textEditTyping.browser.test.ts`, the double-click case in `drawingShapes.browser.test.ts`.
+- What is typed in a text is saved as that one element (`src/lib/textEdits.ts`, `src/frame-runtime/save.ts`), so what
+  others change in the rest of the frame meanwhile stays. It goes once the typing pauses, and at once when the tab, the
+  canvas or its page is left: the runtime sends what it has not sent yet as its document goes, and the frame's session
+  hears it out (`connect` in `src/lib/frameSession.ts`). Only a reload can still be faster than that. The element is
+  named by its `data-doop-id`. A text without one gets it as it is opened: the runtime picks the id and says where the
+  text stands (`text-named`; a path counted from the body, since a design may repeat an HTML id).
+  `PATCH /api/frames/:id/elements/:elementId` (`server/canvas/routes/frameElements.ts`, the
+  `edit-element` canvas write, `shared/elementEdit.ts`) takes what the element says now (`html`), what it said before
+  (`was`) and, until the server has given it its id, that place with the version this editor read (`at`). Nothing is
+  written (409) when the text is gone or no longer says what `was` there, or when it has no id yet and the frame's HTML
+  was changed after that version from anywhere but this tab, since nobody can then say which text is meant.
+  The frame goes on showing what others change in it while a text is open (`showDocument` in
+  `src/frame-runtime/edit.ts`, `Staying` in `morph.ts`): the newer document is laid around the open text, which stays as
+  it is here, with its caret. The document names the last of the runtime's edits it holds (`basis`). One that lacks an
+  edit made outside the open text is refused (`outdated`) and sent again. If all that was typed is saved and somebody
+  else has changed the text since, their version is taken; the caret stays in its line, beside the same character, and
+  what is selected stays so unless what was at one end of it is gone (`caret.ts`). It is not taken while a word is being
+  put together with an input method, which would lose its place. If both changed the text at once, the person's version
+  is sent again without `was`, and a notice says that it was kept. An agent's edit of most of the frame, which is played
+  back otherwise, is shown at once while somebody types there.
+  The browser's own undo goes by where characters stood when they were typed. A text that has been opened keeps the
+  nodes it is in as long as it says the same. Once it changes in any other way it becomes a new element, which has
+  nothing to undo (`renew` in `morph.ts`). An undo that belongs to a text closed before is not carried out in the open
+  one.
+  What the canvas keeps on a layer's own tag (its lock, its name, whether it is hidden, its interactions) is never part
+  of what is typed: the server, the editor and the runtime each leave those marks as the frame has them
+  (`shared/layerMarks.ts`), through an undo too.
+  The text is closed when a newer document does not have it, has it twice, or has it locked, hidden or in a component
+  instance. Nothing is selected then, until the person picks something, so that ⌫ deletes no layer and no frame, and a
+  notice says so if typed words were lost with it. The click that opened a text counts once more if nothing was typed
+  and the same text stands there.
+  Some texts are saved with their whole document, as every other edit is: one in or holding a component instance, one
+  that shares its id with another element, one whose markup says something else when it is read by itself (a list in a
+  button in a `<p>`), one with a file written out in it (an image dragged in from another page, which the server puts an
+  address in place of), and the first one after a save that failed, whose change the server has not got.
+  `src/lib/saveTurns.ts` keeps the saves in the order they were made: an element's waits for the answer to the one
+  before it, and goes out at once when the page is left (`src/lib/leaving.ts`). One that the server could not store (a
+  503 with `Retry-After`: nothing was written) is sent again as it was, up to five times in all, while the later ones wait
+  behind it, and also at once when the page is left. After that the person is told that it was not saved.
+  Undo and redo (`element` entries in `history/entries.ts`) send what the element says now as `was`: once it says
+  something else, or is gone, nothing is changed and a notice says why. Undoing from the canvas ends an open text edit
+  first, except for a layer rename. The room is told that somebody types (`typing`), so that no agent redesigns the frame
+  meanwhile ([agents.md](agents.md)). Tests: `textEdits.test.ts`, `overlappingEdits.browser.test.ts` (a person and an
+  agent in one frame), the newer documents in `richText.browser.test.ts` (the runtime alone),
+  `rewriteElement.browser.test.ts` (the page and the server come to the same document),
+  `frameElements.server.test.ts`, `frameElements.test.ts` (saves that are not stored, on both kinds of canvas),
+  `elementEdit.fast.test.ts`, `saveTurns.fast.test.ts`.
 - Page links are `/c/<canvasId>?page=<pageId>` (`src/lib/pageLink.ts`, pure). `openingPageId` opens
   the linked frame's page, then the named page, then the default (the first page, or a library's
   components page). Missing targets fall through. When a link names no page, frame, element or
   comment, `editorOpeningSearch` supplies the last page viewed on this canvas to both the room
   join and the store's `setCanvas`, so the first paint is already on that page. A rejoin
   keeps the page the person is on. `followPageInUrl` (`src/lib/pageUrl.ts`, mounted by
-  `CanvasPage`) then keeps the address bar on the open page with `history.replaceState`,
+  `useCanvasVisit`) then keeps the address bar on the open page with `history.replaceState`,
   so Back leaves the canvas rather than walking page
   switches: `pageSearch` drops `page` on the default page, leaves a frame link on the open page
   alone, drops a frame, element or comment link to another page, and keeps every other parameter.
@@ -99,6 +149,7 @@ page: [INDEX.md](INDEX.md).
   even out of process. The document keeps its design viewport. The drag preview uses the same
   density. k rounds up to a whole number from 1 to 16 so the iframe box stays on whole pixels.
   Newly mounted frames and standalone shapes start at the current density only on screen.
+  A page that opens gets its density while it is still covered (`usePageCover`), with no wait and no snapshot.
   If the camera zooms out during startup they drop the excess before showing the first document.
   This avoids a stage capture during the next press (`drawingShapes.browser.test.ts`,
   `drawingGeometry.browser.test.ts`, `parkedFrames.browser.test.ts`).
@@ -115,7 +166,8 @@ page: [INDEX.md](INDEX.md).
   On browsers with scoped view transitions, each affected frame answers `doop:zoom-ready` after
   two recent animation callbacks. This avoids starting a capture while Chrome is still drawing
   a large overview. A 64 ms snapshot of the clipped stage covers the density change in either
-  direction. Moving the camera cancels the wait or snapshot. Without scoped transitions or after
+  direction. Moving the camera cancels the wait or snapshot. While Chrome takes the snapshot it finds nothing inside the
+  stage, so a press then ends the swap and is passed on to what is under it. Without scoped transitions or after
   a 150 ms readiness timeout the editor changes density directly. Tests in `frameEdge.browser.test.ts`,
   `parkedFrames.browser.test.ts` and `drawingGeometry.browser.test.ts` cover these paths.
   Other engines lay the world out at CSS zoom k and transform it by `scale(zoom / k)`.
@@ -196,8 +248,11 @@ page: [INDEX.md](INDEX.md).
 - View options (`src/lib/viewOptions.ts`, per browser under `doop:view-options`): the zoom pill's
   menu opens on a field for a typed level (`150`, `150%`; `parseZoomPercent`) and switches the
   pixel grid (⇧'), other people's cursors (⌘⌥\ / Ctrl+Alt+\) and the comment pins (⇧C), each read
-  by `code` (registry actions `pixel-grid`, `comments`, `cursors`). Hidden pins still show under
-  the Comment tool and for a thread that is open. Tests: `viewOptions.test.ts`, `zoomMenu.test.tsx`.
+  by `code` (registry actions `pixel-grid`, `comments`, `cursors`). Opening the
+  Comment tool, or comment mode in the prototype player, switches hidden pins back on (`showCommentPins`), and hiding
+  them puts the Comment tool away, so nobody posts a comment that does not show. A thread that is open shows either
+  way. ⇧C says which it did in a toast.
+  Tests: `viewOptions.test.ts`, `zoomMenu.test.tsx`, `hiddenCommentPins.browser.test.ts`.
 - The canvas's layout follows the window's width and the pointer (`readCanvasLayout` in `src/hooks/use-mobile.ts`;
   `phone:` and `desktop:` in CSS): `wide` past 900px, on a touch screen too; `narrow` from 640 to 900px with a mouse or
   trackpad, the desktop editor in a split pane; `phone` under 640px, or up to 900px on a touch screen, with the tool
@@ -217,7 +272,7 @@ page: [INDEX.md](INDEX.md).
   element panel and Agents flush columns (`Panel surface="docked"`), the bar a solid strip
   (`TopBar variant="docked"`), and the stage itself the gap between them (`Stage bounds`), so its
   rulers sit on its own edges and fits need no insets. Phones and ⌘. ignore it. `chromeLayout` in
-  `CanvasPage.tsx` holds both geometries; docked panels keep the stage at least 320px wide as far as their minimums allow, and ⌘V / image drops centre on the stage (`stageViewportSize`), not the window. Tests: `panelLayout.test.ts`, the docked case in
+  `src/components/canvas/` holds both geometries; docked panels keep the stage at least 320px wide as far as their minimums allow, and ⌘V / image drops centre on the stage (`stageViewportSize`), not the window. Tests: `panelLayout.test.ts`, the docked case in
   `fitSelection.browser.test.ts`.
 - The properties slot (the frame Inspector or the element panel) opens on a click on a frame's
   name or a pick of an element. An open Inspector follows frame titles and frame rows in Layers
@@ -272,7 +327,7 @@ page: [INDEX.md](INDEX.md).
   not got opens the frame's Inspector and says so. A chunk of a stream that was sent before the server had a change made
   here (the copy ⌘D made) does not take the pick away. Tests: `changedMeanwhile.browser.test.ts`,
   `frameHover.browser.test.ts`, `drawingMove.browser.test.ts`, `elementContextMenu.browser.test.ts`.
-- Each canvas visit owns an editor session (`src/lib/editorSession.ts`). `CanvasPage` opens it
+- Each canvas visit owns an editor session (`src/lib/editorSession.ts`). `useCanvasVisit` (`src/components/canvas/`) opens it
   before connecting and disposes it on exit, including when returning to the same canvas.
   Start an async command with `beginMutation` in `src/lib/editorMutation.ts`. Its `submit`
   guards callbacks by visit, reconciles rejected items and reports one failure per command.
@@ -352,7 +407,7 @@ page: [INDEX.md](INDEX.md).
   back (`drawingMove.browser.test.ts`, `canvasClipboard.browser.test.ts`, `elementContextMenu.browser.test.ts`).
   Frames and standalone shapes get Move to
   page (`MoveToPageMenu`). ⌘L copies a link and ⇧⌘C a PNG of the selection.
-  `CanvasPage` lends the registry its modals and panels as the `ActionHost`. Chords (`chords.ts`)
+  `useCanvasCommands` (`src/components/canvas/`) lends the registry the page's dialogs and panels as the `ActionHost`. Chords (`chords.ts`)
   are `mod` (⌘ on a Mac, Ctrl elsewhere), ⌥ chords by `code`, `macOnly` / `notMac` per platform (⌘Y
   is outlines on a Mac, redo elsewhere), `global` for the two that act from fields (⌘K palette, ⌘/
   agent; a bare `/` opens the agent outside fields). A chord whose command is disabled or finds
@@ -383,42 +438,4 @@ page: [INDEX.md](INDEX.md).
 
 ## Prototypes
 
-- Prototypes (`.context/specs/prototyping.md`): interactions are `data-doop-on` /
-  `data-doop-action` (or the JSON `data-doop-interactions`) attributes in frame HTML, parsed by
-  `shared/prototype.ts`, whose parser the frame runtime bundles too (`src/frame-runtime/proto.ts`). `PrototypePlayer.tsx`
-  (Play, and the full-page `/c/<id>/proto`, which a signed-out visitor plays too while the canvas is shared by link) runs them with Web Animations transitions, under the
-  desktop tab strip (`--app-inset`), its controls in a bar above the screens (never over the design), scaled by the viewer's pick
-  (`screenLayout`, remembered under `doop:proto-scaling`). Auto, the default, fits ordinary screens
-  whole and fits pages taller than a 20:9 phone to the width, never enlarging either. Explicit
-  Fit still shows the entire screen. Fit width and Fill can enlarge it. Back restores the
-  player's scroll position for that visit. A new visit starts at the top. A screen larger than the player scrolls
-  in the player's own scroller, and a wheel no box of the screen can take is handed to it
-  (`doop:proto-wheel`, `wheelRelay.ts`), since a gesture that began on the screen's document (one
-  a little longer than its frame) stays there and the screen stopped. Under the screens, Figma's ‹ n / N › pager steps through the frames of the shown screen's page in reading order (`pagerPlace`); its strip is kept even with nowhere to step. A click on the space around the screens hides the bar and the pager, keeping their room so the screens stay put, and a click there or in their room brings them back; the
-  Prototype tab and `PrototypeOverlay.tsx` edit and draw them (every link while no frame is
-  selected; with one selected, or an element picked in it, only the links into and out of it, as
-  Figma does); MCP has `get_prototype` and
-  `set_prototype_start`. `tests/prototype.browser.test.ts` drives the player in Chromium.
-- MCP and the Doop Agent share the `get_prototype` reader (`server/canvas/prototypeIndex.ts`). It snapshots
-  frame order, names, flow starts and documents in one turn. One worker expands compact instances
-  and scans changed documents in batches. A 16 MiB cache holds up to 8,192 encoded scan results
-  keyed by the loaded document, including negative results. A rerender or reload gets a new key.
-  Each report resolves target names and missing frames against its own snapshot. Concurrent callers
-  share a scan of the same documents. Up to two revisions per canvas and eight scans overall can
-  be pending. A scan has 30 seconds, including queue time. The worker refuses more than 8,388,608
-  characters of indexed interaction data per report before the request thread decodes it. The caller
-  can retry when busy or on worker failure. Tests in `tests/prototypeIndex.test.ts` and `tests/prototypeMcp.test.ts`.
-- The player’s full screen button and F cover the tab strip. A screen's own key:f has priority.
-  Escape and closing the player leave full screen if it began during playback. A window already
-  in full screen when playback started stays there (`usePlayerFullScreen`).
-- A mouse's Back and Forward buttons (`src/lib/sideButtons.ts`, `sideButtonStep` in `shared/prototype.ts`) never
-  move the browser's history on a canvas, as in Figma: there it is the pages opened before (in the desktop app,
-  the last tab). `CanvasPage` and the player refuse the step in the page's document (`takeSideButtons`), and the
-  frame runtime in a frame's own (`proto.ts`: a text edit, a playing screen), on `mousedown`, `mouseup` and
-  `auxclick` alike. In the player Back steps the prototype (closes an overlay, else one screen back)
-  and Forward does nothing; on the full-page route Forward is the history's, and Back is too while an earlier
-  screen is behind (by the entry's depth, which a reload and Restart keep, not the player's stack), leaving from
-  the first screen in a browser but not in the desktop shell (`sideButtonMove` in `src/lib/prototypePlayer.ts`).
-  A screen sends the step over a private port the player hands its runtime (`side-button`, as the editor's keys
-  travel), never as a window message, so a design's script cannot move the page's history. Tests: `sideButtons.browser.test.ts`, the Back
-  button cases in `prototype.browser.test.ts`, the side-button case in `prototype.test.ts`.
+Prototype mode, the player and the agents' prototype tools: [prototypes.md](prototypes.md).

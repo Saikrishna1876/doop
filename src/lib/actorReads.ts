@@ -7,7 +7,7 @@ import { hasLocalEdit, onLocalEditSettled, resetLocalEdits } from './localEdits'
 import { useStore, type State } from './store'
 
 /**
- * canvas-actors, step 7a of .context/plans/actor-owns-writes.md: on a canvas its actor writes, a
+ * canvas-actors (.context/reference/actor-writes.md): on a canvas its actor writes, a
  * browser reads frames' HTML from the actor itself, as it already sends its edits there
  * (src/lib/actorFrames.ts). The room (src/lib/ws.ts) still says which frames there are and
  * carries their fields, presence, comments, components and tokens; it sends no frame HTML to
@@ -265,7 +265,7 @@ function connect(current: Reader) {
   if (current.stopped) return
   const abort = new AbortController()
   current.abort = abort
-  void openActorSocket(current.canvasId, 'read=1', abort.signal).then(
+  void openActorSocket(current.canvasId, { read: '1' }, abort.signal).then(
     ({ socket }) => {
       if (current.stopped || abort.signal.aborted) return socket.close()
       current.socket = socket

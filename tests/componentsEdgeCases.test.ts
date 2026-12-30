@@ -9,16 +9,12 @@ import * as propagation from '../server/canvas/frames/propagation.ts'
 import { blankComponent, contextFor } from '../server/canvas/components/components.ts'
 import { compactDocument } from '../server/canvas/components/componentEngine.ts'
 import {
-  changeInstances,
   compactFrameHtml,
-  createComponentFromElement,
   deleteComponent,
   detachAllInstances,
   facesToCarry,
   importComponent,
-  restoreComponentVersion,
   syncComponent,
-  updateComponent,
   validProps,
   withCarriedFaces,
 } from '../server/canvas/components/componentActions.ts'
@@ -27,6 +23,13 @@ import type { CustomFont } from '../shared/fonts.ts'
 import { renderedHtml } from './rendered.ts'
 import type { Actor } from '../shared/types.ts'
 import { DOOP_ATTR } from '../shared/doopAttrs.ts'
+import { streamChunk } from './support/streamChunk.ts'
+import { changeInstances } from '../server/canvas/frames/frameInstances.ts'
+import {
+  createComponentFromElement,
+  restoreComponentVersion,
+  updateComponent,
+} from '../server/canvas/frames/frameComponents.ts'
 
 const actor = { name: 'Tester', kind: 'user', color: '#000', clientId: 'x' } as unknown as Actor
 
@@ -92,7 +95,7 @@ describe('components edge cases', () => {
     return { button, card, page }
   }
 
-  it('a detached instance keeps its look', () => {
+  it('a detached instance keeps its look', async () => {
     const { def } = makeComponent(
       canvasId,
       'Pill',
@@ -102,7 +105,7 @@ describe('components edge cases', () => {
     const page = actions.createFrame(canvasId, { name: 'Page', html: '' }, actor)!
     actions.updateFrame(page.id, { html: doc(`<doop-use component="${def.id}"></doop-use>`) }, actor)
     const id = instanceIdOf(store.getFrame(page.id)!.html, def.id)
-    changeInstances(canvasId, page.id, [{ instanceId: id, detach: true }], actor)
+    await changeInstances(canvasId, { frameId: page.id, changes: [{ instanceId: id, detach: true }], actor })
     const html = store.getFrame(page.id)!.html
     expect(html).not.toContain(` ${DOOP_ATTR.instance}=`)
     const [, selector] = /([^\n{]*\.pill[^{]*)\{\s*color: red/.exec(html) ?? []
@@ -149,20 +152,28 @@ describe('components edge cases', () => {
     expect(saved.css).toContain('color: gray')
   })
 
-  it('edits a nested instance from its own id', () => {
+  it('edits a nested instance from its own id', async () => {
     const { button, page } = nested()
     const id = instanceIdOf(store.getFrame(page.id)!.html, button.def.id)
-    const { missing } = changeInstances(canvasId, page.id, [{ instanceId: id, props: { label: 'Pay' } }], actor)
+    const { missing } = await changeInstances(canvasId, {
+      frameId: page.id,
+      changes: [{ instanceId: id, props: { label: 'Pay' } }],
+      actor,
+    })
     expect(missing).toEqual([])
     expect(store.getFrame(page.id)!.html).toContain('Pay')
     expect(store.getFrame(page.id)!.html).toContain(`data-doop-id="${id}"`)
   })
 
-  it('detaches a nested instance from its own id', () => {
+  it('detaches a nested instance from its own id', async () => {
     const { button, page } = nested()
     const id = instanceIdOf(store.getFrame(page.id)!.html, button.def.id)
     const card = nestedCard(page.id)
-    const { missing } = changeInstances(canvasId, page.id, [{ instanceId: id, detach: true }], actor)
+    const { missing } = await changeInstances(canvasId, {
+      frameId: page.id,
+      changes: [{ instanceId: id, detach: true }],
+      actor,
+    })
     expect(missing).toEqual([])
     const html = store.getFrame(page.id)!.html
     /* only that link is cut: the card around it stays an instance, and the button keeps its look */
@@ -222,7 +233,7 @@ describe('components edge cases', () => {
     expect(cardMarker).not.toContain('swap')
   })
 
-  it('reads back a slot on the root of a component', () => {
+  it('reads back a slot on the root of a component', async () => {
     const { def } = makeComponent(
       canvasId,
       'Box',
@@ -236,7 +247,7 @@ describe('components edge cases', () => {
     actions.updateFrame(page.id, { html: compactFrameHtml(frame) }, actor)
     expect(store.getFrame(page.id)!.html).toContain('<p>Custom</p>')
     const id = instanceIdOf(store.getFrame(page.id)!.html, def.id)
-    changeInstances(canvasId, page.id, [{ instanceId: id, overrides: {} }], actor)
+    await changeInstances(canvasId, { frameId: page.id, changes: [{ instanceId: id, overrides: {} }], actor })
     expect(store.getFrame(page.id)!.html).toContain('<p>Custom</p>')
   })
 
@@ -452,7 +463,7 @@ describe('components edge cases', () => {
       expect(withCarriedFaces(css, '')).toBe(css)
     })
 
-    it('brings in a component the library added inside this one', () => {
+    it('brings in a component the library added inside this one', async () => {
       const { source, lib } = library()
       const badge = makeComponent(
         source,
@@ -460,7 +471,7 @@ describe('components edge cases', () => {
         (id) => `<b class="badge" ${DOOP_ATTR.component}="${id}">New</b>`,
         '.badge { color: green }',
       )
-      updateComponent(
+      await updateComponent(
         source,
         lib.def.id,
         { html: `<div class="card"><h2>Title</h2><doop-use component="${badge.def.id}"></doop-use></div>` },
@@ -473,7 +484,7 @@ describe('components edge cases', () => {
       expect(local.template).toContain(badge.def.id)
     })
 
-    it('notices a change that only a nested library component made', () => {
+    it('notices a change that only a nested library component made', async () => {
       const source = store.createCanvas('library').id
       const badge = makeComponent(source, 'Badge', (id) => `<b ${DOOP_ATTR.component}="${id}">New</b>`)
       const card = makeComponent(
@@ -482,7 +493,7 @@ describe('components edge cases', () => {
         (id) => `<div ${DOOP_ATTR.component}="${id}"><doop-use component="${badge.def.id}"></doop-use></div>`,
       )
       importComponent(canvasId, source, card.def.id, actor)
-      updateComponent(source, badge.def.id, { html: `<b>Newer</b>` }, actor)
+      await updateComponent(source, badge.def.id, { html: `<b>Newer</b>` }, actor)
       const { updated } = syncComponent(canvasId, card.def.id, actor, () => true)
       expect(updated).toBe(true)
       const local = store.getComponents(canvasId).find((candidate) => candidate.id === badge.def.id)!
@@ -521,8 +532,8 @@ describe('components edge cases', () => {
     },
   )
 
-  it('does not infer a prop from a class that would collide with <doop-use>', () => {
-    const created = createComponentFromElement(
+  it('does not infer a prop from a class that would collide with <doop-use>', async () => {
+    const created = await createComponentFromElement(
       canvasId,
       { name: 'Reserved', frameId: makeFrame(`<p class="id">Hello</p>`), element: 'p' },
       actor,
@@ -530,8 +541,8 @@ describe('components edge cases', () => {
     expect(created.component.props.map((prop) => prop.name)).not.toContain('id')
   })
 
-  it('infers a prop name from a class that says what the element is, never from a utility class', () => {
-    const created = createComponentFromElement(
+  it('infers a prop name from a class that says what the element is, never from a utility class', async () => {
+    const created = await createComponentFromElement(
       canvasId,
       {
         name: 'Row',
@@ -563,7 +574,7 @@ describe('components edge cases', () => {
     expect(store.getFrame(page.id)!.html).toContain('Body')
   })
 
-  it('takes a revision’s fonts back when it is restored', () => {
+  it('takes a revision’s fonts back when it is restored', async () => {
     const oldFont = '<link rel="stylesheet" href="https://fonts.example/old.css">'
     const newFont = '<link rel="stylesheet" href="https://fonts.example/new.css">'
     const { def, frame } = makeComponent(
@@ -577,7 +588,7 @@ describe('components edge cases', () => {
     const first = store.getComponents(canvasId).find((candidate) => candidate.id === def.id)!.rev
     const html = store.getFrame(frame.id)!.html
     actions.updateFrame(frame.id, { html: html.replace(oldFont, newFont).replace('>One<', '>Two<') }, actor)
-    restoreComponentVersion(canvasId, def.id, first, actor)
+    await restoreComponentVersion(canvasId, def.id, first, actor)
     const restored = store.getComponents(canvasId).find((candidate) => candidate.id === def.id)!
     expect(restored.head.join('')).toContain('old.css')
     expect(restored.head.join('')).not.toContain('new.css')
@@ -644,8 +655,8 @@ describe('components edge cases', () => {
       (id) => `<div class="pill" ${DOOP_ATTR.component}="${id}">Old</div>`,
     )
     const page = actions.createFrame(canvasId, { name: 'Page', html: '' }, actor)!
-    actions.appendFrameHtml(page.id, doc(`<doop-use component="${def.id}"></doop-use>`), actor, { start: true })
-    updateComponent(canvasId, def.id, { html: `<div class="pill">Fresh</div>` }, actor)
+    await streamChunk(page.id, doc(`<doop-use component="${def.id}"></doop-use>`), actor, { start: true })
+    await updateComponent(canvasId, def.id, { html: `<div class="pill">Fresh</div>` }, actor)
     expect(store.getFrame(page.id)!.html).not.toContain('Fresh')
     await settleIdleStreams(Date.now() + 60_000)
     expect(store.getFrame(page.id)!.html).toContain('Fresh')
@@ -669,7 +680,7 @@ describe('components edge cases', () => {
     expect(html(page.id)).toMatch(/@keyframes pulse\s*\{/)
   })
 
-  it('a detached instance keeps the stylesheet links its component brought', () => {
+  it('a detached instance keeps the stylesheet links its component brought', async () => {
     const link = '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter">'
     const { def } = makeComponent(
       canvasId,
@@ -682,7 +693,11 @@ describe('components edge cases', () => {
     const page = actions.createFrame(canvasId, { name: 'Page', html: '' }, actor)!
     actions.updateFrame(page.id, { html: doc(`<doop-use component="${def.id}"></doop-use>`) }, actor)
     expect(html(page.id)).toContain(`<link ${DOOP_ATTR.componentHead} rel="stylesheet"`)
-    changeInstances(canvasId, page.id, [{ instanceId: instanceIdOf(html(page.id), def.id), detach: true }], actor)
+    await changeInstances(canvasId, {
+      frameId: page.id,
+      changes: [{ instanceId: instanceIdOf(html(page.id), def.id), detach: true }],
+      actor,
+    })
     expect(html(page.id)).toContain(link)
     expect(html(page.id)).not.toContain(DOOP_ATTR.componentHead)
     /* a later write must not sweep it away */

@@ -119,7 +119,9 @@ export function visibleFrameZoom() {
     redraw = false
     const current = generation
     // At high magnification the stretched pixels are particularly visible.
-    // Leave enough time to coalesce successive steps of a pinch.
+    // Leave enough time to coalesce successive steps of a pinch. A page
+    // still out of sight (usePageCover) is to appear sharp.
+    const rest = zoom >= DEEP_ZOOM ? 50 : 250
     settleTimer = window.setTimeout(
       () => {
         void settle(stage, world, layoutZoomFor(zoom, MAX_ZOOM)).finally(() => {
@@ -128,7 +130,7 @@ export function visibleFrameZoom() {
           if (redraw) schedule(stage, world, zoom, 'frames')
         })
       },
-      zoom >= DEEP_ZOOM ? 50 : 250,
+      stage.inert ? 0 : rest,
     )
   }
 
@@ -160,6 +162,18 @@ export function visibleFrameZoom() {
     }, delay)
   }
 
+  /** Until the old pixels are captured Chromium finds nothing inside the stage, and at times not the stage either: a
+   *  press on a frame would be one on the empty canvas, or on what is around it. It ends the swap instead, and goes to
+   *  what is under it. */
+  function passOn(press: PointerEvent) {
+    if (!active || !(press.target instanceof Node && press.target.contains(active.stage))) return
+    active.swap.skipTransition()
+    const under = document.elementFromPoint(press.clientX, press.clientY)
+    if (!under || under === press.target || !active.stage.contains(under)) return
+    press.stopImmediatePropagation()
+    if (!under.dispatchEvent(new PointerEvent(press.type, press))) press.preventDefault()
+  }
+
   async function settle(stage: Stage, world: HTMLElement, density: number) {
     const current = generation
     const bounds = stage.getBoundingClientRect()
@@ -182,7 +196,8 @@ export function visibleFrameZoom() {
         if (world.contains(frame)) setFrameDensity(frame, density)
       }
     }
-    if (!stage.startViewTransition) return update()
+    // Out of sight there are no old pixels to keep.
+    if (!stage.startViewTransition || stage.inert) return update()
 
     /* After a large overview Chrome can still have seconds of iframe paints
        queued. Starting a capture then can stall the editor's animation frames.
@@ -206,8 +221,9 @@ export function visibleFrameZoom() {
       update()
     })
     active = { stage, swap }
+    window.addEventListener('pointerdown', passOn, true)
     void swap.ready.catch(() => {}) // a pan may skip the capture
-    await swap.finished
+    await swap.finished.finally(() => window.removeEventListener('pointerdown', passOn, true))
     if (active?.swap === swap) {
       stage.style.viewTransitionName = ''
       active = undefined

@@ -2,10 +2,11 @@ import { and, eq, inArray, isNotNull, isNull, lt, lte, or, sql } from 'drizzle-o
 import { nanoid } from 'nanoid'
 import { z } from 'zod'
 import { db, type Db } from '../../db/index.ts'
-import { canvases, tasks, slackInstallations, slackSessions } from '../../db/schema.ts'
+import { slackInstallations, slackSessions } from '../../db/schema.ts'
 import { isBanned } from '../../accounts/auth.ts'
 import { store } from '../../canvas/store.ts'
 import * as actions from '../../canvas/actions.ts'
+import * as persist from '../../db/persist.ts'
 import { consumeResidentTask, refundResidentTask } from '../../workspaces/allowance.ts'
 import { pickModel } from '../../models/agentModel.ts'
 import { DEFAULT_ROLE_ID } from '../../../shared/agents.ts'
@@ -131,7 +132,8 @@ const openLink = (id: string) => `<${canvasUrl(id)}|Open design in Doop>`
  *  may reach it. */
 async function resultFrameId(session: Session): Promise<string | undefined> {
   if (!session.canvasId || !session.taskId) return undefined
-  const card = await actions.task(session.canvasId, session.taskId)
+  const card = await persist.readTask(session.canvasId, session.taskId)
+  await store.open(session.canvasId)
   return [...(card?.frameIds ?? [])].reverse().find((id) => !!store.getFrame(id))
 }
 
@@ -292,32 +294,13 @@ async function dispatch(session: Session) {
         .where(and(eq(slackSessions.id, session.id), eq(slackSessions.status, 'preparing')))
         .returning()
       if (!updated.length) return false
-      if (!existing) {
-        await tx.insert(canvases).values({
-          id: canvas.id,
-          name: canvas.name,
-          ownerId: session.userId,
-          createdAt: now,
-          updatedAt: now,
-        })
-      }
-      await tx.insert(tasks).values({
-        id: card.id,
-        agentName: card.agentName,
-        color: card.color,
-        status: card.status,
-        startedAt: card.startedAt,
-        queuedBy: card.queuedBy,
-        queuedByUserId: card.queuedByUserId,
-        stage: card.stage,
-        canvasId: canvas.id,
-        pipeline: DEFAULT_ROLE_ID,
-      })
+      if (!existing) await persist.insertCanvasIn(tx, canvas)
+      await persist.insertCardIn(tx, canvas.id, card)
       return true
     })
     if (!committed) return
     if (!existing) store.init([canvas])
-    await actions.publishQueuedCard(canvas.id, card)
+    actions.publishQueuedCard(canvas.id, card)
     const [latest] = await db.select().from(slackSessions).where(eq(slackSessions.id, session.id))
     if (latest?.status !== 'running') {
       await actions.failCard(canvas.id, card.id, 'The Slack design request was stopped.')
@@ -387,12 +370,12 @@ async function processSession(session: Session) {
       return
     }
     if (session.status === 'running' && session.canvasId && session.taskId) {
-      const card = await actions.task(session.canvasId, session.taskId)
+      const card = await persist.readTask(session.canvasId, session.taskId)
       // The run's hour starts at dispatch: a request may queue behind the concurrency limit for longer.
       const finished =
         !!card?.failedAt ||
         !!card?.endedAt ||
-        !store.getCanvas(session.canvasId) ||
+        !(await store.open(session.canvasId)) ||
         Date.now() - (card?.startedAt ?? session.updatedAt) > RUN_TIMEOUT_MS
       // The result carries the link itself, so a finished card never waits on the link update.
       if (!session.linked && !finished) {
@@ -436,11 +419,7 @@ async function cancelStoredSessions(tx: Pick<Db, 'update'>, teamId: string, reas
     .where(and(eq(slackSessions.teamId, teamId), inArray(slackSessions.status, active)))
     .returning()
   const ids = rows.flatMap((row) => (row.taskId ? [row.taskId] : []))
-  if (ids.length)
-    await tx
-      .update(tasks)
-      .set({ failedAt: Date.now(), failureReason: reason })
-      .where(and(inArray(tasks.id, ids), isNull(tasks.endedAt)))
+  await persist.failCardsIn(tx, ids, reason)
   return rows
 }
 

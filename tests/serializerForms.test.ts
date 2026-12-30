@@ -11,10 +11,11 @@ vi.mock('../server/assets/fonts.ts', () => ({ fontsForCanvas: () => [] }))
 
 const actions = await import('../server/canvas/actions.ts')
 const { store } = await import('../server/canvas/store.ts')
+const { createComponentFromHtml } = await import('../server/canvas/frames/frameComponents.ts')
 const propagation = await import('../server/canvas/frames/propagation.ts')
 const { prepareFrameHtml } = await import('../server/canvas/components/components.ts')
-const { compactFrameHtml, createComponentFromHtml, editFrameHtml } =
-  await import('../server/canvas/components/componentActions.ts')
+const { runFrameHtml } = await import('../server/canvas/actions/frames.ts')
+const { compactFrameHtml } = await import('../server/canvas/components/componentActions.ts')
 const { sourceHtml } = await import('../server/canvas/frames/frameCompose.ts')
 const { forgetKeptReferences, restingHtml, wakingHtml } = await import('../server/canvas/frames/frameRest.ts')
 const { forgetKeptTemplates } = await import('../server/canvas/components/componentEngine.ts')
@@ -55,10 +56,10 @@ const CARD =
 const PAGE =
   '<main class="[&>section]:p-4" x-show="n > 1"><doop-use component="Button" label="One"></doop-use><doop-use component="Card" title="T"><p class="[&>b]:font-bold">Mine <b>x</b></p></doop-use></main>'
 
-function setup() {
+async function setup() {
   const canvas = store.createCanvas('serializer forms', 'kevin')
-  createComponentFromHtml(canvas.id, { name: 'Button', html: BUTTON, css: '.btn { padding: 8px }' }, human)
-  createComponentFromHtml(canvas.id, { name: 'Card', html: CARD, css: '.card { border: 1px solid }' }, human)
+  await createComponentFromHtml(canvas.id, { name: 'Button', html: BUTTON, css: '.btn { padding: 8px }' }, human)
+  await createComponentFromHtml(canvas.id, { name: 'Card', html: CARD, css: '.card { border: 1px solid }' }, human)
   const frame = (body: string) => actions.createFrame(canvas.id, { name: 'Page', html: doc(body) }, human)!
   return { canvas, frame }
 }
@@ -69,6 +70,13 @@ const def = (canvasId: string, name: string) => defsOf(canvasId).find((each) => 
 const atRest = (canvasId: string, source: string) => restingHtml(source, defsOf(canvasId))
 const awake = (canvasId: string, stored: string) => wakingHtml(stored, defsOf(canvasId), 'test')
 const revs = (canvasId: string) => defsOf(canvasId).map((each) => `${each.name}@${each.rev}/${each.history.length}`)
+
+/** The frame after one find-and-replace in it, as edit_frame_html makes it, or why there was none. */
+function edited(frameId: string, find: string, replace: string) {
+  const command = { type: 'edit-frame-html', frameId, find, replace, by: human.name, inline: 'mcp' } as const
+  const outcome = runFrameHtml(store.getFrame(frameId)!.canvasId, command, human)
+  return outcome.ok ? html(frameId) : 'problem' in outcome && outcome.problem
+}
 
 /** What the write pipeline makes of this HTML, as a save of it would store it in memory. */
 function written(canvas: Canvas, frameId: string, source: string): string {
@@ -204,9 +212,7 @@ describe('a canvas parse5 8.0.1 wrote', () => {
       [find, find.replace('Mine', 'Yours')],
       ['<main class="[&>section]:p-4" x-show="n > 1">', '<main class="[&>section]:p-8">'],
     ] as const) {
-      const edit = editFrameHtml(store.getFrame(page.id)!, from, to)
-      expect(edit).toHaveProperty('html')
-      actions.updateFrame(page.id, { html: (edit as { html: string }).html }, human)
+      expect(edited(page.id, from, to)).toEqual(expect.any(String))
     }
     expect(html(page.id)).toContain('<main class="[&>section]:p-8">')
     expect(html(page.id)).toContain('Yours <b>x</b>')
@@ -216,8 +222,8 @@ describe('a canvas parse5 8.0.1 wrote', () => {
 })
 
 describe('markup stored before parse5 8.1', () => {
-  it('differs from what is written now only in how attribute values hold < and >', () => {
-    const { canvas, frame } = setup()
+  it('differs from what is written now only in how attribute values hold < and >', async () => {
+    const { canvas, frame } = await setup()
     const page = frame(PAGE)
     const now = html(page.id)
     expect(now).toContain('class="btn [&amp;&gt;svg]:size-4"')
@@ -232,8 +238,8 @@ describe('markup stored before parse5 8.1', () => {
     expect(def(canvas.id, 'Card').template).toContain('group-data-[state=open]>p:block')
   })
 
-  it('is written again as it is: no instance is rendered anew, none gains an override, no revision is made', () => {
-    const { canvas, frame } = setup()
+  it('is written again as it is: no instance is rendered anew, none gains an override, no revision is made', async () => {
+    const { canvas, frame } = await setup()
     const page = frame(PAGE)
     const now = html(page.id)
     const before = revs(canvas.id)
@@ -250,8 +256,8 @@ describe('markup stored before parse5 8.1', () => {
     expect(revs(canvas.id)).toEqual(before)
   })
 
-  it('rests as the same references, and a row stored then wakes as the frame is written now', () => {
-    const { canvas, frame } = setup()
+  it('rests as the same references, and a row stored then wakes as the frame is written now', async () => {
+    const { canvas, frame } = await setup()
     const page = frame(PAGE)
     const now = html(page.id)
     const stored = atRest(canvas.id, now)
@@ -272,8 +278,8 @@ describe('markup stored before parse5 8.1', () => {
     expect(atRest(canvas.id, awake(canvas.id, storedThen))).toBe(stored)
   })
 
-  it('keeps a main that did not change at its revision, in either form', () => {
-    const { canvas } = setup()
+  it('keeps a main that did not change at its revision, in either form', async () => {
+    const { canvas } = await setup()
     const card = def(canvas.id, 'Card')
     const main = store.getFrame(card.mainFrameId!)!
     const now = main.html
@@ -297,11 +303,11 @@ describe('markup stored before parse5 8.1', () => {
     expect(def(canvas.id, 'Card').template).toContain('group-data-[state=open]&gt;p:block')
   })
 
-  it('reads a nested instance’s slot, kept in a template as 8.0 wrote it, as the template’s own', () => {
-    const { canvas, frame } = setup()
+  it('reads a nested instance’s slot, kept in a template as 8.0 wrote it, as the template’s own', async () => {
+    const { canvas, frame } = await setup()
     /* Shelf holds a Card; Rack holds a Shelf, and in Rack's main that Card's slot is filled:
        Rack's template keeps the content as JSON on its <doop-use>, markup and all */
-    createComponentFromHtml(
+    await createComponentFromHtml(
       canvas.id,
       {
         name: 'Shelf',
@@ -309,7 +315,7 @@ describe('markup stored before parse5 8.1', () => {
       },
       human,
     )
-    createComponentFromHtml(
+    await createComponentFromHtml(
       canvas.id,
       { name: 'Rack', html: '<div class="rack"><doop-use component="Shelf"></doop-use></div>' },
       human,
@@ -345,8 +351,8 @@ describe('markup stored before parse5 8.1', () => {
     expect(revs(canvas.id)).toEqual(before)
   })
 
-  it('leaves a published component unchanged for its library', () => {
-    const { canvas } = setup()
+  it('leaves a published component unchanged for its library', async () => {
+    const { canvas } = await setup()
     transaction(() => publishLibrary(store.getCanvas(canvas.id)!, undefined, 'kevin'))
     expect(libraryChanges(store.getCanvas(canvas.id)!).map((entry) => entry.change)).toEqual(['unchanged', 'unchanged'])
     /* the definitions as stored then, their published copies as written now */
@@ -356,15 +362,8 @@ describe('markup stored before parse5 8.1', () => {
 })
 
 describe('edit_frame_html over both forms', () => {
-  const edited = (frameId: string, find: string, replace: string) => {
-    const edit = editFrameHtml(store.getFrame(frameId)!, find, replace)
-    if (!('html' in edit)) return edit
-    actions.updateFrame(frameId, { html: edit.html }, human)
-    return html(frameId)
-  }
-
-  it('finds text with > in an attribute where the frame holds it as written', () => {
-    const { canvas, frame } = setup()
+  it('finds text with > in an attribute where the frame holds it as written', async () => {
+    const { canvas, frame } = await setup()
     const page = frame(PAGE)
     asStoredBefore(canvas)
     const after = edited(page.id, '<main class="[&>section]:p-4" x-show="n > 1">', '<main class="[&>section]:p-8">')
@@ -372,8 +371,8 @@ describe('edit_frame_html over both forms', () => {
     expect(after).not.toContain(DOOP_ATTR.overrides)
   })
 
-  it('finds it where the frame holds &gt;: a frame a browser saved, or serialized since the text was read', () => {
-    const { frame } = setup()
+  it('finds it where the frame holds &gt;: a frame a browser saved, or serialized since the text was read', async () => {
+    const { frame } = await setup()
     const page = frame(PAGE)
     actions.updateFrame(
       page.id,
@@ -390,8 +389,8 @@ describe('edit_frame_html over both forms', () => {
     expect(after).toContain('<main class="[&amp;&gt;section]:p-4" x-show="n > 2">')
   })
 
-  it('finds text copied from the compact form before the server’s serializer changed', () => {
-    const { canvas, frame } = setup()
+  it('finds text copied from the compact form before the server’s serializer changed', async () => {
+    const { canvas, frame } = await setup()
     const page = frame(PAGE)
     /* what get_frame answered on 8.0, kept by the agent; now the slot's markup reads otherwise */
     const read = comparableMarkup(compactFrameHtml(store.getFrame(page.id)!))
@@ -408,8 +407,8 @@ describe('edit_frame_html over both forms', () => {
     expect(atRest(canvas.id, after as string)).toContain('Yours <b>x</b></p></template></doop-use>')
   })
 
-  it('finds it in a frame still held as 8.0 wrote it, and leaves the instance linked', () => {
-    const { canvas, frame } = setup()
+  it('finds it in a frame still held as 8.0 wrote it, and leaves the instance linked', async () => {
+    const { canvas, frame } = await setup()
     const page = frame(PAGE)
     asStoredBefore(canvas)
     const after = edited(page.id, 'class="[&amp;>b]:font-bold">Mine', 'class="[&amp;>b]:font-bold">Yours')
@@ -419,8 +418,8 @@ describe('edit_frame_html over both forms', () => {
     expect(atRest(canvas.id, after as string)).not.toContain(DOOP_ATTR.instance)
   })
 
-  it('still says when the text stands in more than one place, or nowhere', () => {
-    const { frame } = setup()
+  it('still says when the text stands in more than one place, or nowhere', async () => {
+    const { frame } = await setup()
     const page = frame(
       '<i class="a [&amp;&gt;b]:p-1">one</i><i class="b [&amp;&gt;b]:p-1">two</i><doop-use component="Button"></doop-use>',
     )

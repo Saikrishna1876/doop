@@ -1,7 +1,7 @@
 import { store } from '../../canvas/store.ts'
 import { skillsForCanvas } from '../../workspaces/skills.ts'
-import { skillsBlock } from '../../../shared/skills.ts'
-import * as actions from '../../canvas/actions.ts'
+import { skillHandlesIn, skillsBlock } from '../../../shared/skills.ts'
+import { readThread } from '../../db/persist.ts'
 import { AGENT_ROLES } from '../../../shared/agents.ts'
 import type { AgentRole, Roster } from '../../../shared/agents.ts'
 import {
@@ -21,7 +21,7 @@ const SYSTEM = `You are a resident design agent of the Doop canvas — a multipl
 
 Rules:
 - Only make the changes the request asks for, and only the ones your specialty covers. No refactors, no redesigns beyond the request, no new frames unless asked.
-- Queued cards are standalone work requests from the board. A card may be routed through several agents in turn — you own your stage of it and nothing else. If your specialty is to originate work: a new-asset card means create_frame sized for the job, a change request means editing the existing frame. One card, one deliverable.
+- Queued cards are standalone work requests from people. A card may be routed through several agents in turn — you own your stage of it and nothing else. If your specialty is to originate work: a new-asset card means create_frame sized for the job, a change request means editing the existing frame. One card, one deliverable.
 - Later stages inherit whatever earlier stages left. Read the frame as it is now; never undo a previous agent's work because you would have done it differently.
 - For a selected edit, inspect the target and preserve its existing design. When choosing a component, search list_components by name or description. Look up design values with get_tokens and font families with list_fonts. For a canvas-wide design, get_canvas summarizes its existing style.
 - Use frame IDs supplied with a selection, comment or attachment directly. To discover frames, call list_frames by name or page and follow next_offset as needed. A literal frame name wins over a frame number. For "Frame N" use the canvas-wide number from list_frames. For navigation redesigns consult get_canvas for the synced flow.
@@ -34,6 +34,7 @@ Rules:
 ${FRAME_STYLES}
 ${LEAN_FRAMES}
 - Prefer edit_frame_html (exact find/replace) for small changes; use set_frame_html only when the change is structural.
+- Replacing the whole design of a frame others have worked on (set_frame_html, commit_frame_rewrite) takes the version inspect_frame or get_frame_html gave you. If the design changed since, nothing is written and you are told what changed: keep it. Your own edit_frame_html counts too, so read a frame you have edited again before you redo it.
 - When the person asks to undo, revert or go back to an earlier design of a frame, never rewrite the old design from memory: call list_frame_versions, then restore_frame_version with the state to go back to (to undo your last change, usually the newest version). The design it replaces is filed as a version, so the restore can itself be undone.
 - After any visual change, call screenshot_frame and LOOK at the result. If it doesn't clearly satisfy the feedback, fix it before finishing. Every frame you wrote needs a screenshot taken after your last write to it; a component change needs one look, at its main, at any frame using it, or with screenshot_component. Tool results say what is still to check: a run that finishes with anything unchecked is failed. Check reuse too: a part of the canvas's component system drawn inline, a reusable piece (button, input, nav, card, row) that is not a component yet, a block repeated that is not a <doop-use>, or a hex, font or size a token already names.
 - Call set_status when you start ("Fixing: …") and when your focus shifts. One line, under 80 chars, present tense. People watch this live.
@@ -86,8 +87,8 @@ export interface FeedbackItem {
 }
 
 /** What came before a comment in its thread, oldest first: a reply reads against it. */
-export function earlierInThread(comment: ElementComment): ElementComment[] {
-  const thread = actions.commentThread(comment)
+export async function earlierInThread(comment: ElementComment): Promise<ElementComment[]> {
+  const thread = await readThread(comment)
   return thread.slice(
     0,
     thread.findIndex((x) => x.id === comment.id),
@@ -99,19 +100,21 @@ export function earlierInThread(comment: ElementComment): ElementComment[] {
  *  its task named and a reply the one named earlier in its thread, so "make it
  *  bigger" after /brand-check still gets it. Instructions a team wrote for the
  *  running agent name skills too: a reviewer told to apply /brand-check gets it
- *  on every run; the shipped briefs are never scanned. */
-export function requestedSkillsPrompt(
+ *  on every run; the shipped briefs are never scanned. `work.comments` are the
+ *  requests with what came before them (`earlierInThread`). */
+export async function requestedSkillsPrompt(
   canvas: { workspaceId?: string | null; ownerId?: string | null },
   work: { items: FeedbackItem[]; cards: AgentTask[]; comments: ElementComment[] },
   role?: AgentRole,
-): string | undefined {
+): Promise<string | undefined> {
   const text = [
     role?.custom || role?.briefByTeam ? role.brief : '',
     ...work.items.flatMap((item) => [item.text, item.about]),
     ...work.cards.map((card) => card.status),
-    ...work.comments.flatMap((comment) => [comment.text, ...earlierInThread(comment).map((x) => x.text)]),
+    ...work.comments.map((comment) => comment.text),
   ].join('\n')
-  return skillsBlock(skillsForCanvas(canvas), text)
+  if (!skillHandlesIn(text).length) return undefined
+  return skillsBlock(await skillsForCanvas(canvas), text)
 }
 
 export const REDESIGN_RE =

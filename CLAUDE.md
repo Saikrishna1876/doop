@@ -34,6 +34,8 @@ in the `local-app` skill.
 
 Always use the `clean-code:typescript` skill when writing or reviewing TypeScript code in this repo.
 
+Default to no code comments.
+
 ## Running tests
 
 Run only the tests your change can affect: `bunx vitest run --changed origin/main` for unit tests, plus the server and
@@ -57,7 +59,7 @@ src/lib/           - client-side utilities
 src/frame-runtime/ - the script every sandboxed frame iframe runs
 server/            - Express backend, WebSocket room, MCP server, better-auth; a folder per area, listed in
                      docs/architecture/README.md
-server/db/         - drizzle-orm schema (schema.ts, auth-schema.ts) and migrations
+server/db/         - drizzle-orm schema (schema.ts, authSchema.ts) and migrations
 shared/            - types/utilities shared between server and client
 actors/            - optional Durable Actors runtime for canvases (code and SQLite schema)
 workers/           - container images for work run outside the server (gemini/)
