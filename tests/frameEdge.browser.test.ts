@@ -6,8 +6,8 @@ import { fixtureUrl, pagePerTest } from './browser'
 import { pageOpened } from './canvasPageFixture'
 import type { Canvas, Frame } from '../shared/types'
 
-/* the part of the rulers fixture's harness used here (rulers.browser.test.ts
-   declares the whole of it on Window) */
+declare const window: typeof globalThis.window & { rulersHarness: Harness }
+
 type Harness = {
   seed: (canvas: Canvas) => void
   viewport: (viewport: { x: number; y: number; zoom: number }) => void
@@ -60,10 +60,14 @@ describe.skipIf(!findBrowserPath())('frame edge', { timeout: 60_000 }, () => {
       return { x: r.x, y: r.y, width: r.width, height: r.height }
     })
 
-  /** a screenshot's pixels, as brightness (mean of R, G, B) per pixel */
+  /** a screenshot's pixels, as brightness (mean of R, G, B) per pixel. Cropped here because Puppeteer's `clip`
+   *  disturbs the page: it can shrink it to the clip, which parks the frames, or lose the picture a zoom holds. */
   async function grab(clip: { x: number; y: number; width: number; height: number }) {
-    const png = await page.screenshot({ clip, type: 'png' })
-    const { data, info } = await sharp(png).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+    const { data, info } = await sharp(await page.screenshot({ type: 'png' }))
+      .extract({ left: clip.x, top: clip.y, width: clip.width, height: clip.height })
+      .removeAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true })
     const at = (x: number, y: number) => {
       const i = (y * info.width + x) * 3
       return (data[i]! + data[i + 1]! + data[i + 2]!) / 3
@@ -76,10 +80,11 @@ describe.skipIf(!findBrowserPath())('frame edge', { timeout: 60_000 }, () => {
        (layoutZoomFor clamps it), so at these zooms there is nothing to wait for but the
        moved world being painted. A zoom of 100% or more would need that wait back. */
     expect(zoom).toBeLessThan(1)
-    await page.evaluate(
-      (viewport) => (window as unknown as { rulersHarness: Harness }).rulersHarness.viewport(viewport),
-      { x: 300 - 1560 * zoom + offset, y: 80, zoom },
-    )
+    await page.evaluate((viewport) => window.rulersHarness.viewport(viewport), {
+      x: 300 - 1560 * zoom + offset,
+      y: 80,
+      zoom,
+    })
     await page.evaluate(() => new Promise((painted) => requestAnimationFrame(() => requestAnimationFrame(painted))))
   }
 
@@ -87,11 +92,11 @@ describe.skipIf(!findBrowserPath())('frame edge', { timeout: 60_000 }, () => {
     page = await pages.open()
     await page.setViewport({ width: 1200, height: 800, deviceScaleFactor: 1 })
     await page.goto(fixtureUrl('rulers.html'))
-    await page.waitForFunction(() => !!(window as unknown as { rulersHarness?: unknown }).rulersHarness)
+    await page.waitForFunction(() => !!window.rulersHarness)
     await page.evaluate(() => document.documentElement.classList.add('dark'))
     await page.evaluate(
       (frames) =>
-        (window as unknown as { rulersHarness: Harness }).rulersHarness.seed({
+        window.rulersHarness.seed({
           id: 'c',
           name: 'Edges',
           frames,
@@ -162,7 +167,7 @@ describe.skipIf(!findBrowserPath())('frame edge', { timeout: 60_000 }, () => {
     )
     const plain = await page.$eval('iframe[title="Plain design"]', (el) => ({
       inWorld: !!el.closest('.world'),
-      density: Number((el as HTMLIFrameElement).style.zoom || 1),
+      density: Number(el.style.zoom || 1),
     }))
     expect(plain).toEqual({ inWorld: false, density: 1 })
   })
@@ -180,7 +185,7 @@ describe.skipIf(!findBrowserPath())('frame edge', { timeout: 60_000 }, () => {
     await settle(0.08)
     const selector = '[data-frame-home="dark"] > canvas'
     const preview = await page.$eval(selector, (canvas) => ({
-      width: (canvas as HTMLCanvasElement).width,
+      width: canvas.width,
       behind: canvas.nextElementSibling?.tagName,
       interactive: getComputedStyle(canvas).pointerEvents,
     }))

@@ -81,10 +81,24 @@ describe.skipIf(!findBrowserPath())('editing multiple selected layers', () => {
     },
   )
 
+  it('keeps each selected fill color when changing picker opacity', async () => {
+    const { page } = await pickThree()
+    await page.click('[aria-label="Pick fill color"]')
+    await page.click('[aria-label="Create color token"]')
+    expect(await page.$eval('input[aria-label="Value"]', (el) => el.value)).toBe('')
+    await page.click('[aria-label="Back"]')
+    await page.focus('input[type=range][aria-label="Opacity"]')
+    await page.keyboard.press('ArrowLeft')
+    const frame = await (await page.$('iframe[title="Board"]'))!.contentFrame()
+    await expect
+      .poll(() => frame.$$eval('button', (els) => els.map((el) => getComputedStyle(el).backgroundColor)))
+      .toEqual(['rgba(255, 0, 0, 0.99)', 'rgba(0, 0, 255, 0.99)', 'rgba(0, 128, 0, 0.99)'])
+  })
+
   it('previews fill opacity for every color and cancels the whole scrub with Escape', async () => {
     const { page, saved } = await pickThree()
     await page.waitForSelector(fill + '[placeholder="Mixed"]')
-    const frame = (await (await page.waitForSelector('iframe[title="Board"]'))!.contentFrame())!
+    const frame = await (await page.waitForSelector('iframe[title="Board"]'))!.contentFrame()
     const colors = () =>
       frame.$$eval('button', (buttons) => buttons.map((button) => getComputedStyle(button).backgroundColor))
     const original = await colors()
@@ -100,14 +114,14 @@ describe.skipIf(!findBrowserPath())('editing multiple selected layers', () => {
       .map((id) => `<button id="${id}" style="font-size:12px"><span style="font-size:12px">${id}</span></button>`)
       .join('')
     const { page, saved } = await pickThree(html)
-    const frame = (await (await page.waitForSelector('iframe[title="Board"]'))!.contentFrame())!
+    const frame = await (await page.waitForSelector('iframe[title="Board"]'))!.contentFrame()
     const sizes = () => frame.$$eval('button span', (spans) => spans.map((span) => getComputedStyle(span).fontSize))
     await scrub(page, 'Font size', 8)
     await expect.poll(sizes).toEqual(['20px', '20px', '20px'])
     await page.$eval(
       'iframe[title="Board"]',
       (iframe, html) => {
-        ;(iframe as HTMLIFrameElement).contentWindow!.postMessage({ type: 'doop:html', html }, '*')
+        iframe.contentWindow!.postMessage({ type: 'doop:html', html }, '*')
       },
       html.replaceAll('span style="font-size:12px"', 'span title="remote" style="font-size:17px"'),
     )

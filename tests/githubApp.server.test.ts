@@ -1,3 +1,4 @@
+import { requestUrl } from './support/requestUrl.ts'
 import { generateKeyPairSync, createVerify } from 'node:crypto'
 import { createServer, type Server as HttpServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -107,7 +108,7 @@ describe('install handoff signatures', () => {
 type Route = (url: URL, init?: RequestInit) => unknown
 function stubGithub(routes: Record<string, Route>) {
   return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-    const url = new URL(String(input))
+    const url = new URL(requestUrl(input))
     const route = routes[url.pathname]
     if (!route) return new Response('not found', { status: 404 })
     return Response.json(route(url, init))
@@ -228,7 +229,7 @@ describe('app jwt', () => {
     stubEnv('GITHUB_APP_SLUG', 'doop-import')
     stubEnv(
       'GITHUB_APP_PRIVATE_KEY',
-      Buffer.from(privateKey.export({ type: 'pkcs8', format: 'pem' }) as string).toString('base64'),
+      Buffer.from(privateKey.export({ type: 'pkcs8', format: 'pem' })).toString('base64'),
     )
     try {
       /* key alone is not enough: the OAuth creds prove install ownership —
@@ -311,9 +312,7 @@ describe('app REST when configured', () => {
       GITHUB_APP_SLUG: 'doop-import',
       GITHUB_APP_CLIENT_ID: 'Iv1.test',
       GITHUB_APP_CLIENT_SECRET: 'shh',
-      GITHUB_APP_PRIVATE_KEY: Buffer.from(privateKey.export({ type: 'pkcs8', format: 'pem' }) as string).toString(
-        'base64',
-      ),
+      GITHUB_APP_PRIVATE_KEY: Buffer.from(privateKey.export({ type: 'pkcs8', format: 'pem' })).toString('base64'),
     })
   }, 70_000)
 

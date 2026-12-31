@@ -98,6 +98,8 @@ const answers = {
   'edit-frame-html'(_canvasId, command, result: DocumentResult): EditedFrame {
     const refusal = result?.ok === false ? result.refusal : undefined
     if (refusal?.kind === 'ambiguous') return { ok: false, problem: { problem: refusal.kind, count: refusal.count } }
+    if (refusal?.kind === 'not_found' && refusal.excerpt)
+      return { ok: false, problem: { problem: refusal.kind, excerpt: refusal.excerpt } }
     if (refusal?.kind === 'not_found' || refusal?.kind === 'supplied')
       return { ok: false, problem: { problem: refusal.kind } }
     return writtenInto(command, result)
@@ -123,6 +125,8 @@ const answers = {
         return { ok: false as const, error: `frame ${frameId} not found` }
     }
   },
+  'move-frames': (_canvasId, { frames }, result: DetailsResult) =>
+    result?.ok ? frames.map(({ id }) => store.getFrame(id)!) : undefined,
   'restack-frames': (_canvasId, { frames }, result: DetailsResult) =>
     result?.ok ? frames.map(({ id }) => store.getFrame(id)!) : undefined,
   'set-approval': (_canvasId, { frameId }, result: DetailsResult) => (result?.ok ? store.getFrame(frameId) : undefined),

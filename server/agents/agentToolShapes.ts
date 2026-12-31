@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { sectionToolShapes } from './sectionToolShapes.ts'
 import { DEFAULT_CAPTURE_DELAY_MS, MAX_CAPTURE_DELAY_MS } from '../lib/renderLimits.ts'
 import { keyed } from '../../shared/schemaFields.ts'
 import { AGENT_IDEA_CATEGORIES, AGENT_ISSUE_CATEGORIES, MAX_AGENT_FEEDBACK_CHARS } from '../../shared/agentFeedback.ts'
@@ -80,7 +81,7 @@ export const TOOL_SHAPES = {
       .enum(['full', 'pages', 'layout'])
       .optional()
       .describe(
-        'pages: page IDs, names and matching frame counts. layout: pages and matching frame IDs, names, pageId, positions and sizes. Default full includes the design system.',
+        'pages: IDs, names, matching frame counts and nonzero section counts. layout: pages with sections and matching frame IDs, names, pageId, positions and sizes. Default full includes the design system.',
       ),
     query: z
       .string()
@@ -237,6 +238,7 @@ export const TOOL_SHAPES = {
   create_canvas_page: {
     name: z.string().trim().min(1).max(MAX_PAGE_NAME).describe('The page name shown in the Pages panel'),
   },
+  ...sectionToolShapes,
   set_canvas_thumbnail: {
     frame_id: z.string().nullable().describe('The frame to show, or null for the default'),
   },
@@ -340,7 +342,11 @@ export const TOOL_SHAPES = {
   },
   edit_frame_html: {
     frame_id: z.string(),
-    old_str: z.string().describe('Exact text to find in the frame HTML — must occur exactly once'),
+    old_str: z
+      .string()
+      .describe(
+        'Exact text occurring once in the current HTML. Saving a <doop-use> adds an id and sorts props. For a prop edit, a unique substring such as label="Continue" is enough.',
+      ),
     new_str: z.string().describe('Replacement text'),
   },
   update_frame: {

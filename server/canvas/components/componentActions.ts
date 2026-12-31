@@ -46,7 +46,7 @@ import {
 import * as propagation from '../frames/propagation.ts'
 import { WorkBudgetError } from '../workBudget.ts'
 import { afterCommit, atomic } from '../../db/writes/journal.ts'
-import { NOT_PLACED, placementsOf } from './componentPlacements.ts'
+import { NOT_PLACED, placementOf, placementsOf } from './componentPlacements.ts'
 import { usageOf } from './componentUsage.ts'
 import { store } from '../store.ts'
 import { readAgentFrame } from '../frames/framePatch.ts'
@@ -187,11 +187,7 @@ export function touchedFrames(canvas: Canvas, def: ComponentDef, extra: readonly
 }
 
 /** The one-line catalog entry: little to read, enough to use the component without another call. */
-export function catalogEntry(
-  canvas: Canvas,
-  def: ComponentDef,
-  placement = placementsOf(canvas).get(def.id) ?? NOT_PLACED,
-) {
+export function catalogEntry(canvas: Canvas, def: ComponentDef, placement = placementOf(canvas, def.id)) {
   return {
     id: def.id,
     name: def.name,
@@ -242,9 +238,9 @@ function updateAvailable(canvas: Canvas, def: ComponentDef) {
     : {}
 }
 
-export function componentDetail(canvas: Canvas, def: ComponentDef, placements = placementsOf(canvas)) {
+export function componentDetail(canvas: Canvas, def: ComponentDef, placements?: ReturnType<typeof placementsOf>) {
   const { revision, props, slots, implementation, parts } = htmlComponentRuntime.inspect(def)
-  const placement = placements.get(def.id) ?? NOT_PLACED
+  const placement = placements ? (placements.get(def.id) ?? NOT_PLACED) : placementOf(canvas, def.id)
   return {
     ...catalogEntry(canvas, def, placement),
     rev: revision,
@@ -272,12 +268,17 @@ export function compactFrameHtml(frame: Frame): string {
 const SUPPLIED_EDIT =
   'that text is part of what Doop supplies to the frame (a component’s stylesheet or the design-token values), not of the frame itself: change the component with update_component or the token with set_tokens'
 
-/** What went wrong with an edit, for the agent that asked for it; `find` names its parameter. */
+/** The current HTML is evidence for a retry. The agent still has to choose an exact, unique old_str. */
 export function frameEditProblem(edit: Exclude<FrameEdit, { html: string }>, find: string, read: string): string {
   if (edit.problem === 'ambiguous')
-    return `${find} occurs ${edit.count} times — include more surrounding context so it matches exactly once.`
-  if (edit.problem === 'supplied') return `${find}: ${SUPPLIED_EDIT}.`
-  return `${find} not found in the frame HTML. Call ${read} to see the current content.`
+    return `old_str occurs ${edit.count} times. Use ${read} with query to find the right occurrence and include enough surrounding HTML to match exactly once.`
+  if (edit.problem === 'supplied') return `old_str: ${SUPPLIED_EDIT}.`
+  const instance = /<\/?doop-use\b/i.test(find) || edit.excerpt?.includes('<doop-use ')
+  const hint = instance
+    ? ' Saving a <doop-use> adds an id if missing and sorts its props. Keep the id when editing the tag.'
+    : ''
+  const excerpt = edit.excerpt ? `\nCurrent HTML around a unique fragment of old_str\n${edit.excerpt}` : ''
+  return `old_str not found in the frame HTML.${hint} Copy a unique exact substring or call ${read} with query to find a label or other literal text.${excerpt}`
 }
 
 /** Why an edit would leave `<doop-use>` or `<template>` tags unpaired: for each such tag, how
@@ -393,12 +394,18 @@ export function detachAllInstances(canvasId: string, ref: string, actor: Actor):
   const def = findDeletedComponent(canvasId, ref) ?? requireComponent(canvasId, ref)
   const usage = usageOf(canvas, def.id)
   /* queued with the commit of the operation that asked */
-  if (usage.instances) afterCommit(() => propagation.enqueue('detach', canvasId, [def.id], actor))
+  const frameIds = usage.frames.map((frame) => frame.id)
+  if (usage.instances)
+    afterCommit(() => {
+      // A live stream might still add an instance before its deferred turn.
+      const streams = canvas.frames.filter((frame) => actions.isFrameMidStream(frame.id)).map((frame) => frame.id)
+      propagation.enqueue('detach', canvasId, [def.id], actor, { onlyFrameIds: [...frameIds, ...streams] })
+    })
   return {
     queued: usage.instances > 0,
     instances: usage.instances,
     frames: usage.frames.length,
-    frameIds: usage.instances ? usage.frames.map((frame) => frame.id) : [],
+    frameIds,
   }
 }
 

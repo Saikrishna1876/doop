@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm'
+import { eq, getTableColumns, sql } from 'drizzle-orm'
 import { storedLinkAccess } from '../../../shared/canvasRole.ts'
 import type { ComponentDef } from '../../../shared/components.ts'
 import type { TokenType } from '../../../shared/designTokens.ts'
@@ -8,6 +8,7 @@ import { type Canvas, type Frame, isCommunityCategory } from '../../../shared/ty
 import { noteActorCanvases } from '../../canvas/actor/actorFrames.ts'
 import { unloadHtml } from '../../canvas/frames/frameHtml.ts'
 import { db } from '../index.ts'
+import { readPage } from '../pageRevisions.ts'
 import { setPublication } from '../publication.ts'
 import * as t from '../schema.ts'
 import { noteStored } from '../writes/componentRows.ts'
@@ -42,7 +43,18 @@ export async function readCanvas(canvasId: string): Promise<Canvas | undefined> 
        per canvas when something needs it (store.load) */
     db.select(frameMetaColumns).from(t.frames).where(eq(t.frames.canvasId, canvasId)),
     db.select().from(t.guidelines).where(eq(t.guidelines.canvasId, canvasId)).orderBy(t.guidelines.name),
-    db.select().from(t.components).where(eq(t.components.canvasId, canvasId)).orderBy(t.components.name),
+    db
+      .select({
+        ...getTableColumns(t.components),
+        // A writer predating the index can leave edges from a previous transaction.
+        references: sql<string[] | null>`(
+          SELECT jsonb_agg(${t.componentDependencies.reference}) FROM ${t.componentDependencies}
+          WHERE ${t.componentDependencies.canvasId}=${t.components.canvasId} AND ${t.componentDependencies.parentId}=${t.components.id}
+            AND ${t.componentDependencies}.xmin = ${t.components}.xmin)`,
+      })
+      .from(t.components)
+      .where(eq(t.components.canvasId, canvasId))
+      .orderBy(t.components.name),
     db
       .select()
       .from(t.designTokens)
@@ -60,7 +72,7 @@ export async function readCanvas(canvasId: string): Promise<Canvas | undefined> 
   const canvas: Canvas = {
     id: c.id,
     name: c.name,
-    pages: c.pages ?? undefined,
+    pages: c.pages?.map(readPage),
     ...(c.guides?.length ? { guides: c.guides } : {}),
     ...(c.printColors?.length ? { printColors: c.printColors } : {}),
     ...(c.tokenThemes?.length ? { tokenThemes: c.tokenThemes } : {}),
@@ -95,7 +107,18 @@ export async function readCanvas(canvasId: string): Promise<Canvas | undefined> 
   /* canvas-actors: its frames come from their rows like any other; the actor is read on load */
   noteActorCanvases([canvas])
   for (const row of componentRows) {
-    const { canvasId: _canvasId, code, source, communityOrigin, status, deletedAt, deletedBy, renderRev, ...def } = row
+    const {
+      canvasId: _canvasId,
+      references,
+      code,
+      source,
+      communityOrigin,
+      status,
+      deletedAt,
+      deletedBy,
+      renderRev,
+      ...def
+    } = row
     const read: ComponentDef = {
       ...def,
       ...(renderRev != null && renderRev < def.rev ? { renderRev } : {}),
@@ -105,7 +128,7 @@ export async function readCanvas(canvasId: string): Promise<Canvas | undefined> 
       ...(communityOrigin ? { communityOrigin } : {}),
       ...(status === 'deleted' ? { status, deletedAt: deletedAt ?? def.updatedAt, deletedBy: deletedBy ?? '' } : {}),
     }
-    noteStored(read)
+    noteStored(read, references ?? undefined)
     ;(canvas.components ??= []).push(read)
   }
   setPublication(

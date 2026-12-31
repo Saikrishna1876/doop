@@ -340,7 +340,15 @@ page: [INDEX.md](INDEX.md).
   reads a single frame loads that frame, one that writes a single frame loads it and the component mains
   (`store.frameScope`), neither its page. A tool is on one of the two lists there only when it reads no other frame's
   HTML. The compact `get_canvas` views need only the index (`store.loadPages(id, [])` for MCP and resident reads of
-  another canvas); the full view, `list_components` and `get_component` need what each frame uses (below). Every other tool,
+  another canvas). For `edit_frame_html` on an actor canvas, the actor checks the mains, so the server needs only
+  the target. The full view, `list_components` and `get_component` need what each frame uses (below). Component creation,
+  update, version restore and deletion also load the mains and any named target. They follow component dependencies
+  up to enclosing components and use current placements to load candidate frames, checking the rendered instances
+  for overrides. A saved placement list can rule out a frame only while `placements_at` matches its version.
+  Missing, named or unresolved placements, lost references and expanded instances take the full read path.
+  The first component operation on older rows checks the stored text and marks verified versions in one guarded
+  update. Library pulls include nested publications from other libraries and load all frames if any source can
+  bring tokens that restyle unrelated frames. Every other tool,
   resident sweeps, automation pulls, ingest and the local and Gemini agent endpoints load the whole canvas.
   `/i/` renders read the one frame's HTML
   (`renderableFrame`, `server/canvas/frames/unloadedFrames.ts`) instead of loading its page. Reading an unloaded frame's `html` throws
@@ -353,7 +361,9 @@ page: [INDEX.md](INDEX.md).
   `server/canvas/frames/storedText.ts` works them out, `server/db/writes/frameOutline.ts` writes them): how many instances of each
   component a frame's stored text places, and what else a list says of a frame. Written in the statement that writes the
   frame's HTML (`writeOutlined`), in a guarded property edit's transaction and in a conversion's. What a component is
-  built from is its definition's to say, so a component change writes none of it. True while `outline_at` is the row's
+  built from is stored separately in `component_dependencies`. A save writes direct reference names and ids with
+  the parent. Postgres reads only dependencies written by the same transaction as their definition. Missing rows
+  fall back to the template. Changing a component writes no frame placements. True while `outline_at` is the row's
   `updated_at`: a write that leaves them alone (an older release, a copied canvas or
   page) makes them unknown until the frame's next save. `loadOutlines` (`server/canvas/frames/frameOutlines.ts`) has them in memory for
   the lists, and reads the HTML of the frames whose row does not say, and of no other. It writes nothing. An actor

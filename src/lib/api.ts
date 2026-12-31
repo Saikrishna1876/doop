@@ -41,7 +41,10 @@ import { isConflict } from './history/entries'
 import { getIdentity, tabId } from './identity'
 import { isLeaving, keptAlive, untilLeaving } from './leaving'
 import { editorSession } from './editorSession'
-import { saveInOrder } from './saveOrder'
+import { reserveFrameSave, saveInOrder } from './saveOrder'
+import type { SectionHandoffStatus } from '../../shared/sectionHandoff'
+import type { SectionFrameMove } from '../../shared/sectionMoves'
+import type { SectionChange } from '../../shared/sectionWrites'
 import { takeTurn, type Turn } from './saveTurns'
 import { watchTheirSaves } from './theirSaves'
 
@@ -100,8 +103,10 @@ export async function createCanvasBeside(workspaceId: string | undefined): Promi
 }
 
 export function errorMessage(err: unknown, fallback: string): string {
-  if (err instanceof ApiError) return String(err.body.error ?? err.body.message ?? fallback)
-  return fallback
+  if (!(err instanceof ApiError)) return fallback
+  const { error, message } = err.body
+  if (typeof error === 'string') return error
+  return typeof message === 'string' ? message : fallback
 }
 
 /** A `.catch` for a canvas action whose success shows itself (a broadcast, the list it changes):
@@ -385,8 +390,45 @@ export const api = {
       if (!(error instanceof ApiError)) throw error
       throw new Error(error.status === 413 ? 'image exceeds the 100 MB limit' : errorMessage(error, error.message))
     }),
-  setPages: (canvasId: string, pages: CanvasPageInfo[], expectedPages: CanvasPageInfo[]) =>
-    call('PUT /api/canvases/:id/pages', { id: canvasId, body: { pages, expectedPages } }),
+  setPages: (canvasId: string, pages: CanvasPageInfo[], expectedPages: CanvasPageInfo[]) => {
+    const current = new Set(expectedPages.map((page) => page.id))
+    const kept = new Set(pages.map((page) => page.id))
+    return call('PUT /api/canvases/:id/pages', {
+      id: canvasId,
+      body: {
+        pages: pages.map(({ id, name, sections }) => (current.has(id) ? { id, name } : { id, name, sections })),
+        expectedPages: expectedPages.map(({ id, name, sections }) =>
+          kept.has(id) ? { id, name } : { id, name, sections },
+        ),
+      },
+    })
+  },
+  setSectionHandoff: (
+    canvasId: string,
+    pageId: string,
+    sectionId: string,
+    status: SectionHandoffStatus | null,
+    expectedVersion: string,
+    note?: string,
+  ) =>
+    call('PUT /api/canvases/:id/pages/:pageId/sections/:sectionId/handoff', {
+      id: canvasId,
+      pageId,
+      sectionId,
+      body: { status, expectedVersion, note },
+    }),
+  setSections: (
+    canvasId: string,
+    pageId: string,
+    changes: readonly SectionChange[],
+    frames: SectionFrameMove[],
+    clientId: string,
+  ) =>
+    call('PUT /api/canvases/:id/pages/:pageId/sections', {
+      id: canvasId,
+      pageId,
+      body: { changes: [...changes], frames, actor: { clientId } },
+    }),
   setFlowStart: (canvasId: string, pageId: string, frameId: string | null) =>
     call('PUT /api/canvases/:id/pages/:pageId/flow-start', { id: canvasId, pageId, body: { frameId } }),
   setPageBackground: (canvasId: string, pageId: string, color: string | null) =>
@@ -437,6 +479,8 @@ export const api = {
     /* only ever a frame's source leaves this browser: on a canvas on an actor the edit
        is stored as sent, with no server pass to take composed blocks out again */
     const sent = patch.html === undefined ? patch : { ...patch, html: frameSource(patch.html) }
+    // An element fallback already owns its turn. A later document in the placement queue can be waiting on it.
+    const placement = made.turn ? undefined : reserveFrameSave(frameId, patch)
     const turn = made.turn ?? (patch.html === undefined ? undefined : takeTurn(frameId, true))
     const versions: number[] = []
     try {
@@ -453,6 +497,7 @@ export const api = {
       const { canvas, overtaken } = made
       if (after) await after
       if (turn?.ready) await turn.ready
+      if (placement?.ready) await placement.ready
       const against = () => expectedUpdatedAt ?? overtaken()
       /* a page that is left opens no socket any more, and its requests outlive it */
       if (canvas?.frameStore === 'actor' && actorTakes(sent) && !isLeaving()) {
@@ -498,6 +543,7 @@ export const api = {
       throw error
     } finally {
       turn?.done()
+      placement?.finish()
       finish()
       settled(...versions)
     }
@@ -680,7 +726,6 @@ export const api = {
   runAutomation: (id: string) => call('POST /api/automations/:id/run', { id }),
   listRuns: (id: string, before?: number) => call('GET /api/automations/:id/runs', { id, query: { before } }),
   /* workspaces: the shared, per-seat paid space for a team */
-  listWorkspaces: () => call('GET /api/workspaces'),
   createWorkspace: (name: string) => call('POST /api/workspaces', { body: { name } }),
   updateWorkspace: (id: string, change: RouteBody<'PATCH /api/workspaces/:id'>) =>
     call('PATCH /api/workspaces/:id', { id, body: change }),
@@ -688,7 +733,6 @@ export const api = {
   setWorkspaceFrameStatuses: (id: string, statuses: readonly FrameStatus[] | null) =>
     call('PUT /api/workspaces/:id/frame-statuses', { id, body: { statuses: statuses && [...statuses] } }),
   /* folders: where a workspace's canvases sit, and who sees them */
-  listFolders: (workspaceId: string) => call('GET /api/workspaces/:id/folders', { id: workspaceId }),
   createFolder: (workspaceId: string, name: string, parentId: string | null = null) =>
     call('POST /api/workspaces/:id/folders', { id: workspaceId, body: { name, parentId } }),
   updateFolder: (

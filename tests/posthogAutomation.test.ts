@@ -13,7 +13,7 @@ import {
   runAutomation,
   tick,
 } from '../server/integrations/automations.ts'
-import { automationRoutes, type AutomationFields } from '../shared/api/automations.ts'
+import { automationRoutes } from '../shared/api/automations.ts'
 import { connect, disconnect } from '../server/integrations/posthog/connection.ts'
 import {
   evaluatePostHogWatch,
@@ -71,7 +71,8 @@ let denied = 0
 function answer(query: string, values: Record<string, unknown>): unknown[][] {
   if (query === 'SELECT 1') return [[1]]
   /* a page nobody visited: every read comes back empty */
-  if (String(values.u1 ?? '').endsWith('/empty')) return query.includes('$pageleave') ? [[0, null, 0, 0, 0, 0]] : []
+  if (typeof values.u1 === 'string' && values.u1.endsWith('/empty'))
+    return query.includes('$pageleave') ? [[0, null, 0, 0, 0, 0]] : []
   if (query.includes('count(DISTINCT $session_id)')) return [[1200, 800, 800]]
   if (query.includes('FROM sessions')) return [[400, 0.5, 20, 200]]
   if (query.includes('$pageleave')) return [[200, 0.4, 150, 80, 30, 10]]
@@ -159,8 +160,7 @@ async function latestRun() {
 }
 
 /** Made from what a browser sends, read as the route reads it. */
-const create = (sent: object) =>
-  createAutomation(owner.id, automationRoutes['POST /api/automations'].body.parse(sent as AutomationFields))
+const create = (sent: object) => createAutomation(owner.id, automationRoutes['POST /api/automations'].body.parse(sent))
 
 const agentStep = { type: 'agent', title: 'Redesign', prompt: 'Fix what the data says.', roles: ['doop'] }
 

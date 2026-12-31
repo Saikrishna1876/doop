@@ -7,8 +7,8 @@ import { restingHtml as sourceOf } from '../shared/frameRest.ts'
 import type { SourceHtml } from '../shared/frameHtml.ts'
 import type { CustomFont } from '../shared/fonts.ts'
 import type { Actor, Frame } from '../shared/types.ts'
-import { frameRowOf, insertFrameRow, type SqlDatabase } from '../actors/actor-db/rows.ts'
-import { ActorUsage } from '../actors/actorUsage.ts'
+import { frameRowOf, insertFrameRow, fileFrameRefs, writeComponent, type SqlDatabase } from '../actors/actor-db/rows.ts'
+import { actorCounts } from '../actors/actorUsage.ts'
 import { ActorComponentStore } from '../actors/actorComponentStore.ts'
 import { ActorDefinitions } from '../actors/actorDefinitions.ts'
 import { actorDatabase, sqliteUnavailable } from './actorSqlite.ts'
@@ -35,18 +35,6 @@ const { canvasPages } = await import('../shared/pages.ts')
 const { ComponentError, checkComponentCommand, runComponentCommand } = await import('../shared/componentCommands.ts')
 const { InvalidCommandError } = await import('../shared/frameCommands.ts')
 const { checkDryRun } = await import('../actors/actorCommandStore.ts')
-
-/* The component commands of the canvas write entry, run twice from the same state: by the
-   server's local host (its actions over shared/componentCommands.ts, as every component write
-   runs today) and by a canvas actor's dry run (the same commands over
-   actors/actorComponentStore.ts, on a SQLite with the actor's schema holding what the server would
-   have saved there), rolled back as `CanvasActor.dryRun` rolls it back. Both must save the same
-   definitions with the same revisions, write the same frames (fields, the HTML memory holds and
-   the form it is stored in), say the same about them, add the same page, answer the same and
-   refuse alike; and the dry run must leave the actor's rows and the definitions it holds as they
-   were. No canvas here takes a component up from a library: the commands say so
-   (`libraryChecked`), but for the one that asks what the actor answers without it.
-   tests/actorPreparedWrite.test.ts runs a component dry run inside a real actor. */
 
 if (sqliteUnavailable) console.warn(`[skipped] ${sqliteUnavailable}`)
 
@@ -248,30 +236,24 @@ describe.skipIf(!!sqliteUnavailable)('a component command run by the server and 
   })
   afterEach(() => vi.restoreAllMocks())
 
-  it('reads only changed rows, keeps rolled back counts private and rebuilds after a revision gap', () => {
+  it('looks up stored rows across hosts, backfills legacy rows and rolls back dependencies with the frame', () => {
     const db = mirrored(canvas.id)
-    const index = new ActorUsage()
-    let revision = 3
-    const open = (usage = index) =>
-      new ActorComponentStore(db, canvas.id, dryRunSettingsFor(canvas), { by: 'Ada' }, { usage: usage.at(revision) })
-    const query = (expected: number, read: string[] | 'all') => {
+    const open = () => new ActorComponentStore(db, canvas.id, dryRunSettingsFor(canvas), { by: 'Ada' })
+    const query = (expected: number, read: string[] = []) => {
       const host = open()
       const scans = vi.spyOn(host, 'storedText')
       const answer = host.usage(badge.id)
-      expect(answer).toEqual(open(new ActorUsage()).usage(badge.id))
       expect(answer.frames.find((frame) => frame.id === screen)?.instances ?? 0).toBe(expected)
-      expect(scans.mock.calls.map(([id]) => id)).toEqual(read === 'all' ? host.frameIds() : read)
+      expect(scans.mock.calls.map(([id]) => id)).toEqual(read)
     }
     const write = (host: ActorComponentStore, body: string) => {
       const html = page(body)
       host.updateFrame(host.frame(screen)!, { html, stored: html })
     }
-    const commit = (body: string) => {
-      write(open(), body)
-      index.committed({ revision: ++revision, frames: [{ id: screen, change: 'updated', htmlChanged: true }] })
-    }
-    query(2, 'all')
-    query(2, [])
+    query(2)
+    db.exec('DELETE FROM frame_component_refs WHERE frameId = ?', screen)
+    query(2, [screen])
+    query(2)
     const trial = open()
     expect(() =>
       trial.unit(() => {
@@ -280,56 +262,42 @@ describe.skipIf(!!sqliteUnavailable)('a component command run by the server and 
         throw new Error('rollback')
       }),
     ).toThrow('rollback')
-    query(2, [])
-    // Every edit below reuses the exact same frame timestamp.
+    query(2)
     const use = '<doop-use component="badge"></doop-use>'
-    commit(use)
-    query(1, [screen])
-    commit(`<doop-use component="Other" overrides='{"icon":{"swap":"${badge.id}"}}'></doop-use>`)
-    query(1, [screen])
-    commit('<doop-use component="Other"></doop-use>')
-    query(0, [screen])
-    commit(use + `<span data-doop-instance="${badge.id}"></span>`)
-    query(2, [screen])
-    commit('<p>Detached</p>')
-    query(0, [screen])
     write(open(), use)
-    revision += 2
-    query(1, 'all')
-    query(1, [])
+    query(1)
+    write(open(), `<doop-use component="Other" overrides='{"icon":{"swap":"${badge.id}"}}'></doop-use>`)
+    query(1)
+    write(open(), '<doop-use component="Other"></doop-use>')
+    query(0)
+    write(open(), use + `<span data-doop-instance="${badge.id}"></span>`)
+    query(2)
+    write(open(), '<p>Detached</p>')
+    query(0)
   })
 
-  it('resolves cached names against current definitions and keeps duplicate markers independent', () => {
-    const index = new ActorUsage()
-    const read = vi.fn(
-      () =>
-        `<span data-doop-instance="${badge.id}"></span><doop-use component="Next"></doop-use><doop-use component="Next"></doop-use>`,
+  it('resolves names on each read, including nested dependencies after a rollback', () => {
+    const db = actorDatabase()
+    const read = vi.fn()
+    const card = { ...badge, id: 'ccard', name: 'Card', template: '<div>Plain</div>' }
+    const count = (def: ComponentDef) => actorCounts(db, [def, card], badge.id, read).get('f')
+    fileFrameRefs(
+      db,
+      'f',
+      `<span data-doop-instance="${badge.id}"></span><doop-use component="Next"></doop-use><doop-use component="Next"></doop-use>`,
     )
-    const lookup = (def: ComponentDef) => index.counts(['f'], [def], badge.id, new Set(), read).get('f')
-    expect(lookup(badge)).toBe(1)
-    expect(lookup({ ...badge, name: 'Next' })).toBe(3)
-    expect(lookup(badge)).toBe(1)
-    expect(read).toHaveBeenCalledTimes(1)
-    index.committed({ revision: 1, frames: [{ id: 'f', change: 'updated', htmlChanged: false }] })
-    expect(lookup(badge)).toBe(1)
-    expect(read).toHaveBeenCalledTimes(1)
-    index.committed({ revision: 2, frames: [{ id: 'f', change: 'deleted', htmlChanged: false }] })
-    read.mockReturnValue('<p>New row</p>')
-    expect(lookup(badge)).toBeUndefined()
-    expect(read).toHaveBeenCalledTimes(2)
-  })
-
-  it('rechecks nesting on warm rows even when the same frame also uses the child directly', () => {
-    const index = new ActorUsage()
-    const read = vi.fn(() => '<doop-use component="Card"></doop-use><doop-use component="Badge"></doop-use>')
-    const count = (template: string) =>
-      index
-        .counts(['f'], [badge, { ...badge, id: 'ccard', name: 'Card', template }], badge.id, new Set(), read)
-        .get('f')
-    expect(count('<div>Plain</div>')).toBe(1)
-    expect(count('<div><doop-use component="Badge"></doop-use></div>')).toBeNull()
-    expect(count('<div>Plain again</div>')).toBe(1)
-    expect(read).toHaveBeenCalledTimes(1)
+    expect(count(badge)).toBe(1)
+    expect(count({ ...badge, name: 'Next' })).toBe(3)
+    fileFrameRefs(db, 'f', '<doop-use component="Card"></doop-use><doop-use component="Badge"></doop-use>')
+    expect(count(badge)).toBe(1)
+    const nested = { ...card, template: '<div><doop-use component="Badge"></doop-use></div>' }
+    db.exec('BEGIN')
+    writeComponent(db, { id: card.id, rev: 1, updatedAt: 1, def: { ...nested } }, [])
+    expect(count(badge)).toBeNull()
+    db.exec('ROLLBACK')
+    expect(count(badge)).toBe(1)
+    expect(read).not.toHaveBeenCalled()
+    db.close()
   })
 
   it('prepares the same property edit and refusals from the server and actor snapshots without writing', () => {

@@ -371,6 +371,13 @@ describe('a browser save of a large frame of components', () => {
       })
     expect(await edit('component="Tag"')).toEqual({ ok: false, problem: { problem: 'ambiguous', count: 400 } })
     expect(await edit('nowhere')).toEqual({ ok: false, problem: { problem: 'not_found' } })
+    expect(await edit('<doop-use component="Tag" label="Row 9"></doop-use>')).toEqual({
+      ok: false,
+      problem: {
+        problem: 'not_found',
+        excerpt: expect.stringMatching(/^<doop-use component="Tag" id="\w+" label="Row 9"><\/doop-use>$/),
+      },
+    })
   })
 
   it('reads to an agent by the name a component has now', async () => {
@@ -1053,7 +1060,7 @@ describe('a rejected canvas write inside each kind of operation', () => {
     )
     fails.mockRestore()
     expect(result.is_error).toBe(true)
-    expect(String(result.content)).toContain('storage refused')
+    expect(result.content).toContain('storage refused')
     expect(store.getFrame(frame.id)?.html).toContain('<p>before</p>')
     expect(sent).toEqual([])
   })
@@ -1179,7 +1186,7 @@ describe('streams through the canvas write entry', () => {
     for (const surface of ['mcp', 'resident'] as const) {
       const carried = await runCanvasWrite(canvasId, {
         type: 'write-frame',
-        frameId: kept!.id,
+        frameId: kept.id,
         patch: { html: doc(`<p>${surface}</p><img src="${uri}">`) },
         actor: agent,
         inline: surface,
@@ -1188,7 +1195,7 @@ describe('streams through the canvas write entry', () => {
     }
     const added = await runCanvasWrite(canvasId, {
       type: 'write-frame',
-      frameId: kept!.id,
+      frameId: kept.id,
       patch: { html: doc(`<img src="data:image/gif;base64,${base64(64)}">`) },
       actor: agent,
       inline: 'mcp',
@@ -1204,7 +1211,7 @@ describe('streams through the canvas write entry', () => {
         inline: 'mcp',
       }),
     ).toMatchObject({ ok: false, inline: expect.any(String) })
-    expect(store.getFrame(kept!.id)?.html).toContain('<p>resident</p>')
+    expect(store.getFrame(kept.id)?.html).toContain('<p>resident</p>')
   })
 
   it('reads what a frame holds only once a candidate is found, and then once', () => {
@@ -1930,7 +1937,7 @@ describe('design tokens through the canvas write entry', () => {
     expect(fails).toHaveBeenCalled()
     fails.mockRestore()
     expect(result.is_error).toBe(true)
-    expect(String(result.content)).toContain('storage refused')
+    expect(result.content).toContain('storage refused')
     expect(store.getTokenThemes(canvasId)).toEqual([])
     expect(names()).toEqual([])
     expect(sent).toEqual([])
@@ -1959,7 +1966,7 @@ describe('design tokens through the canvas write entry', () => {
     )
     fails.mockRestore()
     expect(failed.is_error).toBe(true)
-    expect(String(failed.content)).toContain('storage refused')
+    expect(failed.content).toContain('storage refused')
     expect(store.getTokenThemes(canvasId)).toEqual([])
     expect(sent).toEqual([])
   })
@@ -2115,7 +2122,7 @@ describe('component definitions through the canvas write entry', () => {
     expect(fails.mock.calls.length).toBeGreaterThan(savesPerComponent)
     fails.mockRestore()
     expect(result.is_error).toBe(true)
-    expect(String(result.content)).toContain('storage refused')
+    expect(result.content).toContain('storage refused')
     expect(componentNames()).toEqual([])
     expect(store.getCanvas(canvasId)!.frames).toEqual([])
     expect(sent).toEqual([])
@@ -2233,7 +2240,7 @@ describe('instances through the canvas write entry', () => {
     )
     fails.mockRestore()
     expect(result.is_error).toBe(true)
-    expect(String(result.content)).toContain('storage refused')
+    expect(result.content).toContain('storage refused')
     expect(store.getFrame(page.id)!.html).toBe(html)
     expect(sent).toEqual([])
   })

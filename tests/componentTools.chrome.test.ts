@@ -184,14 +184,14 @@ describe('an agent working with components', () => {
     const capture = laidOutAt()
     const comparison = await shoot({ props: { tone: ['ghost', 'solid'] } })
     expect(comparison.is_error).toBeUndefined()
-    expect(String(comparison.content)).toContain('cannot view images')
+    expect(comparison.content).toContain('cannot view images')
     const wrong = await shoot({ props: { tone: 'outline' } })
     expect(wrong.is_error).toBe(true)
-    expect(String(wrong.content)).toContain('its values: solid, ghost')
+    expect(wrong.content).toContain('its values: solid, ghost')
     expect((await shoot({ props: { tone: [] } })).is_error).toBe(true)
     const huge = await shoot({ props: { tone: ['solid', 'ghost'], label: ['1', '2', '3', '4', '5', '6', '7'] } })
     expect(huge.is_error).toBe(true)
-    expect(String(huge.content)).toContain('Narrow the prop values')
+    expect(huge.content).toContain('Narrow the prop values')
     expect(capture).not.toHaveBeenCalled()
 
     runState.vision = true
@@ -341,6 +341,62 @@ describe('an agent working with components', () => {
     expect(change.isError).toBe(false)
     const rendered = await call('get_frame', { frame_id, expand_components: true, query: '>Next<' })
     expect(rendered.data.matches[0].html).toContain('>Next</span>')
+  })
+
+  it('shows the saved instance after an exact miss and accepts it on a separate retry', async () => {
+    const canvas = newCanvas()
+    await button(canvas.id)
+    const frame_id = await framed(
+      canvas.id,
+      '<doop-use component="Button" tone="ghost" label="Continue to Today"></doop-use>',
+    )
+    const before = store.getFrame(frame_id)!.html
+    const input = {
+      frame_id,
+      old_str: 'label="Continue to Today"></doop-use>',
+      new_str: 'label="Next"></doop-use>',
+    }
+    const miss = await call('edit_frame_html', input)
+    expect(miss.isError).toBe(true)
+    expect(miss.text).toContain('old_str not found')
+    expect(miss.text).toContain('sorts')
+    expect(miss.text).toContain('get_frame with query')
+    const tag = miss.text.split('\n').at(-1)!
+    expect(tag).toMatch(
+      /^<doop-use component="Button" id="[a-z0-9]{6}" label="Continue to Today" tone="ghost"><\/doop-use>$/,
+    )
+
+    const resident = await execTool(
+      { type: 'tool_use', id: 't1', name: 'edit_frame_html', input },
+      canvas.id,
+      resolveActor({ name: roleName(DEFAULT_ROLE_ID), kind: 'agent' }),
+      newRunState(),
+    )
+    expect(resident.is_error).toBe(true)
+    expect(resident.content).toContain('get_frame_html with query')
+    expect(resident.content).toContain(tag)
+    expect(store.getFrame(frame_id)!.html).toBe(before)
+
+    const new_str = tag.replace('Continue to Today', 'Next')
+    expect((await call('edit_frame_html', { frame_id, old_str: tag, new_str })).isError).toBe(false)
+    expect((await call('get_frame', { frame_id })).data.html).toContain(new_str)
+  })
+
+  it('asks for more context when two identical instances share the literal fragment', async () => {
+    const canvas = newCanvas()
+    await button(canvas.id)
+    const use = '<doop-use component="Button" label="Continue"></doop-use>'
+    const frame_id = await framed(canvas.id, use + use)
+    const before = store.getFrame(frame_id)!.html
+    const miss = await call('edit_frame_html', { frame_id, old_str: use, new_str: '' })
+    expect(miss.isError).toBe(true)
+    expect(miss.text).toContain('get_frame with query')
+    expect(miss.text).not.toContain('component="Button"')
+    const ambiguous = await call('edit_frame_html', { frame_id, old_str: 'label="Continue"', new_str: '' })
+    expect(ambiguous.isError).toBe(true)
+    expect(ambiguous.text).toContain('occurs 2 times')
+    expect(ambiguous.text).not.toContain('component="Button"')
+    expect(store.getFrame(frame_id)!.html).toBe(before)
   })
 
   it('edits text copied from the full form, also where it runs into what Doop supplied', async () => {

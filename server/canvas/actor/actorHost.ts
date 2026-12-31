@@ -1,17 +1,18 @@
 import { reportRender } from '../components/componentRenderReports.ts'
-import { setTimeout as sleep } from 'node:timers/promises'
+import { setTimeout as sleep, setImmediate as yieldTurn } from 'node:timers/promises'
 import { nanoid } from 'nanoid'
 import { actors } from './actorClient.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { newIdSeed } from '../../../shared/elementId.ts'
 import { normalizeFrameFields } from '../../../shared/frameFields.ts'
-import type { Actor, Canvas, Frame } from '../../../shared/types.ts'
+import type { Actor, Canvas, CanvasSection, Frame } from '../../../shared/types.ts'
 import type {
   ActorComponent,
   ActorFrame,
   ActorRevision,
   CanvasContent,
   RevisionKey,
+  SectionCursor,
   CommittedWrite,
   DryRunAnswer,
   DryRunCommand,
@@ -29,11 +30,12 @@ import type {
 import * as actions from '../actions.ts'
 import { dryRunSettingsFor } from './actorDryRun.ts'
 import { noteActorFrame } from './actorFrames.ts'
+import { readSectionMove, sectionCursors } from './actorSections.ts'
 import { appliedRevision, asFeeder, noteAppliedBaseline } from './actorWriters.ts'
 import type { CanvasWrite } from '../canvasWrites.ts'
 import { lastCommit } from '../../db/writes/commitQueue.ts'
 import { refreshResident } from '../frames/compactResident.ts'
-import { frameFields, htmlLoaded } from '../frames/frameHtml.ts'
+import { frameFields, htmlKey, htmlLoaded, mentionsAny } from '../frames/frameHtml.ts'
 import { afterCommit, detached, mustHold, restOn, stand, transaction } from '../../db/writes/journal.ts'
 import { runResolvingLibraries } from '../components/libraryAttachment.ts'
 import { store } from '../store.ts'
@@ -42,7 +44,8 @@ import { answerWrite } from '../writeAnswers.ts'
 import { renderActorFrame, sameDefinitions } from './actorRender.ts'
 import { refuseOverTyping } from '../frames/frameInUse.ts'
 import { needsWaking } from '../frames/frameRest.ts'
-import { WORKER_THRESHOLD } from '../frames/frameThread.ts'
+import { frameSnapshots } from '../frames/frameSnapshot.ts'
+import { enqueue } from '../frames/propagation.ts'
 import { isDeleted, markRenderRev, MAX_COMPONENT_HISTORY, type ComponentDef } from '../../../shared/components.ts'
 import type { DesignToken } from '../../../shared/designTokens.ts'
 import type { TokenCommand } from '../../../shared/tokenCommands.ts'
@@ -71,7 +74,7 @@ import { bumpRevision } from '../../../shared/framePipeline.ts'
 export type HostActor = {
   run(command: DryRunCommand, settings: DryRunSettings, options: RunOptions): Promise<RunResult>
   renderedFrames(ids: string[]): Promise<RenderedFrames>
-  index(): Promise<FramesIndex>
+  index(pages?: SectionCursor[]): Promise<FramesIndex>
   seed(part: ActorSeed, options: SeedOptions): Promise<SeedResult>
   content(): Promise<CanvasContent>
   componentsOf(ids: string[]): Promise<ActorComponent[]>
@@ -129,8 +132,10 @@ function isTransient(error: unknown): boolean {
   // A lost response body arrives without the underlying transport error.
   // Reads can be repeated and run reuses its application request id.
   if (error.name === 'ActorInvocationError' && 'code' in error && error.code === 'outcome_unknown') return true
+  const cause = error.cause
+  const reason = cause instanceof Error || typeof cause === 'string' || typeof cause === 'number' ? String(cause) : ''
   return /ECONNRESET|ECONNREFUSED|EPIPE|ETIMEDOUT|fetch failed|socket hang up|network|terminated|\b50[234]\b/i.test(
-    `${error.name} ${error.message} ${String((error as { cause?: unknown }).cause ?? '')}`,
+    `${error.name} ${error.message} ${reason}`,
   )
 }
 
@@ -212,25 +217,26 @@ async function runAwaited(
   refuseOverTyping(command)
   /* The route decides when to keep a stamp because it can be a side effect of another operation. */
   if (command.type !== 'stamp-element-id') stand()
-  const send = async (): Promise<RunResult> => {
-    try {
-      const { result } = await runResolvingLibraries(
-        canvasId,
-        dry as DryRunCommand & { library?: never },
-        async (sent) => {
-          const result = await withRetries('run', () => actor.run(sent, settings, { requestId }))
-          const answer = 'answer' in result ? result.answer : undefined
-          return { ok: !answer || answer.ok, ...(answer && !answer.ok ? { refusal: answer.refusal } : {}), result }
-        },
-      )
-      return result
-    } catch (error) {
-      /* A transport failure leaves the commit outcome unknown. */
-      if (isTransient(error)) recoverLater(canvasId)
-      throw budgetRefusal(error, canvasId) ?? error
+  let result: RunResult
+  try {
+    const resolved = await runResolvingLibraries(canvasId, dry as DryRunCommand & { library?: never }, async (sent) => {
+      const result = await withRetries('run', () => actor.run(sent, settings, { requestId }))
+      const answer = 'answer' in result ? result.answer : undefined
+      return { ok: !answer || answer.ok, ...(answer && !answer.ok ? { refusal: answer.refusal } : {}), result }
+    })
+    result = resolved.result
+  } catch (error) {
+    if (isTransient(error)) {
+      if (command.type === 'move-frames') {
+        if (!awaited.move) await recover(canvasId)
+        if (awaited.move) {
+          await awaited.move
+          return command.frames.map(({ id }) => store.getFrame(id))
+        }
+      } else recoverLater(canvasId)
     }
+    throw budgetRefusal(error, canvasId) ?? error
   }
-  const result = await send()
   if ('refused' in result) throw new ActorRefusedError(canvasId, result.refused.kind)
   if (!result.committed) {
     if (!result.answer.ok && result.answer.refusal.kind === 'conflict') await reach(canvasId, result.answer.revision)
@@ -249,6 +255,7 @@ async function runAwaited(
 }
 
 export interface Filing extends actions.FrameFiling {
+  sectionMoves?: { pageId: string; sections: CanvasSection[]; revision?: number }[]
   tokens?: TokenCommand['type']
   /** A null record means the stream closed. */
   stream?: {
@@ -528,6 +535,8 @@ async function applyCommitted(canvasId: string, commit: Commit): Promise<void> {
             afterCommit(() => noteActorFrame(entry.id, null))
           }
         }
+        for (const { pageId, sections, revision } of how.sectionMoves ?? [])
+          actions.setSections(canvasId, pageId, sections, how.actor, revision ?? commit.revision)
         if (how.stream) fileStreamStep(canvasId, how, streamed, streamed && documents.get(streamed.id))
         if (ofComponents) for (const def of told) actions.broadcastComponent(canvasId, def, how.actor)
         for (const line of commit.effects.activity) actions.logComponent(canvasId, how.actor, line)
@@ -542,15 +551,26 @@ async function applyCommitted(canvasId: string, commit: Commit): Promise<void> {
 /** Command events cover lost replies. Browser edits have no server reply to wait for. */
 export function applyCommittedWrite(canvasId: string, event: CommittedWrite): Promise<void> {
   if (event.source.kind === 'browser') return deliver(canvasId, browserCommit(event))
-  return deliver(canvasId, {
+  const awaited = awaiting.get(event.source.requestId)
+  if (event.source.sectionMove && !awaited) {
+    if ((appliedRevision(canvasId) ?? 0) >= event.revision) return Promise.resolve()
+    return recover(canvasId)
+  }
+  const applied = deliver(canvasId, {
     revision: event.revision,
     effects: { frames: event.frames, designChanged: event.designChanged, activity: event.activity },
-    how: unattributedFiling(),
+    how:
+      awaited?.command.type === 'move-frames'
+        ? filingOf(awaited.command, undefined, awaited.before)
+        : unattributedFiling(),
     backstop: { requestId: event.source.requestId },
   })
+  if (awaited?.command.type === 'move-frames') awaited.move = applied
+  return applied
 }
 
 type Awaited = {
+  move?: Promise<void>
   command: CanvasWrite
   before: Before
   filed?: Before
@@ -597,7 +617,7 @@ type Entry = {
 }
 
 function framesOf(effects: RunEffects | EventEffects): Entry[] {
-  return effects.frames.map((frame) => ({ ...frame }) as Entry)
+  return effects.frames.map((frame) => ({ ...frame }))
 }
 
 function isLoaded(frameId: string): boolean {
@@ -848,7 +868,7 @@ function announceTokens(canvasId: string, answer: DryRunAnswer, how: Filing, tok
 
 interface PreparedRerenders {
   defs: ComponentDef[]
-  renders: Map<Frame, { prior: string; html: string }>
+  renders: Map<Frame, { version: symbol; html?: string; refresh?: ReturnType<typeof refreshResident> }>
 }
 
 function eligibleForRender(frame: Frame, written: Set<string>) {
@@ -875,32 +895,56 @@ async function prepareRerenders(
     else defs[at] = def
   }
   const ids = followed.map((def) => def.id)
-  const targets = canvas.frames.filter(
-    (frame) =>
-      eligibleForRender(frame, written) &&
-      !refreshResident(frame, ids, defs) &&
-      ids.some((id) => frame.html.includes(id)),
-  )
-  if (
-    !targets.length ||
-    (targets.reduce((size, frame) => size + frame.html.length, 0) < WORKER_THRESHOLD &&
-      followed.every((def) => def.template.length < WORKER_THRESHOLD))
-  )
-    return
-  const renders = new Map<Frame, { prior: string; html: string }>()
-  for (const frame of targets) {
-    if (!htmlLoaded(frame) || actions.isFrameMidStream(frame.id)) continue
-    const prior = frame.html
-    const html = needsWaking(prior, defs)
-      ? await renderActorFrame({ canvasId, frameId: frame.id, html: prior, defs })
-      : undefined
-    renders.set(frame, { prior, html: html ?? prior })
+  const renders: PreparedRerenders['renders'] = new Map()
+  const snapshot = frameSnapshots()
+  const started = performance.now()
+  let slice = started
+  let workers = 0
+  let expanded = 0
+  let workerMs = 0
+  // Revisit edits or loads that overtook the worker. A continuously edited frame gets a queued turn.
+  for (let pass = 0; pass < 3; pass++) {
+    let waited = false
+    for (const frame of canvas.frames) {
+      if (performance.now() - slice > 8) {
+        waited = true
+        await yieldTurn()
+        slice = performance.now()
+      }
+      if (!eligibleForRender(frame, written)) continue
+      const version = htmlKey(frame)
+      if (renders.get(frame)?.version === version) continue
+      const refresh = refreshResident(frame, ids, defs)
+      if (refresh || !mentionsAny(frame, ids)) {
+        renders.set(frame, { version, refresh })
+        continue
+      }
+      const document = snapshot(frame)
+      if ('html' in document && !needsWaking(document.html, defs)) {
+        renders.set(frame, { version })
+        continue
+      }
+      if ('source' in document) expanded++
+      const before = performance.now()
+      const html = await renderActorFrame({ canvasId, frameId: frame.id, document, defs })
+      slice = performance.now()
+      workerMs += slice - before
+      workers++
+      waited = true
+      renders.set(frame, { version, html })
+    }
+    if (!waited) break
   }
+  const elapsed = Math.round(performance.now() - started)
+  if (elapsed >= 250 || renders.size >= 100)
+    console.info(
+      '[component-render]',
+      JSON.stringify({ loaded: renders.size, expanded, workers, workerMs: Math.round(workerMs), elapsedMs: elapsed }),
+    )
   return { defs, renders }
 }
 
-/** Only publish in the feeder transaction. Frames loaded or changed while the worker ran
- * need a fresh render. A memory-only rerender can change HTML without changing updatedAt. */
+/** Only publish results for the exact snapshot. A memory-only change leaves updatedAt unchanged. */
 function rerenderUsing(
   canvasId: string,
   followed: ComponentDef[],
@@ -913,19 +957,19 @@ function rerenderUsing(
   const renders = prepared && sameDefinitions(canvas.components ?? [], prepared.defs) ? prepared.renders : undefined
   let count = 0
   const ids = followed.map((def) => def.id)
+  const retry: string[] = []
   for (const frame of canvas.frames) {
     if (!eligibleForRender(frame, written)) continue
-    const refresh = refreshResident(frame, ids, canvas.components ?? [])
-    if (refresh === 'unchanged') continue
-    if (refresh) {
-      if (actions.rerenderFromActor(canvasId, frame.id, refresh, actor)) count++
+    const result = renders?.get(frame)
+    if (!result || result.version !== htmlKey(frame)) {
+      retry.push(frame.id)
       continue
     }
-    if (!ids.some((id) => frame.html.includes(id))) continue
-    const result = renders?.get(frame)
-    const html = result?.prior === frame.html ? result.html : store.wakeHtml(canvasId, frame.html, frame.id)
-    if (html !== frame.html && actions.rerenderFromActor(canvasId, frame.id, html, actor)) count++
+    const change = result.refresh ?? result.html
+    if (change !== undefined && change !== 'unchanged' && actions.rerenderFromActor(canvasId, frame.id, change, actor))
+      count++
   }
+  if (retry.length) afterCommit(() => enqueue('propagate', canvasId, ids, actor, { onlyFrameIds: retry }))
   if (!count) return
   const names = followed.map((def) => `“${def.name}”`)
   actions.logComponent(canvasId, actor, `updated ${names.join(', ')} in ${count} frame${count === 1 ? '' : 's'}`)
@@ -973,9 +1017,10 @@ export function recover(canvasId: string): Promise<void> {
  */
 async function recoverNow(canvasId: string, lane: Lane): Promise<void> {
   /* a canvas that left memory has nothing to bring in line: it is read from its actor when it opens */
-  if (!store.canvasIfLoaded(canvasId)) return
+  const before = store.canvasIfLoaded(canvasId)
+  if (!before) return
   const actor = actorFor(canvasId)
-  const index = await withRetries('index', () => actor.index())
+  const index = await withRetries('index', () => actor.index(sectionCursors(before)))
   const canvas = store.canvasIfLoaded(canvasId)
   if (!canvas) return
   const held = new Map(index.frames.map((entry) => [entry.id, entry.updatedAt]))
@@ -994,8 +1039,15 @@ async function recoverNow(canvasId: string, lane: Lane): Promise<void> {
   await applyCommitted(canvasId, {
     revision: index.revision,
     effects: { frames: entries as EventEffects['frames'], designChanged: [], activity: [] },
-    how: unattributedFiling(),
+    how: {
+      ...unattributedFiling(),
+      sectionMoves: index.moves?.map(readSectionMove),
+    },
   })
+  for (const { requestId } of index.moves ?? []) {
+    const awaited = awaiting.get(requestId)
+    if (awaited) awaited.move = Promise.resolve()
+  }
   noteAppliedBaseline(canvasId, Math.max(appliedRevision(canvasId) ?? index.revision, index.revision))
 }
 

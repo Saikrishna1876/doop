@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { expectText } from './support/expectText.ts'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Canvas, Frame } from '../shared/types'
 import { ApiError, api } from '../src/lib/api'
@@ -69,7 +70,7 @@ beforeEach(() => {
     'fetch',
     vi.fn(async (url: string, init?: RequestInit) => {
       if (url.includes('/actor?')) return Response.json({ websocketUrl: 'ws://actor' })
-      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+      const body = JSON.parse(expectText(init?.body ?? '{}')) as Record<string, unknown>
       saves.push({ url, body })
       if (busy > 0) {
         busy--
@@ -90,7 +91,7 @@ it('takes the fields an edit runs with, rotation included, page moves and sign-o
   expect(actorTakes({ x: 1, rotation: 10 })).toBe(true)
   /* a page move is checked against the page list only the server holds current */
   expect(actorTakes({ pageId: 'p' })).toBe(false)
-  expect(actorTakes({ approval: null } as Partial<Frame>)).toBe(false)
+  expect(actorTakes({ approval: null })).toBe(false)
 })
 
 it('resolves with the frame the actor committed, and sends the version it was made against', async () => {

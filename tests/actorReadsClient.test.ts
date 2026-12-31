@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { expectText } from './support/expectText.ts'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { ActorFrame, CommittedWrite, FramesIndex, FramesRead } from '../actors/actor'
 import type { Frame, ServerMessage, WireCanvas, WireFrame } from '../shared/types'
@@ -73,7 +74,7 @@ let holdReads: boolean
 let heldReads: { readId: string; ids: string[] }[]
 
 function meta({ html: _html, ...rest }: ActorFrame): WireFrame {
-  return rest as WireFrame
+  return rest
 }
 
 function canvas(): WireCanvas {
@@ -399,7 +400,7 @@ it('lets a stream’s chunk from the room end a frame’s wait, and keeps a read
   await until(() => heldReads.some((r) => r.ids.includes('d')))
   roomSays({
     type: 'frame:updated',
-    frame: { ...meta(frame('d', 'p1', '', 7)), html: '<p>chunk</p>' } as Frame,
+    frame: { ...meta(frame('d', 'p1', '', 7)), html: '<p>chunk</p>' },
     actor: agent,
   })
   expect(useStore.getState().pendingFrames.d).toBeUndefined()
@@ -543,7 +544,7 @@ it('reads again the frames using a component that changed, and a frame the serve
     id: 'btn',
     component: null,
     actor: { name: 'x', kind: 'agent', color: '#000' },
-  } as ServerMessage)
+  })
   await until(() => htmlOf('a')?.includes('new') === true)
   /* the same version: an instance rendered again from its component writes no frame */
   held.set('b', frame('b', 'p1', '<p>b rendered again</p>'))
@@ -566,7 +567,7 @@ it('shows a stream’s chunks from the room, heals a partial read, and reads the
   roomSays({ type: 'frame:streaming', frameId: 'a', active: true, actor: agent })
   roomSays({
     type: 'frame:updated',
-    frame: { ...meta(frame('a', 'p1', '', 2)), html: '<p>chunk</p>' } as Frame,
+    frame: { ...meta(frame('a', 'p1', '', 2)), html: '<p>chunk</p>' },
     actor: agent,
   })
   expect(htmlOf('a')).toBe('<p>chunk</p>')
@@ -659,7 +660,7 @@ it('keeps another tab’s instance edit out of undo when both room updates arriv
   const other = openEditorSession('c1')
   const theirs = frame('a', 'p1', '<h1>Theirs</h1><p>a</p>', 2) as Frame
   const both = frame('a', 'p1', '<h1>Theirs</h1><p>Mine</p>', 3) as Frame
-  const clientId = (init: RequestInit) => JSON.parse(String(init.body)).actor.clientId as string
+  const clientId = (init: RequestInit) => JSON.parse(expectText(init.body)).actor.clientId as string
   const save = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ frame: theirs, missing: [] }))
   vi.stubGlobal('fetch', save)
   await api.changeInstances('a', [{ instanceId: 'header', props: { label: 'Theirs' } }])
@@ -766,6 +767,7 @@ it('finishes a large page once, prioritizing the new view between batches after 
     const id = String(i)
     held.set(id, { ...frame(id, 'p1', '<p>Frame ' + id + '</p>'), x: i * 2000 })
   }
+  held.set('hidden', { ...frame('hidden', 'p1', '<p>Hidden</p>'), x: -4000, hidden: true })
   const batches: string[][] = []
   vi.stubGlobal('fetch', async (url: string) => {
     const ids = new URL(url, 'https://example.org').searchParams.getAll('frameId')
@@ -784,6 +786,14 @@ it('finishes a large page once, prioritizing the new view between batches after 
   })
   try {
     await paged()
+    await until(() => Object.keys(useStore.getState().pendingFrames).every((id) => id === 'hidden'))
+    expect(batches.flat()).not.toContain('hidden')
+    useStore
+      .getState()
+      .setPages(
+        [{ ...PAGES[0]!, sections: [{ id: 'flow', name: 'Flow', x: 0, y: 0, width: 200, height: 200 }] }, PAGES[1]!],
+        'c1',
+      )
     await until(() => [...held.keys()].every((id) => frameHtmlReady(useStore.getState(), id)))
     expect(batches[0]?.[0]).toBe('0')
     expect(batches[1]?.[0]).toBe('79')

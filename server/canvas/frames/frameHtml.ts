@@ -56,8 +56,13 @@ interface Resident {
 }
 const readers = new WeakMap<() => string, Resident>()
 
+function htmlGetter(frame: Pick<WireFrame, 'html'>) {
+  const descriptor: { get?: () => string } | undefined = Object.getOwnPropertyDescriptor(frame, 'html')
+  return descriptor?.get
+}
+
 export function resident(frame: Pick<WireFrame, 'html'>) {
-  const get = Object.getOwnPropertyDescriptor(frame, 'html')?.get
+  const get = htmlGetter(frame)
   return get && readers.get(get)
 }
 
@@ -166,6 +171,7 @@ interface Large {
   key: symbol
   overview: ReturnType<typeof htmlOverview>
   instances: ReadonlyMap<string, number>
+  otherReferences: boolean
 }
 const largeReaders = new WeakMap<() => string, Large>()
 
@@ -189,7 +195,12 @@ export function setRenderedHtml(frame: Frame, html: string, render: () => string
   forgetView(frame)
   keepView(key, html)
   const get = () => largeViews.read(key, () => noteWriteOut(render(), currentOperation()?.name))
-  largeReaders.set(get, { key, overview: htmlOverview(html), instances: instanceCounts(html) })
+  largeReaders.set(get, {
+    key,
+    overview: htmlOverview(html),
+    instances: instanceCounts(html),
+    otherReferences: /data-doop-component=|data-doop-lost-use=|<doop-use\b/i.test(html),
+  })
   Object.defineProperty(frame, 'html', {
     enumerable: true,
     configurable: true,
@@ -202,7 +213,7 @@ export function setRenderedHtml(frame: Frame, html: string, render: () => string
 }
 
 function largeReader(frame: Pick<WireFrame, 'html'>) {
-  const get = Object.getOwnPropertyDescriptor(frame, 'html')?.get
+  const get = htmlGetter(frame)
   return get && largeReaders.get(get)
 }
 
@@ -210,13 +221,23 @@ function largeReader(frame: Pick<WireFrame, 'html'>) {
 export function htmlAtHand(frame: Frame, longest: number): boolean {
   if (loadedHtmlLength(frame) <= longest) return true
   const compact = resident(frame)
-  return compact ? views.has(compact.key) : renderedAtHand(Object.getOwnPropertyDescriptor(frame, 'html')?.get, longest)
+  return compact ? views.has(compact.key) : renderedAtHand(htmlGetter(frame), longest)
 }
 
 /** The same of what `read` writes out (`setRenderedHtml`), which its frame may have moved on from. */
 export function renderedAtHand(read: (() => string) | undefined, longest: number): boolean {
   const large = read && largeReaders.get(read)
   return !large || large.overview.length <= longest || largeViews.has(large.key)
+}
+
+export function mentionsAny(frame: Frame, ids: readonly string[]): boolean {
+  if (!ids.length) return false
+  const large = largeReader(frame)
+  if (large) return large.otherReferences || ids.some((id) => large.instances.has(id))
+  const compact = resident(frame)
+  if (compact) return !compact.defs || compact.defs.some((def) => ids.includes(def.id))
+  const html = frame.html
+  return ids.some((id) => html.includes(id)) || html.includes('data-doop-lost-use=') || html.includes('<doop-use ')
 }
 
 /** How many instances of each component a frame shows, nested ones included. */
@@ -226,7 +247,7 @@ export function instancesShown(frame: Frame): ReadonlyMap<string, number> {
 
 /** Is the frame's HTML what `read` writes out (`setRenderedHtml`)? */
 export function readsThrough(frame: Frame, read: () => string): boolean {
-  return Object.getOwnPropertyDescriptor(frame, 'html')?.get === read
+  return htmlGetter(frame) === read
 }
 
 export function setHtml(frame: Frame, html: string) {
@@ -263,8 +284,8 @@ export function rendersOnRead(frame: Pick<WireFrame, 'html'>): boolean {
 
 /** A standalone copy of a frame carrying `html`, for a render of one frame
  *  whose canvas is not loaded. Spreading the frame would read its html. */
-export function withHtml(frame: Frame, html: string): Frame {
-  const copy = {} as Frame
+export function withHtml<F extends Frame>(frame: F, html: string): F {
+  const copy = {} as F
   for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(frame))) {
     if (key !== 'html') Object.defineProperty(copy, key, descriptor)
   }
@@ -275,8 +296,7 @@ export function withHtml(frame: Frame, html: string): Frame {
 /** The frame as it stands, for something said of it later. HTML in memory is taken along, since the
  *  frame's next write lets go of it; any other is written out when it is read, as the frame's is. */
 export function frameAsItStands<F extends WireFrame>(frame: F): F {
-  if (carriesHtml(frame) && htmlAtHand(frame as WireFrame as Frame, 0))
-    return withHtml(frame as WireFrame as Frame, frame.html!) as WireFrame as F
+  if (carriesHtml(frame) && htmlAtHand(frame, 0)) return withHtml(frame, frame.html)
   return Object.defineProperties({} as F, Object.getOwnPropertyDescriptors(frame))
 }
 
@@ -297,7 +317,7 @@ export function frameFields(frame: Frame): FrameFields {
 }
 
 /** The frame carries its html: a loaded frame, or a copy made with it. */
-export function carriesHtml(frame: WireFrame): boolean {
+export function carriesHtml(frame: WireFrame): frame is Frame {
   const descriptor = Object.getOwnPropertyDescriptor(frame, 'html')
   return (
     descriptor !== undefined && ('value' in descriptor ? typeof descriptor.value === 'string' : rendersOnRead(frame))

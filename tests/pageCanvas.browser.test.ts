@@ -100,7 +100,7 @@ describe.skipIf(!findBrowserPath())('page camera and snapping', { timeout: 30_00
      menu list it at the top */
   async function copyLinkTo(selector: string, { nested = false } = {}) {
     const iframe = (await page.$('iframe[title="target"]'))!
-    const doc = (await iframe.contentFrame())!
+    const doc = await iframe.contentFrame()
     const inner = await doc.$eval(selector, elementRect)
     const outer = await iframe.evaluate(elementRect)
     const zoom = outer.width / 200
@@ -194,7 +194,7 @@ describe.skipIf(!findBrowserPath())('page camera and snapping', { timeout: 30_00
       }
     })
     const host = (await page.waitForSelector('iframe[title="links"]'))!
-    const doc = (await host.contentFrame())!
+    const doc = await host.contentFrame()
     const point = async (selector: string) => {
       const node = (await doc.waitForSelector(selector))!
       const rect = await node.evaluate((el) => {
@@ -277,7 +277,7 @@ describe.skipIf(!findBrowserPath())('page camera and snapping', { timeout: 30_00
     const target = { ...frame('target', 'second', 3000), html: '<h1 data-doop-id="h1h1h1">Research</h1>' }
     await load(canvas([source, target, frame('distant', 'second', 12000)]), '?frame=directory')
     const host = (await page.waitForSelector('iframe[title="directory"]'))!
-    const directory = (await host.contentFrame())!
+    const directory = await host.contentFrame()
     await page.waitForSelector('[data-frame-selection]')
     const point = async (selector: string) => {
       const node = (await directory.waitForSelector(selector))!
@@ -332,13 +332,13 @@ describe.skipIf(!findBrowserPath())('page camera and snapping', { timeout: 30_00
     const mod = (await page.evaluate(() => /mac/i.test(navigator.platform))) ? 'Meta' : 'Control'
     await page.evaluate(() => {
       const opened: string[] = []
-      ;(window as unknown as { opened: string[] }).opened = opened
+      window.opened = opened
       window.open = (target?: string | URL) => {
         opened.push(String(target))
         return null
       }
     })
-    const opened = () => page.evaluate(() => (window as unknown as { opened: string[] }).opened)
+    const opened = () => page.evaluate(() => window.opened)
     // hover probes are throttled to one per 40ms with no trailing probe, so each
     // arrival waits for the last one to age out, as a real pointer would
     const settle = () => new Promise((resolve) => setTimeout(resolve, 60))
@@ -346,7 +346,7 @@ describe.skipIf(!findBrowserPath())('page camera and snapping', { timeout: 30_00
     // a web address opens in a new tab and leaves the canvas where it is
     const external = await point('#external')
     await page.mouse.click(external.x, external.y)
-    await page.waitForFunction(() => (window as unknown as { opened: string[] }).opened.length > 0)
+    await page.waitForFunction(() => window.opened.length > 0)
     expect(await opened()).toEqual(['https://example.com/c/c?frame=target'])
     // a link into this canvas naming a frame that is gone reads as no link and does nothing
     await settle()
@@ -628,7 +628,8 @@ describe.skipIf(!findBrowserPath())('pages in the URL', { timeout: 30_000 }, () 
   const open = (search = '', canvas = board) => openCanvasPage(page, frames, search, canvas)
   const activePage = () =>
     page.$eval('[data-page-id]:has(button[aria-current="page"])', (row) => row.getAttribute('data-page-id'))
-  const mounted = () => page.evaluate(() => (window as unknown as { mountedFrames: () => string[] }).mountedFrames())
+  const mounted = () =>
+    page.evaluate(() => (window as typeof window & { mountedFrames: () => string[] }).mountedFrames())
   const search = () => page.evaluate(() => location.search)
   async function switchTo(pageId: string) {
     await page.locator(`[data-page-id="${pageId}"] button`).click()
@@ -770,6 +771,86 @@ describe.skipIf(!findBrowserPath())('pages in the URL', { timeout: 30_000 }, () 
     ])
     await page.waitForSelector('[data-page-id="parts"] button[aria-current="page"]')
     expect(await search()).toBe('')
+  })
+
+  it('lets a viewer inspect another page’s sections and fly to one without first opening that page', async () => {
+    const section = { id: 'checkout', name: 'Checkout', x: 25_000, y: -150, width: 600, height: 500 }
+    const confirmation = frame('confirmation', 'second', section.x + 200)
+    await openCanvasPage(page, [...frames, confirmation], '', {
+      role: 'view',
+      pages: [
+        { id: 'first', name: 'Main' },
+        { id: 'second', name: 'Exploration', sections: [section] },
+        { id: 'parts', name: 'Components' },
+      ],
+    })
+    const toggle = '[data-page-id="second"] [aria-expanded]'
+    expect(await page.$('[aria-label="Canvas tools"] [aria-label="Section"]')).toBeNull()
+    await page.keyboard.down('Shift')
+    await page.keyboard.press('s')
+    await page.keyboard.up('Shift')
+    expect(await page.$('[data-drawing-hint]')).toBeNull()
+    await page.click(toggle)
+    expect(await activePage()).toBe('first')
+    await page.locator('[data-slot="pages-panel"] button::-p-text(Checkout)').click()
+    await page.waitForSelector('[data-slot="pages-panel"] [aria-current="location"]')
+    expect(await search()).toBe('?page=second')
+    await page.waitForFunction(() => {
+      const title = document
+        .querySelector('[data-section-title="checkout"][aria-pressed="true"]')
+        ?.getBoundingClientRect()
+      const screen = document.querySelector('iframe[title="confirmation"]')?.getBoundingClientRect()
+      const panel = document.querySelector('[data-slot="pages-panel"]')!.getBoundingClientRect()
+      return (
+        title && title.left > panel.right && title.top > 0 && screen && screen.width > 100 && screen.right < innerWidth
+      )
+    })
+  })
+
+  it('reveals only the nested branch selected on the canvas and follows a move to a new parent', async () => {
+    await page.setViewport({ width: 1600, height: 940 })
+    const root = { id: 'shop', name: 'Shop', x: 0, y: 0, width: 1400, height: 1000 }
+    const first = { id: 'buy', name: 'Buy', x: 80, y: 160, width: 580, height: 760 }
+    const second = { ...first, id: 'return', name: 'Return', x: 740 }
+    const leaf = { id: 'payment', name: 'Payment', x: 160, y: 340, width: 300, height: 200 }
+    const receipt = { ...leaf, id: 'receipt', name: 'Receipt', x: 820, y: 620 }
+    const main = { id: 'first', name: 'Main', sections: [leaf, first, receipt, second, root] }
+    await openCanvasPage(page, [], '', { pages: [main] })
+    const links = () => page.$$eval('[data-section-link]', (rows) => rows.map((row) => row.textContent))
+    const current = '[data-section-link="payment"][aria-current="location"]'
+    await expect.poll(links).toEqual(['Shop', 'Buy', 'Payment', 'Return', 'Receipt'])
+    await page.click('button[aria-label="Sections in Return (1)"]')
+    await page.focus('button[aria-label="Sections in Buy (1)"]')
+    await page.keyboard.press('Enter')
+    await expect.poll(links).toEqual(['Shop', 'Buy', 'Return'])
+    await page.click('[data-page-id="first"] [aria-expanded]')
+    await expect.poll(links).toEqual([])
+
+    await page.click('[data-section-title="payment"]')
+    await page.waitForSelector(current)
+    expect(await links()).toEqual(['Shop', 'Buy', 'Payment', 'Return'])
+
+    await page.evaluate((page) => window.canvasPageHarness.setPages([page]), {
+      ...main,
+      sections: [{ ...leaf, x: 820 }, first, receipt, second, root],
+    })
+    await page.waitForSelector(`[role="group"][aria-label="Return"] ${current}`)
+    expect(await links()).toEqual(['Shop', 'Buy', 'Return', 'Payment', 'Receipt'])
+  })
+
+  it('uncovers the canvas when a section is chosen from the phone’s Layers sheet', async () => {
+    await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true })
+    const shop = { id: 'shop', name: 'Shop', x: -150, y: -200, width: 950, height: 900 }
+    const section = { id: 'checkout', name: 'Checkout', x: 0, y: 0, width: 600, height: 500 }
+    await open('', { pages: [{ id: 'first', name: 'Main', sections: [shop, section] }, ...board.pages!.slice(1)] })
+    await page.locator('button[aria-label="Canvas actions"]').click()
+    await page.locator('[data-slot="sheet-content"] button::-p-text(Layers)').click()
+    await page.locator('[data-slot="pages-panel"] button::-p-text(Checkout)').click()
+    await page.waitForSelector('[data-slot="sheet-content"]', { hidden: true })
+    await page.waitForSelector('[data-section-title="checkout"][aria-pressed="true"]', { visible: true })
+    await page.locator('[aria-label="Section options"]').click()
+    await page.locator('[role="menuitem"]::-p-text(Section properties)').click()
+    await page.waitForSelector('[data-slot="sheet-content"] input[aria-label="Fill opacity"]', { visible: true })
   })
 
   it('copies a link to a page from its row menu', async () => {

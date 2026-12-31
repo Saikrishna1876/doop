@@ -8,26 +8,6 @@ import { preview, type ProxyOptions } from 'vite'
 import { afterAll, afterEach, beforeAll, expect, inject } from 'vitest'
 import { findBrowserPath, launchBrowser } from '../server/render/screenshot.ts'
 
-/**
- * Shared rig for the tests that drive a real Chromium: ONE browser and ONE
- * server for the fixtures, started by tests/globalSetup.browser.ts before any
- * worker runs.
- *
- * The server hands out a production build of the fixtures (and of the app's
- * own index.html), made by tests/fixtures.vite.config.ts once per run, and
- * kept between local runs while nothing it is made from changes. A page
- * is a few bundled files, so a load costs much the same on a 2-vCPU CI runner
- * as it does here, and it is the code that ships. A dev server would serve
- * the app as hundreds of unbundled modules, a second or two per load on CI,
- * and its live-reload client gives a stalled load up for a lost server and
- * never recovers the page.
- *
- * Chrome's cold start (30s+ on a fresh VM, past puppeteer's launch timeout)
- * and the build are paid once, outside any test timeout, and each file gets a
- * fresh browser context (its own cookies and storage, and its own window, so
- * its pages stay visible and focused) on the warm browser.
- */
-
 declare module 'vitest' {
   interface ProvidedContext {
     /** null when no Chromium is installed; unset outside the browser projects
@@ -239,26 +219,7 @@ export interface TestPages {
   open(): Promise<Page>
 }
 
-/**
- * A page of its own for every test in the file. Call it once inside the
- * file's `describe`, then open the page in `beforeEach`:
- *
- *     const pages = pagePerTest()
- *     beforeEach(async () => {
- *       page = await pages.open()
- *       await page.goto(fixtureUrl('drawing.html'))
- *     })
- *
- * One page for a whole file made every test depend on the ones before it. A
- * page load that stalled on a CI runner left the page unusable, so each later
- * test's setup timed out too: one stall failed forty tests. A request still in
- * flight when a test ended arrived during the next one and was counted as its
- * own. A page that ends with its test takes both with it: its requests stop
- * when it closes, and the next test starts on a page nothing has touched.
- *
- * A file whose tests need clipboard or other permissions passes them here;
- * they are granted once, to the file's browser context.
- */
+// Give each test a fresh page so a stalled load or a late request cannot leak into the next test.
 export function pagePerTest(options: { permissions?: Permission[] } = {}): TestPages {
   let browser: TestBrowser | undefined
   let opened: Page[] = []
@@ -382,6 +343,8 @@ export async function frameBarrier(page: Page, iframe = 'iframe'): Promise<void>
   await nextFrames(page)
 }
 
+declare const window: typeof globalThis.window & Record<`probeAnswer-${string}`, Promise<void>>
+
 /**
  * Arms a wait for the next hit-test answer (`doop:probe-result`) from the
  * frame in `iframe`: a click picks what is under it with a probe once its
@@ -389,13 +352,13 @@ export async function frameBarrier(page: Page, iframe = 'iframe'): Promise<void>
  * resolves two animation frames after the page has taken the answer.
  */
 export async function nextProbeAnswer(page: Page, iframe: string): Promise<() => Promise<void>> {
-  const key = `probeAnswer-${Math.random().toString(36).slice(2)}`
+  const key = `probeAnswer-${Math.random().toString(36).slice(2)}` as const
   await page.evaluate(
     (selector, key) => {
       const win = document.querySelector<HTMLIFrameElement>(selector)?.contentWindow
       if (!win) throw new Error(`nextProbeAnswer: no frame at ${selector}`)
       /* added after the app's own listener, so the app has the answer first */
-      ;(window as unknown as Record<string, Promise<void>>)[key] = new Promise<void>((resolve) => {
+      window[key] = new Promise<void>((resolve) => {
         addEventListener('message', function answered(event) {
           if (event.source !== win || (event.data as { type?: unknown } | null)?.type !== 'doop:probe-result') return
           removeEventListener('message', answered)
@@ -407,7 +370,7 @@ export async function nextProbeAnswer(page: Page, iframe: string): Promise<() =>
     key,
   )
   return async () => {
-    await page.evaluate((key) => (window as unknown as Record<string, Promise<void>>)[key], key)
+    await page.evaluate((key) => window[key], key)
     await nextFrames(page)
   }
 }

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { detectFramework, detectScreens, matchSelection, wrapRepoHtml } from '../server/integrations/github.ts'
 import { importedFromIn } from '../server/canvas/frames/importMarker.ts'
 
@@ -155,6 +155,7 @@ describe('selection matching', () => {
   it('dedupes repeated picks and enforces bounds', () => {
     const pick = { kind: 'page', route: '/', sourcePath: 'pages/index.tsx' }
     expect(matchSelection(manifest, [pick, pick]).screens).toHaveLength(1)
+    expect(matchSelection(manifest, [{ ...pick, route: ['/'] }]).screens).toEqual([])
     expect(() => matchSelection(manifest, [])).toThrow(/at least one/)
     expect(() => matchSelection(manifest, 'nope')).toThrow(/array/)
   })
@@ -183,7 +184,6 @@ describe('nested monorepo roots', () => {
 
 import { createServer, type Server as HttpServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { afterAll, beforeAll } from 'vitest'
 import { Client, startServer, type Server } from './harness.ts'
 import { until } from './support/until.ts'
 

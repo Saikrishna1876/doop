@@ -1,3 +1,4 @@
+import { expectText } from './support/expectText.ts'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 /* The reads only look; the writes these tests make are stubbed out of the database. */
@@ -30,7 +31,7 @@ type RunOverrides = Parameters<typeof newRunState>[0]
 
 async function call(name: string, input: Record<string, unknown>, state: RunOverrides = { requesterId: KEVIN }) {
   const result = await execTool({ type: 'tool_use', id: 't1', name, input }, workId, actor(), newRunState(state))
-  return { error: result.is_error === true, text: String(result.content) }
+  return { error: result.is_error === true, text: expectText(result.content) }
 }
 
 beforeEach(async () => {
@@ -86,6 +87,16 @@ describe('the Doop Agent reads another canvas', () => {
     })
     expect((await call('list_frames', { limit: 51 })).error).toBe(true)
     expect((await call('get_frame_images', { frame_id: privateFrameId })).error).toBe(true)
+  })
+
+  it('reads sections only on accessible references and keeps edits on the work canvas', async () => {
+    const page = store.getCanvas(sharedId)!.pages![0]!
+    page.sections = [{ id: 'flow', name: 'Brand', x: 0, y: 0, width: 1300, height: 730 }]
+    const read = await call('list_sections', { canvas_id: sharedId })
+    expect(JSON.parse(read.text)).toMatchObject({ sections: [{ id: 'flow', frame_ids: [sharedFrameId] }] })
+    expect((await call('list_sections', { canvas_id: privateId })).error).toBe(true)
+    expect((await call('delete_section', { canvas_id: sharedId, section_id: 'flow' })).error).toBe(true)
+    expect(await call('list_sections', { canvas_id: sharedId })).toEqual(read)
   })
 
   it('reads its own canvas when no canvas_id is given', async () => {

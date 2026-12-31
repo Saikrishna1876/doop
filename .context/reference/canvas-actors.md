@@ -129,7 +129,14 @@ page: [INDEX.md](INDEX.md).
   `RENDERED_ANSWER_CHARS`, documents left out first, then frames, `omitted`) or a refused theme list
   (`refusal: themes`).
 
-  **Frame metadata commands.** The commands beyond a frame's HTML (`frame-meta`, `restack-frames`, `set-approval`,
+  **Section moves.** The actor saves the resulting section list, request ID and revision with the
+  frame positions. The server saves the applied revision alongside the page in Postgres. On recovery
+  and cold open, the server's index read requests only newer snapshots. A late move event triggers
+  the same recovery. Browser index reads omit these snapshots. Deploy the actor with `move-frames`
+  and the updated `copy-frames` before the server. Keep the section-aware page save handler
+  on rollback so renaming or reordering a page retains its sections.
+
+  **Frame metadata commands.** The commands beyond a frame's HTML (`frame-meta`, `move-frames`, `restack-frames`, `set-approval`,
   `agent-approval`, `delete-frame`, `restore-version`, `stamp-element-id`, `stamp-element-ids`) run by
   `runFrameMetaCommand` (`shared/frameMetaCommands.ts`) over `ActorCommandStore` and answer `kind: 'frames'`
   (`DryRunFramesAnswer`: the frames written, a deletion, the HTML of a restore or a stamp, mains a deletion
@@ -151,11 +158,12 @@ page: [INDEX.md](INDEX.md).
   `runComponentCommand` (`shared/componentCommands.ts`, the write half of `server/canvas/components/componentActions.ts` moved
   there; the server's local host runs the same functions over `componentStoreFor` in
   `server/canvas/components/componentCommandStore.ts`) over `ActorComponentStore` (`actors/actorComponentStore.ts`: every frame
-  written as a frame command writes one, `applyWrite` and `create-frame`; usage counted from the stored text,
-  instance markers and references (`instanceCounts`, `referenceCounts`), a frame rendered only where it holds a
-  component that nests this one (`componentsNesting`); a frame a deletion leaves using it stored again at rest;
-  `create-components`' refused entry undone by putting its rows back, `snapshotRows` / `restoreRows`, with no
-  savepoint) and answer `kind: 'components'` (`DryRunComponentsAnswer`: the entry's answer with definitions by
+  written as a frame command writes one, `applyWrite` and `create-frame`. SQLite stores direct template references in
+  `component_dependencies` and per-frame markers and placements in `frame_component_refs` in the same transaction.
+  Older frames get their rows on first usage lookup. `actorCounts` resolves names against the current definitions
+  and follows parents with `nestingOf`. Ambiguous counts still require rendering. Deleting a component freezes its
+  instances. `snapshotRows` and `restoreRows` undo a refused `create-components` entry without a savepoint) and
+  answer `kind: 'components'` (`DryRunComponentsAnswer`: the entry's answer with definitions by
   id, the frames written, their issues, a Components page added, the components the server would queue; a
   changed main writes no other frame there). Ids come in the command (`ids`: definitions, frames, a page, and a
   `seed` the server's entry mints for each command, from which both hosts draw element ids and part keys in

@@ -23,7 +23,13 @@ export const type = (field: HTMLInputElement, value: string) =>
 
 /** Opens the select of this name and picks an option. */
 export async function pick(select: string, option: string) {
-  Element.prototype.scrollIntoView ??= () => {}
+  if (typeof Element.prototype.scrollIntoView !== 'function') Element.prototype.scrollIntoView = () => {}
   await act(async () => press(named('[role=combobox]', select), 'Enter'))
   await act(async () => press(named('[role=option]', option), 'Enter'))
+}
+
+/** Opens the menu of this name and picks an item. */
+export async function choose(menu: string, item: string) {
+  await act(async () => press(named('button', menu), 'Enter'))
+  await act(async () => press(named('[role=menuitem]', item), 'Enter'))
 }

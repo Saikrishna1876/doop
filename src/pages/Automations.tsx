@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { CanvasMeta } from '../../shared/types'
+import { useQuery } from '@tanstack/react-query'
 import { AGENT_ROLES, roleById } from '../../shared/agents'
 import {
   AUTOMATION_EXAMPLES,
@@ -7,12 +7,12 @@ import {
   incompleteReason,
   type Automation,
   type AutomationExample,
-  type Step,
 } from '../../shared/automations'
 import { formatPostHogReading, pagePath } from '../../shared/posthogAutomation'
 import { api } from '../lib/api'
 import { navigate } from '../lib/navigate'
 import { posthog } from '../lib/posthog'
+import { routeQuery } from '../lib/queries'
 import { AppRail, railLayout } from '../components/AppRail'
 import {
   ClockTile,
@@ -32,7 +32,7 @@ import { RoleMark } from '../components/RoleMark'
 import { Button } from '../components/ui/button'
 import { EmptyState } from '../components/ui/empty-state'
 import { IconButton } from '../components/ui/icon-button'
-import { ArrowRightIcon, GridIcon, PlusIcon } from '../components/ui/icons'
+import { ArrowRightIcon, GridIcon, MoreHorizontalIcon, PlusIcon, TrashIcon } from '../components/ui/icons'
 import { Pressable } from '../components/ui/pressable'
 import { Skeleton } from '../components/ui/skeleton'
 import { Switch } from '../components/ui/switch'
@@ -44,7 +44,6 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '../components/ui/dropdown-menu'
-import { MoreHorizontalIcon, TrashIcon } from '../components/ui/icons'
 import { DashContent, DashHeader, DashLayout, DashMain, DashTitle } from '../components/ui/dash'
 import { cn } from '@/lib/utils'
 import { useT, type Translate } from '@/lib/i18n'
@@ -79,14 +78,13 @@ function everyLine(t: Translate, a: Automation): string {
 export function Automations() {
   const t = useT()
   const [items, setItems] = useState<Automation[] | null>(null)
-  const [canvases, setCanvases] = useState<CanvasMeta[]>([])
+  const canvases = useQuery(routeQuery('GET /api/canvases')).data
   const [busy, setBusy] = useState(false)
   const [remove, setRemove] = useState<Automation | null>(null)
   const [toast, setToast] = useState<string | null>(null)
 
   useEffect(() => {
     api.listAutomations().then(setItems).catch(console.error)
-    api.listCanvases().then(setCanvases).catch(console.error)
   }, [])
 
   function showToast(message: string) {
@@ -104,7 +102,7 @@ export function Automations() {
             name: example.name,
             trigger: exampleTrigger(example),
             schedule: { ...example.schedule, tz },
-            steps: example.steps.map((s, i) => ({ ...s, id: `s${i + 1}`, canvasId: '' }) as Step),
+            steps: example.steps.map((s, i) => ({ ...s, id: `s${i + 1}`, canvasId: '' })),
           })
         : await api.createAutomation({
             name: 'Untitled automation',
@@ -144,12 +142,12 @@ export function Automations() {
     }
   }
 
-  const canvasById = (id: string) => canvases.find((c) => c.id === id)
+  const canvasById = (id: string) => canvases?.find((c) => c.id === id)
   const empty = items !== null && items.length === 0
 
   return (
     <DashLayout className={railLayout}>
-      <AppRail active="automations" canvases={canvases} />
+      <AppRail active="automations" />
       <DashMain className="[background:var(--paper)]">
         <DashHeader variant="bare">
           <span className="flex-1" />

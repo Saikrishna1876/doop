@@ -1,3 +1,4 @@
+import { socketText } from '../server/lib/socketText.ts'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import WebSocket from 'ws'
 import { Client, startServer, type Server } from './harness.ts'
@@ -30,7 +31,7 @@ function joinRoom(client: Client, canvasId: string): Promise<{ role?: unknown; a
       ws.send(JSON.stringify({ type: 'join', canvasId, clientId: `t-${Math.random()}`, name: 't', kind: 'user' })),
     )
     ws.on('message', (raw) => {
-      const message = JSON.parse(String(raw)) as RoomMessage
+      const message = JSON.parse(socketText(raw)) as RoomMessage
       if (message.type !== 'init') return
       clearTimeout(timer)
       const canvas = message.canvas as { role?: unknown; approver?: unknown }
@@ -52,7 +53,7 @@ function closedBy(client: Client, canvasId: string): Promise<{ joined: Promise<v
     ws.send(JSON.stringify({ type: 'join', canvasId, clientId: `t-${Math.random()}`, name: 't', kind: 'user' })),
   )
   const joined = new Promise<void>((resolve, reject) => {
-    ws.on('message', (raw) => (JSON.parse(String(raw)) as RoomMessage).type === 'init' && resolve())
+    ws.on('message', (raw) => (JSON.parse(socketText(raw)) as RoomMessage).type === 'init' && resolve())
     ws.on('close', (code) => reject(new Error(`closed before init: ${code}`)))
   })
   const closed = new Promise<number>((resolve) => ws.on('close', (code) => resolve(code)))
@@ -393,6 +394,22 @@ describe('folders and groups', () => {
     expect(await joinRoom(marketer, marketingCanvas)).toMatchObject({ role: 'edit', approver: false })
     expect(await joinRoom(approverClient, marketingCanvas)).toMatchObject({ role: 'edit', approver: true })
 
+    const sectionArgs = { canvas_id: marketingCanvas, agent_name: 'Marketer agent' }
+    const created = await mcpCall(marketerKey, 'create_section', {
+      ...sectionArgs,
+      name: 'Release',
+      frame_ids: [frame.id],
+    })
+    const { section } = JSON.parse(created.text)
+    const target = { ...sectionArgs, section_id: section.id, pageId: section.pageId }
+    const { expectedVersion } = JSON.parse((await mcpCall(marketerKey, 'get_section_handoff', target)).text)
+    const route = `/api/canvases/${marketingCanvas}/pages/${section.pageId}/sections/${section.id}/handoff`
+    const update = { status: 'ready_for_dev', expectedVersion }
+    expect((await marketer.put(route, update)).status).toBe(403)
+    const denied = await mcpCall(marketerKey, 'set_section_handoff', { ...target, ...update })
+    expect(denied.isError).toBe(true)
+    expect(denied.text).toContain('approver')
+    expect((await approverClient.put(route, update)).status).toBe(200)
     expect((await approve(marketer)).status).toBe(403)
     const agentTry = await mcpCall(marketerKey, 'set_frame_approval', {
       frame_id: frame.id,

@@ -5,8 +5,8 @@ import { fixtureUrl, pagePerTest } from './browser'
 import { pageOpened } from './canvasPageFixture'
 import type { Canvas, Frame } from '../shared/types'
 
-/* the part of the rulers fixture's harness used here (rulers.browser.test.ts
-   declares the whole of it on Window) */
+declare const window: typeof globalThis.window & { rulersHarness: Harness }
+
 type Harness = {
   seed: (canvas: Canvas) => void
   select: (ids: string[]) => void
@@ -50,8 +50,8 @@ describe.skipIf(!findBrowserPath())('a frame drag step', { timeout: 30_000 }, ()
   const pages = pagePerTest()
   let page: Page
 
-  const state = () => page.evaluate(() => (window as unknown as { rulersHarness: Harness }).rulersHarness.state())
-  const updates = () => page.evaluate(() => (window as unknown as { rulersHarness: Harness }).rulersHarness.updates())
+  const state = () => page.evaluate(() => window.rulersHarness.state())
+  const updates = () => page.evaluate(() => window.rulersHarness.updates())
 
   beforeEach(async () => {
     page = await pages.open()
@@ -65,22 +65,28 @@ describe.skipIf(!findBrowserPath())('a frame drag step', { timeout: 30_000 }, ()
     })
     await page.setViewport({ width: 1200, height: 800, deviceScaleFactor: 1 })
     await page.goto(fixtureUrl('rulers.html'))
-    await page.waitForFunction(() => !!(window as unknown as { rulersHarness?: unknown }).rulersHarness)
+    await page.waitForFunction(() => !!window.rulersHarness)
     await page.evaluate(
       (frames) =>
-        (window as unknown as { rulersHarness: Harness }).rulersHarness.seed({
+        window.rulersHarness.seed({
           id: 'c',
           name: 'Drag',
           frames,
-          pages: [{ id: 'first', name: 'Main' }],
+          pages: [
+            {
+              id: 'first',
+              name: 'Main',
+              sections: [{ id: 'flow', name: 'Flow', x: 200, y: 50, width: 200, height: 400 }],
+            },
+          ],
           createdAt: 0,
           updatedAt: 0,
-        } as unknown as Canvas),
+        }),
       FRAMES,
     )
     await page.waitForSelector('[aria-label="Canvas tools"]')
     await page.evaluate((vp) => {
-      const rulers = (window as unknown as { rulersHarness: Harness }).rulersHarness
+      const rulers = window.rulersHarness
       rulers.viewport(vp)
       rulers.select(['a', 'b'])
     }, CAMERA)
@@ -124,7 +130,9 @@ describe.skipIf(!findBrowserPath())('a frame drag step', { timeout: 30_000 }, ()
       ['b', 200, 300],
     ])
     expect((await state()).snapGuides).not.toHaveLength(0)
+    await expect.poll(() => page.$$eval('[data-to-section="flow"]', (els) => els.length)).toBe(2)
     await page.mouse.up()
+    await page.waitForSelector('[data-section-change]', { hidden: true })
     await expect.poll(async () => (await state()).snapGuides).toHaveLength(0)
   })
 
@@ -163,7 +171,7 @@ describe.skipIf(!findBrowserPath())('a frame drag step', { timeout: 30_000 }, ()
   })
 
   it('resizes a frame onto its neighbour and shows the guide in one store update', async () => {
-    await page.evaluate(() => (window as unknown as { rulersHarness: Harness }).rulersHarness.select(['a']))
+    await page.evaluate(() => window.rulersHarness.select(['a']))
     const grip = await page.waitForSelector('[data-frame-resize-handle="e"]')
     const box = (await grip!.boundingBox())!
     const from: [number, number] = [box.x + box.width / 2, box.y + box.height / 2]

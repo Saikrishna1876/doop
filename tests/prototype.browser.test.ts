@@ -4,17 +4,19 @@ import { findBrowserPath } from '../server/render/screenshot'
 import { fixtureUrl, frameBarrier, nextFrames, pagePerTest } from './browser'
 import { pageOpened } from './canvasPageFixture'
 import type { Canvas, ElementComment, Frame } from '../shared/types'
+import type { SectionDestination } from '../shared/prototype'
 
-type Message = { type?: string; interaction?: { action?: string; target?: string } }
+type Message = { type?: string; on?: boolean; interaction?: { action?: string; target?: string } }
 /* what tests/fixtures/prototype.html puts on window */
-type Fixture = {
+declare const window: typeof globalThis.window & {
   messages: Message[]
   fixtureReady: boolean
   playerClosed: boolean
-  seed: (canvas: Canvas) => void
+  posted: { url: string; body: Record<string, unknown> }[]
+  seed: (canvas: Canvas, loadedPageIds?: string[]) => void
   seedComments: (comments: ElementComment[]) => void
   play: (frameId: string) => void
-  playSynced: (frameId: string) => void
+  playSynced: (frameId: string, startSection?: SectionDestination) => void
   editFrame: (id: string, html: string) => void
   addRawFrame: () => void
   mountStage: (prototypeMode: boolean) => void
@@ -105,7 +107,7 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
     page = await pages.open()
     await page.setViewport({ width: 1000, height: 700 })
     await page.goto(fixtureUrl('prototype.html'))
-    await page.waitForFunction(() => (window as unknown as Fixture).fixtureReady)
+    await page.waitForFunction(() => window.fixtureReady)
   })
 
   async function screen(frameId: string): Promise<PuppeteerFrame> {
@@ -138,9 +140,111 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
     throw new Error(`clicking ${selector} never took effect`)
   }
 
+  it('restarts at the original screen when a teammate ungroups the starting section', async () => {
+    const section = { id: 'start', name: 'Start', x: 0, y: 0, width: 450, height: 350 }
+    await page.evaluate(
+      (canvas, section) => {
+        window.seed({ ...canvas, pages: [{ id: 'p', name: 'Flow', sections: [section] }] })
+        window.playSynced('home', { pageId: 'p', sectionId: section.id })
+      },
+      CANVAS,
+      section,
+    )
+    await clickUntil(await screen('home'), '#go', async () => (await current()) === 'DETAIL')
+    await page.evaluate((canvas) => window.seed(canvas), CANVAS)
+    await page.click('[aria-label="Restart prototype"]')
+    await expect.poll(current).toBe('HOME')
+    expect(new URL(page.url()).search).toBe('?frame=home')
+  })
+
+  it('forgets a screen that finishes loading while Restart waits for the starting section', async () => {
+    const section = { id: 'start', name: 'Start', x: 0, y: 0, width: 450, height: 350 }
+    const other = { ...section, id: 'shop', name: 'Shop', width: 960 }
+    const canvas: Canvas = {
+      ...CANVAS,
+      pages: [
+        { id: 'p', name: 'Main', sections: [section] },
+        { id: 'q', name: 'Store', sections: [other] },
+      ],
+      frames: [
+        frame(
+          'home',
+          '<button id="go" data-doop-on="click" data-doop-action="navigate:detail">Show</button>' +
+            '<button id="shop" data-doop-on="click" data-doop-action="section:q/shop">Shop</button>',
+        ),
+        { ...frame('first', '<button>First</button>'), pageId: 'q' },
+        { ...frame('detail', '<button>Details</button>', 500), pageId: 'q' },
+      ],
+    }
+    await page.evaluate((canvas) => {
+      window.seed(canvas, ['p'])
+      window.playSynced('home', { pageId: 'p', sectionId: 'start' })
+    }, canvas)
+    await clickUntil(await screen('home'), '#go', async () => (await current()) === 'DETAIL')
+    await page.evaluate((canvas) => window.seed(canvas, []), canvas)
+    await page.click('[aria-label="Restart prototype"]')
+    await page.evaluate((canvas) => window.seed(canvas, ['q']), canvas)
+    await page.waitForSelector('[data-proto-screen=detail][data-proto-role=still]')
+    await page.evaluate((canvas) => window.seed(canvas, ['p', 'q']), canvas)
+    await expect.poll(current).toBe('HOME')
+    await clickUntil(await screen('home'), '#shop', async () => (await current()) !== 'HOME')
+    expect(await current()).toBe('FIRST')
+  })
+
+  it('remembers nested section visits, preserves browser history and rechecks live membership', async () => {
+    const parent = { id: 'parent', name: 'Browse', x: 450, y: -100, width: 1050, height: 500 }
+    const child = { id: 'child', name: 'Product', x: 970, y: -50, width: 480, height: 400 }
+    const canvas: Canvas = {
+      ...CANVAS,
+      pages: [{ id: 'p', name: 'Shop', sections: [parent, child] }],
+      frames: [
+        frame(
+          'home',
+          '<button id="parent" data-doop-on="click" data-doop-action="section:p/parent">Continue</button><button id="child" data-doop-on="click" data-doop-action="section:p/child">Product</button>',
+        ),
+        frame('first', '<button id="next" data-doop-on="click" data-doop-action="section:p/child">Next</button>', 500),
+        frame('detail', '<button id="leave" data-doop-on="click" data-doop-action="navigate:home">Exit</button>', 1000),
+      ],
+    }
+    await page.evaluate((canvas) => {
+      window.seed(canvas)
+      window.playSynced('home')
+    }, canvas)
+    async function go(from: string, selector: string, to: string) {
+      await clickUntil(await screen(from), selector, async () => (await current()) === to.toUpperCase())
+    }
+    await go('home', '#parent', 'first')
+    await go('first', '#next', 'detail')
+    await go('detail', '#leave', 'home')
+    await go('home', '#parent', 'detail')
+    await page.evaluate(() => history.back())
+    await expect.poll(current).toBe('HOME')
+    await page.evaluate(() => history.forward())
+    await expect.poll(current).toBe('DETAIL')
+    await page.click('[aria-label="Restart prototype"]')
+    await go('home', '#parent', 'first')
+    await page.click('[data-proto-frame-menu]')
+    await page.locator('[data-proto-section="section:p/child"]').click()
+    await expect.poll(current).toBe('DETAIL')
+    await go('detail', '#leave', 'home')
+    await page.evaluate((canvas) => window.seed(canvas), {
+      ...canvas,
+      frames: canvas.frames.map((f) => (f.id === 'detail' ? { ...f, x: 1600 } : f)),
+    })
+    const depth = await page.evaluate(() => (history.state as { depth: number }).depth)
+    await clickUntil(
+      await screen('home'),
+      '#child',
+      async () => await page.evaluate(() => document.body.textContent?.includes('no visible screens') ?? false),
+    )
+    expect(await current()).toBe('HOME')
+    expect(await page.evaluate(() => (history.state as { depth: number }).depth)).toBe(depth)
+    await go('home', '#parent', 'first')
+  })
+
   it('navigates on click, goes back, and opens and closes an overlay', async () => {
-    await page.evaluate((canvas) => (window as unknown as Fixture).seed(canvas), CANVAS)
-    await page.evaluate(() => (window as unknown as Fixture).play('home'))
+    await page.evaluate((canvas) => window.seed(canvas), CANVAS)
+    await page.evaluate(() => window.play('home'))
     const home = await screen('home')
     expect(await current()).toBe('HOME')
 
@@ -166,11 +270,11 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
   })
 
   it('re-renders a frame edited live and flashes hotspots on a miss', async () => {
-    await page.evaluate((canvas) => (window as unknown as Fixture).seed(canvas), CANVAS)
-    await page.evaluate(() => (window as unknown as Fixture).play('home'))
+    await page.evaluate((canvas) => window.seed(canvas), CANVAS)
+    await page.evaluate(() => window.play('home'))
     const home = await screen('home')
     await page.evaluate(() =>
-      (window as unknown as Fixture).editFrame(
+      window.editFrame(
         'home',
         '<!doctype html><html><head></head><body><button id="go" data-doop-on="click" data-doop-action="navigate:detail">Edited</button><p id="blank" style="height:100px">x</p></body></html>',
       ),
@@ -185,8 +289,8 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
   })
 
   it('keeps a restarted hotspot flash for its whole run', async () => {
-    await page.evaluate((canvas) => (window as unknown as Fixture).seed(canvas), CANVAS)
-    await page.evaluate(() => (window as unknown as Fixture).play('home'))
+    await page.evaluate((canvas) => window.seed(canvas), CANVAS)
+    await page.evaluate(() => window.play('home'))
     const home = await screen('home')
     /* a miss flashes once the runtime is in prototype mode; let that flash end */
     for (let attempt = 0; attempt < 20; attempt++) {
@@ -222,8 +326,8 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
     await page.evaluate(() => document.documentElement.style.setProperty('--app-inset', '40px'))
     /* the scaling pick is kept in storage, which the file's pages share */
     try {
-      await page.evaluate((canvas) => (window as unknown as Fixture).seed(canvas), CANVAS)
-      await page.evaluate(() => (window as unknown as Fixture).play('home'))
+      await page.evaluate((canvas) => window.seed(canvas), CANVAS)
+      await page.evaluate(() => window.play('home'))
       await screen('home')
       expect(await page.$eval('[data-prototype-player]', (el) => el.getBoundingClientRect().top)).toBe(40)
       const width = () => page.$eval('[data-proto-screen="home"] > div', (el) => el.getBoundingClientRect().width)
@@ -270,7 +374,7 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
       await page.keyboard.press('Enter')
       await page.waitForFunction(() => !document.querySelector('[data-proto-menu]'))
       /* the menu's keys stayed with the menu: the player is still up */
-      expect(await page.evaluate(() => (window as unknown as Fixture).playerClosed)).toBe(false)
+      expect(await page.evaluate(() => window.playerClosed)).toBe(false)
       /* and the keys are the screen's again: a keyboard user is not left nowhere */
       await page.waitForFunction(() => document.activeElement?.matches('iframe[data-doop-proto-frame="home"]'))
       await widthBecomes(400)
@@ -288,8 +392,8 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
       frames: CANVAS.frames.map((f) => (f.id === 'home' ? { ...f, name: 'A very long frame name '.repeat(4) } : f)),
     }
     await page.setViewport({ width: 320, height: 700 })
-    await page.evaluate((canvas) => (window as unknown as Fixture).seed(canvas), long)
-    await page.evaluate(() => (window as unknown as Fixture).play('home'))
+    await page.evaluate((canvas) => window.seed(canvas), long)
+    await page.evaluate(() => window.play('home'))
     await screen('home')
     const edges = await page.evaluate(() => {
       /* the left group's last button: the name pushes it along */
@@ -320,8 +424,8 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
           : f,
       ),
     }
-    await page.evaluate((canvas) => (window as unknown as Fixture).seed(canvas), keyed)
-    await page.evaluate(() => (window as unknown as Fixture).play('home'))
+    await page.evaluate((canvas) => window.seed(canvas), keyed)
+    await page.evaluate(() => window.play('home'))
     await screen('home')
     await page.focus('[aria-label="Scaling"]')
     await page.keyboard.press('ArrowDown')
@@ -332,7 +436,7 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
     expect(await current()).toBe('HOME')
     await page.keyboard.press('Escape')
     await page.waitForFunction(() => !document.querySelector('[data-proto-menu]'))
-    expect(await page.evaluate(() => (window as unknown as Fixture).playerClosed)).toBe(false)
+    expect(await page.evaluate(() => window.playerClosed)).toBe(false)
   })
 
   it('scrolls an oversized screen to its far corner, crops it under Fill and shrinks it under Fit', async () => {
@@ -358,12 +462,12 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
       })
     const playAt = async (scaling: string) => {
       await page.evaluate((s) => localStorage.setItem('doop:proto-scaling', s), scaling)
-      await page.evaluate(() => (window as unknown as Fixture).play('big'))
+      await page.evaluate(() => window.play('big'))
       await screen('big')
       return measure()
     }
     try {
-      await page.evaluate((canvas) => (window as unknown as Fixture).seed(canvas), big)
+      await page.evaluate((canvas) => window.seed(canvas), big)
       await page.setViewport({ width: 1000, height: 700 + BAR + PAGER })
       /* 2000 × 1400 at 1× in a 1000 × 700 player: scrolled to the far corner */
       expect(await playAt('actual')).toMatchObject({ scrolled: true, right: 0, bottom: 0 })
@@ -403,8 +507,8 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
       ],
     }
     await page.setViewport({ width: 1000, height: 600 + BAR + PAGER })
-    await page.evaluate((canvas) => (window as unknown as Fixture).seed(canvas), long)
-    await page.evaluate(() => (window as unknown as Fixture).play('long'))
+    await page.evaluate((canvas) => window.seed(canvas), long)
+    await page.evaluate(() => window.play('long'))
     await screen('long')
     const scroller = (id: string) => `[data-proto-screen="${id}"]`
     const read = (id: string) =>
@@ -446,9 +550,8 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
       frames: [{ ...frame('long', trigger), width: 1250, height: 2500 }, frame('menu', '<button>Item</button>', 1500)],
     }
     await page.evaluate((canvas) => {
-      const fixture = window as unknown as Fixture
-      fixture.seed(canvas)
-      fixture.play('long')
+      window.seed(canvas)
+      window.play('long')
     }, canvas)
     const long = await screen('long')
     const scrollTop = await page.$eval('[data-proto-screen="long"]', (el) => {
@@ -467,18 +570,18 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
   })
 
   it('closes on Escape when presenting over the editor', async () => {
-    await page.evaluate((canvas) => (window as unknown as Fixture).seed(canvas), CANVAS)
-    await page.evaluate(() => (window as unknown as Fixture).play('home'))
+    await page.evaluate((canvas) => window.seed(canvas), CANVAS)
+    await page.evaluate(() => window.play('home'))
     await screen('home')
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
     await page.keyboard.press('Escape')
-    await page.waitForFunction(() => (window as unknown as Fixture).playerClosed)
+    await page.waitForFunction(() => window.playerClosed)
   })
 
   it('goes full screen from its button and F, leaving it on Esc before the player', async () => {
     await page.evaluate(() => document.documentElement.style.setProperty('--app-inset', '40px'))
-    await page.evaluate((canvas) => (window as unknown as Fixture).seed(canvas), CANVAS)
-    await page.evaluate(() => (window as unknown as Fixture).play('home'))
+    await page.evaluate((canvas) => window.seed(canvas), CANVAS)
+    await page.evaluate(() => window.play('home'))
     await screen('home')
     const fullScreen = () => page.evaluate(() => document.fullscreenElement === document.documentElement)
     const label = () => page.$eval('[data-proto-full-screen]', (el) => el.getAttribute('aria-label'))
@@ -500,7 +603,7 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
     await page.waitForFunction(
       () => document.querySelector('[data-proto-full-screen]')?.getAttribute('aria-label') === 'Full screen',
     )
-    expect(await page.evaluate(() => (window as unknown as Fixture).playerClosed)).toBe(false)
+    expect(await page.evaluate(() => window.playerClosed)).toBe(false)
     expect(await top()).toBe(40)
 
     /* F goes full screen once the screen has no key:f of its own; Esc twice
@@ -510,25 +613,25 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
     await page.waitForFunction(() => document.fullscreenElement === document.documentElement)
     await page.keyboard.press('Escape')
     await page.waitForFunction(() => !document.fullscreenElement)
-    expect(await page.evaluate(() => (window as unknown as Fixture).playerClosed)).toBe(false)
+    expect(await page.evaluate(() => window.playerClosed)).toBe(false)
     await page.keyboard.press('Escape')
-    await page.waitForFunction(() => (window as unknown as Fixture).playerClosed)
+    await page.waitForFunction(() => window.playerClosed)
     expect(await fullScreen()).toBe(false)
   })
 
   it('leaves full screen when the player closes', async () => {
-    await page.evaluate((canvas) => (window as unknown as Fixture).seed(canvas), CANVAS)
-    await page.evaluate(() => (window as unknown as Fixture).play('home'))
+    await page.evaluate((canvas) => window.seed(canvas), CANVAS)
+    await page.evaluate(() => window.play('home'))
     await screen('home')
     await page.click('[data-proto-full-screen]')
     await page.waitForFunction(() => document.fullscreenElement === document.documentElement)
     await page.click('[aria-label="Exit prototype"]')
-    await page.waitForFunction(() => (window as unknown as Fixture).playerClosed)
+    await page.waitForFunction(() => window.playerClosed)
     await page.waitForFunction(() => !document.fullscreenElement)
   })
 
   it('leaves F to a screen with a key:f interaction of its own', async () => {
-    await page.evaluate((canvas) => (window as unknown as Fixture).seed(canvas), {
+    await page.evaluate((canvas) => window.seed(canvas), {
       ...CANVAS,
       frames: CANVAS.frames.map((f) =>
         f.id === 'home'
@@ -541,31 +644,68 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
           : f,
       ),
     })
-    await page.evaluate(() => (window as unknown as Fixture).play('home'))
+    await page.evaluate(() => window.play('home'))
     await screen('home')
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
     /* the runtime switches its triggers on a moment after the HTML lands */
-    await page.waitForFunction(() =>
-      (window as unknown as { messages: { type?: string; on?: boolean }[] }).messages.some(
-        (m) => m?.type === 'doop:proto-result' && m.on,
-      ),
-    )
+    await page.waitForFunction(() => window.messages.some((m) => m?.type === 'doop:proto-result' && m.on))
     await page.keyboard.press('f')
     await page.waitForFunction(() => document.querySelector('[data-proto-current]')?.textContent === 'DETAIL')
     await sleep(500)
     expect(await page.evaluate(() => !!document.fullscreenElement)).toBe(false)
   })
 
+  it('wires a navigation dropped on the bare area of a nested section to that section', async () => {
+    const parent = { id: 'parent', name: 'Flow', x: 430, y: -60, width: 550, height: 460 }
+    const child = { id: 'child', name: 'Checkout', x: 480, y: -20, width: 450, height: 380 }
+    const canvas = {
+      ...CANVAS,
+      pages: [{ id: 'p', name: 'Shop', sections: [parent, child] }],
+      frames: [frame('home', '<button id="link">Continue</button>'), frame('next', '<button>Pay</button>', 500)],
+    }
+    await page.setRequestInterception(true)
+    let saved = ''
+    page.on('request', async (request) => {
+      if (request.method() === 'PATCH' && new URL(request.url()).pathname === '/api/frames/home') {
+        saved = JSON.parse(request.postData()!).html
+        await request.respond({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ ...canvas.frames[0], html: saved }),
+        })
+      } else await request.continue()
+    })
+    await page.evaluate((canvas) => {
+      window.seed(canvas)
+      window.mountStage(true)
+    }, canvas)
+    await pageOpened(page)
+    await page.evaluate(() => window.setViewport({ x: 20, y: 120, zoom: 0.7 }))
+    await nextFrames(page)
+    await page.waitForSelector('iframe[data-doop-frame]')
+    await page.evaluate(() => window.pickElement({ frameId: 'home', selector: '#link' }))
+    await page.waitForSelector('[data-proto-handle]')
+    const box = (selector: string) => page.$eval(selector, (e) => e.getBoundingClientRect().toJSON() as DOMRect)
+    const handle = await box('[data-proto-handle]')
+    const target = await box('[data-section="child"]')
+    await page.mouse.move(handle.left + handle.width / 2, handle.top + handle.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(target.left + target.width / 2, target.bottom - 12, { steps: 5 })
+    await page.mouse.up()
+    await expect.poll(() => saved).toContain('data-doop-action="section:p/child"')
+    await page.waitForSelector('[data-proto-connector]')
+  })
+
   it('draws connectors and the flow start in Prototype mode only', async () => {
     const pages = [{ id: 'p', name: 'Flow', startFrameId: 'home' }]
-    await page.evaluate((canvas) => (window as unknown as Fixture).seed(canvas), { ...CANVAS, pages })
-    await page.evaluate(() => (window as unknown as Fixture).mountStage(false))
+    await page.evaluate((canvas) => window.seed(canvas), { ...CANVAS, pages })
+    await page.evaluate(() => window.mountStage(false))
     await page.waitForSelector('iframe[data-doop-frame]')
     /* the overlay draws with the stage or not at all */
     await nextFrames(page)
     expect(await page.$('[data-prototype-overlay]')).toBeNull()
 
-    await page.evaluate(() => (window as unknown as Fixture).mountStage(true))
+    await page.evaluate(() => window.mountStage(true))
     await pageOpened(page)
     /* home → detail and home → menu; detail's Back and menu's Close are badges */
     await page.waitForFunction(() => document.querySelectorAll('[data-proto-connector]').length === 2)
@@ -583,26 +723,24 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
         labels,
       )
     await shown(2, 2)
-    await page.evaluate(() => (window as unknown as Fixture).selectFrame('detail'))
+    await page.evaluate(() => window.selectFrame('detail'))
     await shown(1, 1)
-    await page.evaluate(() => (window as unknown as Fixture).selectFrame('home'))
+    await page.evaluate(() => window.selectFrame('home'))
     await shown(2, 0)
-    await page.evaluate(() => (window as unknown as Fixture).selectFrame('menu'))
+    await page.evaluate(() => window.selectFrame('menu'))
     await shown(1, 1)
-    await page.evaluate(() => (window as unknown as Fixture).selectFrame(null))
+    await page.evaluate(() => window.selectFrame(null))
     await shown(2, 2)
     /* a picked element counts as its frame being selected */
-    await page.evaluate(() =>
-      (window as unknown as Fixture).pickElement({ frameId: 'detail', selector: 'body > button' }),
-    )
+    await page.evaluate(() => window.pickElement({ frameId: 'detail', selector: 'body > button' }))
     await shown(1, 1)
-    await page.evaluate(() => (window as unknown as Fixture).pickElement(null))
+    await page.evaluate(() => window.pickElement(null))
     await shown(2, 2)
   })
 
   it('lets a click on a badge reach the design beneath it', async () => {
-    await page.evaluate((canvas) => (window as unknown as Fixture).seed(canvas), CANVAS)
-    await page.evaluate(() => (window as unknown as Fixture).mountStage(true))
+    await page.evaluate((canvas) => window.seed(canvas), CANVAS)
+    await page.evaluate(() => window.mountStage(true))
     await pageOpened(page)
     const shown = (connectors: number, badges: number) =>
       page.waitForFunction(
@@ -639,8 +777,8 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
          <button id="prev" style="width:80px;height:32px" data-doop-on="click" data-doop-action="back">Back</button>
        </div>`,
     )
-    await page.evaluate((canvas) => (window as unknown as Fixture).seed(canvas), { ...CANVAS, frames: [modal] })
-    await page.evaluate(() => (window as unknown as Fixture).mountStage(true))
+    await page.evaluate((canvas) => window.seed(canvas), { ...CANVAS, frames: [modal] })
+    await page.evaluate(() => window.mountStage(true))
     await pageOpened(page)
     await page.waitForFunction(() => document.querySelectorAll('[data-proto-badge]').length === 2)
     const badges = await page.$$eval('[data-proto-badge]', (els) =>
@@ -736,12 +874,11 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
       ],
     }
     const scrolled = () => page.$eval('[data-proto-screen="home"]', (el) => el.scrollTop)
-    const relayed = () =>
-      page.evaluate(() => (window as unknown as Fixture).messages.filter((m) => m.type === 'doop:proto-wheel').length)
+    const relayed = () => page.evaluate(() => window.messages.filter((m) => m.type === 'doop:proto-wheel').length)
     try {
       await page.evaluate(() => localStorage.setItem('doop:proto-scaling', 'actual'))
-      await page.evaluate((canvas) => (window as unknown as Fixture).seed(canvas), tall)
-      await page.evaluate(() => (window as unknown as Fixture).play('home'))
+      await page.evaluate((canvas) => window.seed(canvas), tall)
+      await page.evaluate(() => window.play('home'))
       const home = await screen('home')
       const overflow = await home.evaluate(() => document.documentElement.scrollHeight - innerHeight)
       expect(overflow).toBe(100)
@@ -788,8 +925,8 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
       history.back()
     })
     await page.waitForFunction(() => location.hash === '#opened')
-    await page.evaluate((canvas) => (window as unknown as Fixture).seed(canvas), CANVAS)
-    await page.evaluate(() => (window as unknown as Fixture).play('home'))
+    await page.evaluate((canvas) => window.seed(canvas), CANVAS)
+    await page.evaluate(() => window.play('home'))
 
     /* over the screen, where its own document hears the button */
     await clickUntil(await screen('home'), '#go', async () => (await current()) === 'DETAIL')
@@ -826,21 +963,20 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
   })
 
   it('keeps interactions inert in a frame the editor drives', async () => {
-    await page.evaluate(() => (window as unknown as Fixture).addRawFrame())
+    await page.evaluate(() => window.addRawFrame())
     const handle = await page.waitForSelector('iframe#raw')
-    const raw = (await handle!.contentFrame())!
-    await page.waitForFunction(() => (window as unknown as Fixture).messages.some((m) => m.type === 'doop:frame-ready'))
+    const raw = await handle!.contentFrame()
+    await page.waitForFunction(() => window.messages.some((m) => m.type === 'doop:frame-ready'))
     const html = doc('<button id="go" data-doop-on="click" data-doop-action="navigate:detail">Go</button>')
     await page.evaluate((html) => {
-      ;(window as unknown as Fixture).messages = []
+      window.messages = []
       ;(document.querySelector('iframe#raw') as HTMLIFrameElement).contentWindow!.postMessage(
         { type: 'doop:html', html },
         '*',
       )
     }, html)
     await raw.waitForSelector('#go')
-    const actions = () =>
-      page.evaluate(() => (window as unknown as Fixture).messages.filter((m) => m.type === 'doop:proto-action').length)
+    const actions = () => page.evaluate(() => window.messages.filter((m) => m.type === 'doop:proto-action').length)
 
     /* canvas mode: the runtime never turned prototype mode on */
     await raw.click('#go')
@@ -866,21 +1002,17 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
     /* the player's mode: the same click navigates */
     await post({ type: 'doop:edit', on: false })
     await raw.click('#go')
-    await page.waitForFunction(() =>
-      (window as unknown as Fixture).messages.some((m) => m.type === 'doop:proto-action'),
-    )
+    await page.waitForFunction(() => window.messages.some((m) => m.type === 'doop:proto-action'))
     expect(
-      await page.evaluate(
-        () => (window as unknown as Fixture).messages.find((m) => m.type === 'doop:proto-action')!.interaction,
-      ),
+      await page.evaluate(() => window.messages.find((m) => m.type === 'doop:proto-action')!.interaction),
     ).toMatchObject({ action: 'navigate', target: 'detail' })
   })
 
   it('fires no key or delay interaction on a hidden element and leaves it out of the scan', async () => {
-    await page.evaluate(() => (window as unknown as Fixture).addRawFrame())
+    await page.evaluate(() => window.addRawFrame())
     const handle = await page.waitForSelector('iframe#raw')
-    const raw = (await handle!.contentFrame())!
-    await page.waitForFunction(() => (window as unknown as Fixture).messages.some((m) => m.type === 'doop:frame-ready'))
+    const raw = await handle!.contentFrame()
+    await page.waitForFunction(() => window.messages.some((m) => m.type === 'doop:frame-ready'))
     /* a menu closed the way the real design closed it, wired items inside */
     const html = doc(
       `<button id="shown" data-doop-on="key:k" data-doop-action="navigate:detail">Shown</button>
@@ -902,7 +1034,7 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
       )
     await post({ type: 'doop:html', html })
     await raw.waitForSelector('#closing')
-    await page.evaluate(() => ((window as unknown as Fixture).messages = []))
+    await page.evaluate(() => (window.messages = []))
     await post({ type: 'doop:proto', on: true })
     /* the scheduled delay's element hides before it comes due */
     await raw.$eval('#closing', (el) => ((el as HTMLElement).style.display = 'none'))
@@ -911,15 +1043,13 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
     const reply = async (message: Record<string, unknown>, type: string) => {
       await post(message)
       await page.waitForFunction(
-        (type, reqId) =>
-          (window as unknown as Fixture).messages.some((m) => m.type === type && (m as Reply).reqId === reqId),
+        (type, reqId) => window.messages.some((m) => m.type === type && (m as Reply).reqId === reqId),
         {},
         type,
         message.reqId,
       )
       return page.evaluate(
-        (type, reqId) =>
-          (window as unknown as Fixture).messages.find((m) => m.type === type && (m as Reply).reqId === reqId) as Reply,
+        (type, reqId) => window.messages.find((m) => m.type === type && (m as Reply).reqId === reqId) as Reply,
         type,
         message.reqId,
       )
@@ -940,9 +1070,7 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
     /* both delays come due and neither fires: only the keys' navigations went out */
     await sleep(500)
     const actions = await page.evaluate(() =>
-      (window as unknown as Fixture).messages
-        .filter((m) => m.type === 'doop:proto-action')
-        .map((m) => m.interaction!.target),
+      window.messages.filter((m) => m.type === 'doop:proto-action').map((m) => m.interaction!.target),
     )
     expect(actions).toEqual(['detail', 'home'])
   })
@@ -956,11 +1084,11 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
        </div>
        <button id="none" style="display:none" data-doop-on="click" data-doop-action="back">None</button>`,
     )
-    await page.evaluate((canvas) => (window as unknown as Fixture).seed(canvas), {
+    await page.evaluate((canvas) => window.seed(canvas), {
       ...CANVAS,
       frames: [hiddenHome, ...CANVAS.frames.slice(1)],
     })
-    await page.evaluate(() => (window as unknown as Fixture).mountStage(true))
+    await page.evaluate(() => window.mountStage(true))
     await pageOpened(page)
     /* count the hotspot boxes: wait for the count, then hold it a moment, so
        a late scan of the hidden ones would show */
@@ -978,13 +1106,13 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
        box or connector for the closed menu's item or the display:none one */
     await drawn(3, 1)
     /* its own frame selected: still only Open */
-    await page.evaluate(() => (window as unknown as Fixture).selectFrame('home'))
+    await page.evaluate(() => window.selectFrame('home'))
     await drawn(1, 1)
     /* the frame it would open selected: only menu's Close */
-    await page.evaluate(() => (window as unknown as Fixture).selectFrame('menu'))
+    await page.evaluate(() => window.selectFrame('menu'))
     await drawn(1, 0)
     /* the hidden element picked: no hotspot of its own either */
-    await page.evaluate(() => (window as unknown as Fixture).pickElement({ frameId: 'home', selector: '#pick' }))
+    await page.evaluate(() => window.pickElement({ frameId: 'home', selector: '#pick' }))
     await drawn(1, 1)
   })
 
@@ -1033,8 +1161,8 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
       page.$$eval('[data-proto-overlay]', (els) => els.map((el) => el.getAttribute('data-proto-overlay')))
 
     beforeEach(async () => {
-      await page.evaluate((canvas) => (window as unknown as Fixture).seed(canvas), DROPDOWN)
-      await page.evaluate(() => (window as unknown as Fixture).play('home'))
+      await page.evaluate((canvas) => window.seed(canvas), DROPDOWN)
+      await page.evaluate(() => window.play('home'))
     })
 
     it('opens an anchored overlay at the trigger plus its offset, bare, and closes it on an outside click', async () => {
@@ -1082,7 +1210,7 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
 
     it('keeps an open dropdown aligned as its inner panel scrolls', async () => {
       await page.evaluate(
-        (html) => (window as unknown as Fixture).editFrame('home', html),
+        (html) => window.editFrame('home', html),
         doc(`<div id="scroller" style="overflow:auto;height:250px">
           <div style="height:140px"></div>
           <button id="scroll-trigger" data-doop-on="click" data-doop-action="overlay:dropmenu"
@@ -1119,8 +1247,7 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
       const button = (id: string, elementId: string) => `<button id="${id}" data-doop-id="${elementId}"
           data-doop-on="click" data-doop-action="overlay:dropmenu" data-doop-overlay-position="anchor"
           data-doop-overlay-offset="0,60">${id}</button>`
-      const edit = (html: string) =>
-        page.evaluate((html) => (window as unknown as Fixture).editFrame('home', html), doc(html))
+      const edit = (html: string) => page.evaluate((html) => window.editFrame('home', html), doc(html))
       await edit(button('first', 'first1') + button('second', 'second'))
       const home = await screen('home')
       await home.waitForSelector('#first')
@@ -1145,8 +1272,7 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
       const first = `<button class="first" data-doop-on="click" data-doop-action="overlay:dropmenu"
         data-doop-overlay-position="anchor" data-doop-overlay-offset="0,60">First</button>`
       const second = '<button class="second" style="margin-top:24px">Second</button>'
-      const edit = (html: string) =>
-        page.evaluate((html) => (window as unknown as Fixture).editFrame('home', html), doc(html))
+      const edit = (html: string) => page.evaluate((html) => window.editFrame('home', html), doc(html))
       await edit(first + second)
       const home = await screen('home')
       await home.waitForSelector('.first')
@@ -1165,9 +1291,8 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
       await page.setViewport({ width: 200, height: 700 })
       await page.evaluate(
         (home, menu) => {
-          const fixture = window as unknown as Fixture
-          fixture.editFrame('home', home)
-          fixture.editFrame('dropmenu', menu)
+          window.editFrame('home', home)
+          window.editFrame('dropmenu', menu)
         },
         doc(`<div style="height:100px"></div>
           <button id="parent-trigger" data-doop-on="click" data-doop-action="overlay:dropmenu"
@@ -1224,9 +1349,8 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
     it('keeps a submenu attached while the parent overlay slides into place', async () => {
       await page.evaluate(
         (home, menu) => {
-          const fixture = window as unknown as Fixture
-          fixture.editFrame('home', home)
-          fixture.editFrame('dropmenu', menu)
+          window.editFrame('home', home)
+          window.editFrame('dropmenu', menu)
         },
         doc(`<button id="sliding-trigger" data-doop-on="click" data-doop-action="overlay:dropmenu"
           data-doop-transition="slide-left" data-doop-duration="3000">Menu</button>`),
@@ -1279,10 +1403,10 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
     })
 
     it('previews where an anchored overlay opens on the canvas, and a drag moves it', async () => {
-      await page.evaluate(() => (window as unknown as Fixture).mountStage(true))
+      await page.evaluate(() => window.mountStage(true))
       await pageOpened(page)
       await page.waitForSelector('iframe[data-doop-frame]')
-      await page.evaluate(() => (window as unknown as Fixture).pickElement({ frameId: 'home', selector: '#drop' }))
+      await page.evaluate(() => window.pickElement({ frameId: 'home', selector: '#drop' }))
       const preview = await page.waitForSelector('[data-proto-anchor-preview="dropmenu"]')
       /* world px: home sits at 0,0 and #drop at its top-left, so the box is at the offset */
       const style = () =>
@@ -1309,14 +1433,14 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
     /* the preview's label and the connect handle are sized in screen px
        through --zoom, so they keep their size at any zoom without a render */
     it('keeps the anchor preview label and the connect handle at their screen size at 25%, 100% and 400%', async () => {
-      await page.evaluate(() => (window as unknown as Fixture).mountStage(true))
+      await page.evaluate(() => window.mountStage(true))
       await pageOpened(page)
       await page.waitForSelector('iframe[data-doop-frame]')
-      await page.evaluate(() => (window as unknown as Fixture).pickElement({ frameId: 'home', selector: '#drop' }))
+      await page.evaluate(() => window.pickElement({ frameId: 'home', selector: '#drop' }))
       await page.waitForSelector('[data-proto-handle]')
       const labels: number[] = []
       for (const zoom of [0.25, 1, 4]) {
-        await page.evaluate((zoom) => (window as unknown as Fixture).setViewport({ x: 40, y: 40, zoom }), zoom)
+        await page.evaluate((zoom) => window.setViewport({ x: 40, y: 40, zoom }), zoom)
         await nextFrames(page)
         const preview = await box('[data-proto-anchor-preview="dropmenu"]')
         const handle = await box('[data-proto-handle]')
@@ -1348,12 +1472,8 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
 
   describe('review fixes', () => {
     async function start(synced = false) {
-      await page.evaluate((canvas) => (window as unknown as Fixture).seed(canvas), FLOW)
-      await page.evaluate(
-        (synced) =>
-          synced ? (window as unknown as Fixture).playSynced('home') : (window as unknown as Fixture).play('home'),
-        synced,
-      )
+      await page.evaluate((canvas) => window.seed(canvas), FLOW)
+      await page.evaluate((synced) => (synced ? window.playSynced('home') : window.play('home')), synced)
       return screen('home')
     }
 
@@ -1396,7 +1516,7 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
 
     it("goes back with a mouse's Back button after Restart in the desktop app, where the screens are still behind", async () => {
       await page.evaluate(() => {
-        ;(window as unknown as { __DOOP_DESKTOP__: string }).__DOOP_DESKTOP__ = '1.0.0'
+        ;(window as typeof window & { __DOOP_DESKTOP__: string }).__DOOP_DESKTOP__ = '1.0.0'
       })
       const home = await start(true)
       await clickUntil(home, '#go', async () => (await current()) === 'DETAIL')
@@ -1413,6 +1533,41 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
       await sleep(150)
       expect(await page.evaluate(() => location.href)).toBe(path)
       expect(await current()).toBe('HOME')
+    })
+
+    it('keeps overlays and press previews out of a section’s last visited screen', async () => {
+      const flow = { id: 'flow', name: 'Browse', x: 450, y: -100, width: 1050, height: 500 }
+      const peek = { id: 'peek', name: 'Preview', x: 970, y: -50, width: 480, height: 400 }
+      const canvas = {
+        ...CANVAS,
+        pages: [{ id: 'p', name: 'Shop', sections: [flow, peek] }],
+        frames: [
+          frame(
+            'home',
+            '<button id="hold" data-doop-on="press" data-doop-action="section:p/peek" data-doop-transition="dissolve" data-doop-duration="4000">Hold</button><button id="modal" data-doop-on="click" data-doop-action="overlay:preview">Show</button><button id="go" data-doop-on="click" data-doop-action="section:p/flow">Go</button>',
+          ),
+          frame('first', '<button>First</button>', 500),
+          frame(
+            'preview',
+            '<button id="close" data-doop-on="click" data-doop-action="close-overlay">Close</button>',
+            1000,
+          ),
+        ],
+      }
+      await page.evaluate((canvas) => {
+        window.seed(canvas)
+        window.play('home')
+      }, canvas)
+      const home = await screen('home')
+      await pressUntil(home, '#hold', async () => (await current()) === 'PREVIEW')
+      await screen('preview')
+      await home.evaluate(() => document.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })))
+      await expect.poll(current).toBe('HOME')
+      await page.waitForSelector('[data-proto-role="still"]')
+      const returned = await screen('home')
+      await clickUntil(returned, '#modal', async () => !!(await page.$('[data-proto-overlay="preview"]')))
+      await clickUntil(await screen('preview'), '#close', async () => !(await page.$('[data-proto-overlay]')))
+      await clickUntil(returned, '#go', async () => (await current()) === 'FIRST')
     })
 
     it('reverts a press navigation released on the outgoing screen', async () => {
@@ -1461,10 +1616,11 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
         f.id === 'menu' ? { ...f, html: f.html.replace('</body>', `<script>${script}</script></body>`) } : f,
       ),
     })
-    const escSeen = (menu: PuppeteerFrame) => menu.evaluate(() => (window as unknown as { escSeen?: number }).escSeen)
+    const escSeen = (menu: PuppeteerFrame) =>
+      menu.evaluate(() => (window as typeof window & { escSeen?: number }).escSeen)
     const openMenu = async (canvas: Canvas) => {
-      await page.evaluate((canvas) => (window as unknown as Fixture).seed(canvas), canvas)
-      await page.evaluate(() => (window as unknown as Fixture).play('home'))
+      await page.evaluate((canvas) => window.seed(canvas), canvas)
+      await page.evaluate(() => window.play('home'))
       const home = await screen('home')
       await clickUntil(home, '#help', async () => !!(await page.$('[data-proto-overlay="menu"]')))
       const menu = await screen('menu')
@@ -1481,12 +1637,12 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
           ),
         )
         await page.keyboard.press('Escape')
-        await menu.waitForFunction(() => (window as unknown as { escSeen?: number }).escSeen === 1)
+        await menu.waitForFunction(() => (window as typeof window & { escSeen?: number }).escSeen === 1)
         await sleep(300)
         /* the overlay stays open, its key:Escape does not run, the player stays */
         expect(await page.$('[data-proto-overlay="menu"]')).not.toBeNull()
         expect(await current()).toBe('HOME')
-        expect(await page.evaluate(() => (window as unknown as Fixture).playerClosed)).toBe(false)
+        expect(await page.evaluate(() => window.playerClosed)).toBe(false)
       })
 
     it('still closes the overlay when a screen script sees Escape but leaves it', async () => {
@@ -1545,7 +1701,7 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
               el.getAttribute('data-proto-overlay'),
             ),
             current: document.querySelector('[data-proto-current]')?.textContent,
-            messages: (window as unknown as Fixture).messages.map((m) => m.type).slice(-40),
+            messages: window.messages.map((m) => m.type).slice(-40),
           }))
           .catch(() => 'unavailable')
         throw new Error(`${label}: ${String(error)}\n${JSON.stringify(state)}`, { cause: error })
@@ -1553,8 +1709,8 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
     }
 
     it('runs only the top screen’s delays and keys while an overlay is open', async () => {
-      await page.evaluate((canvas) => (window as unknown as Fixture).seed(canvas), coveredCanvas(true))
-      await page.evaluate(() => (window as unknown as Fixture).play('home'))
+      await page.evaluate((canvas) => window.seed(canvas), coveredCanvas(true))
+      await page.evaluate(() => window.play('home'))
       const home = await screen('home')
       /* a real click focuses the screen that opens the overlay */
       await home.$eval('#help', (el) => (el as HTMLElement).focus())
@@ -1574,8 +1730,8 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
     })
 
     it('hands the focus back to the uncovered screen as nested overlays close', async () => {
-      await page.evaluate((canvas) => (window as unknown as Fixture).seed(canvas), coveredCanvas(false))
-      await page.evaluate(() => (window as unknown as Fixture).play('home'))
+      await page.evaluate((canvas) => window.seed(canvas), coveredCanvas(false))
+      await page.evaluate(() => window.play('home'))
       const home = await screen('home')
       await home.$eval('#help', (el) => (el as HTMLElement).focus())
       await clickUntil(home, '#help', async () => !!(await page.$('[data-proto-overlay="menu"]')))
@@ -1606,7 +1762,7 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
       await page.$eval('[data-proto-scrim]', (el) => (el as HTMLElement).click())
       await page.waitForFunction(() => !document.querySelector('[data-proto-overlay]'))
       await page.evaluate(() =>
-        (window as unknown as Fixture).editFrame(
+        window.editFrame(
           'home',
           '<!doctype html><html><head></head><body><button id="wait" data-doop-on="delay:100" data-doop-action="navigate:detail">Wait</button></body></html>',
         ),
@@ -1620,9 +1776,8 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
 
     it('jumps to any frame from the menu, and Back returns', async () => {
       await page.evaluate((canvas) => {
-        const w = window as unknown as Fixture
-        w.seed(canvas)
-        w.play('home')
+        window.seed(canvas)
+        window.play('home')
       }, CANVAS)
       await screen('home')
       await page.click('[data-proto-frame-menu]')
@@ -1639,9 +1794,8 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
 
     it('steps through the page with the pager, and a click around the screen hides the UI', async () => {
       await page.evaluate((canvas) => {
-        const w = window as unknown as Fixture
-        w.seed(canvas)
-        w.play('home')
+        window.seed(canvas)
+        window.play('home')
       }, CANVAS)
       await screen('home')
       const count = () => page.$eval('[data-proto-count]', (el) => el.textContent)
@@ -1659,10 +1813,10 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
       await page.waitForFunction(() => document.activeElement?.matches('iframe[data-doop-proto-frame="detail"]'))
 
       /* the letterbox around the 400x300 screen, then back */
-      const stage = (await page.$eval('[data-proto-stage]', (el) => {
+      const stage = await page.$eval('[data-proto-stage]', (el) => {
         const r = el.getBoundingClientRect()
         return { x: r.left + 5, y: r.top + r.height / 2 }
-      }))!
+      })
       const screenBox = () =>
         page.$eval('[data-proto-screen="detail"] > div', (el) => JSON.stringify(el.getBoundingClientRect()))
       const before = await screenBox()
@@ -1690,9 +1844,8 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
 
     it('hands the keys to the screen stepped to when the step is pressed as the last screen appears', async () => {
       await page.evaluate((canvas) => {
-        const w = window as unknown as Fixture
-        w.seed(canvas)
-        w.play('home')
+        window.seed(canvas)
+        window.play('home')
       }, CANVAS)
       await screen('home')
       await page.click('[aria-label="Next frame"]')
@@ -1720,28 +1873,28 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
 
     it('pins a comment to the element clicked in comment mode, without playing it', async () => {
       await page.evaluate((canvas) => {
-        const w = window as unknown as Fixture & { posted: { url: string; body: Record<string, unknown> }[] }
-        w.posted = []
+        window.posted = []
         const real = window.fetch.bind(window)
         window.fetch = (input, init) => {
-          const url = String(input)
+          const url = input instanceof Request ? input.url : input.toString()
           if (url.includes('/comments') && init?.method === 'POST') {
-            w.posted.push({ url, body: JSON.parse(String(init.body)) as Record<string, unknown> })
+            if (typeof init.body !== 'string') throw new Error('Expected a JSON comment body')
+            window.posted.push({ url, body: JSON.parse(init.body) as Record<string, unknown> })
             return Promise.resolve(new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }))
           }
           return real(input, init)
         }
-        w.seed(canvas)
-        w.play('home')
+        window.seed(canvas)
+        window.play('home')
       }, CANVAS)
       const home = await screen('home')
       await page.click('[data-proto-comments]')
       await page.waitForSelector('[data-proto-comment-surface]')
       const box = (await (await page.$('iframe[data-doop-proto-frame="home"]'))!.boundingBox())!
-      const help = (await home.$eval('#help', (el) => {
+      const help = await home.$eval('#help', (el) => {
         const r = el.getBoundingClientRect()
         return { x: r.x + r.width / 2, y: r.y + r.height / 2 }
-      })) as { x: number; y: number }
+      })
       /* the screen is drawn scaled: design px to the page's */
       const scale = box.width / 400
       await page.mouse.click(box.x + help.x * scale, box.y + help.y * scale)
@@ -1751,10 +1904,8 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
       await page.keyboard.down('Control')
       await page.keyboard.press('Enter')
       await page.keyboard.up('Control')
-      await page.waitForFunction(() => (window as unknown as { posted: unknown[] }).posted.length === 1)
-      const [posted] = await page.evaluate(
-        () => (window as unknown as { posted: { url: string; body: Record<string, unknown> }[] }).posted,
-      )
+      await page.waitForFunction(() => window.posted.length === 1)
+      const [posted] = await page.evaluate(() => window.posted)
       expect(posted!.url).toContain('/api/frames/home/comments')
       expect(posted!.body.text).toBe('Nice copy')
       expect(String(posted!.body.snippet)).toContain('Help')
@@ -1765,7 +1916,7 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
       /* Esc leaves comment mode before it closes the player */
       await page.keyboard.press('Escape')
       await page.waitForFunction(() => !document.querySelector('[data-proto-comment-surface]'))
-      expect(await page.evaluate(() => (window as unknown as Fixture).playerClosed)).toBe(false)
+      expect(await page.evaluate(() => window.playerClosed)).toBe(false)
     })
 
     it("leaves C to a screen's own key:c interaction, and switches comment mode otherwise", async () => {
@@ -1780,9 +1931,8 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
         ],
       }
       await page.evaluate((canvas) => {
-        const w = window as unknown as Fixture
-        w.seed(canvas)
-        w.play('home')
+        window.seed(canvas)
+        window.play('home')
       }, keyed)
       await screen('home')
       await page.keyboard.press('c')
@@ -1796,9 +1946,8 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
 
     it('scrolls a long screen under the comment cover', async () => {
       await page.evaluate((canvas) => {
-        const w = window as unknown as Fixture
-        w.seed(canvas)
-        w.play('home')
+        window.seed(canvas)
+        window.play('home')
       }, FLOW)
       const home = await screen('home')
       await page.click('[data-proto-comments]')
@@ -1810,9 +1959,8 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
 
     it('picking the screen under an open overlay closes the overlay', async () => {
       await page.evaluate((canvas) => {
-        const w = window as unknown as Fixture
-        w.seed(canvas)
-        w.play('home')
+        window.seed(canvas)
+        window.play('home')
       }, CANVAS)
       const home = await screen('home')
       await clickUntil(home, '#help', async () => !!(await page.$('[data-proto-overlay]')))
@@ -1838,10 +1986,9 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
       }
       await page.evaluate(
         (canvas, c) => {
-          const w = window as unknown as Fixture
-          w.seed(canvas)
-          w.seedComments([c])
-          w.play('home')
+          window.seed(canvas)
+          window.seedComments([c])
+          window.play('home')
         },
         CANVAS,
         comment,
@@ -1911,10 +2058,9 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
       it(`renders the screen Back returns to every time, edited meanwhile${synced ? ', with the browser history' : ''}`, async () => {
         await page.evaluate(
           (canvas, synced) => {
-            const w = window as unknown as Fixture
-            w.seed(canvas)
-            if (synced) w.playSynced('home')
-            else w.play('home')
+            window.seed(canvas)
+            if (synced) window.playSynced('home')
+            else window.play('home')
           },
           RETURN,
           synced,
@@ -1925,7 +2071,7 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
           await screen('detail')
           /* an agent edits the screen while it is off the stack */
           const label = `v${round + 1}`
-          await page.evaluate((html) => (window as unknown as Fixture).editFrame('home', html), doc(homeBody(label)))
+          await page.evaluate((html) => window.editFrame('home', html), doc(homeBody(label)))
           await page.click('[aria-label="Back"]')
           await page.waitForFunction(() => document.querySelector('[data-proto-current]')?.textContent === 'HOME')
           await shownAgain(label)
@@ -1957,15 +2103,14 @@ describe.skipIf(!findBrowserPath())('prototype player', { timeout: 30_000 }, () 
     /* 704px of stage for a 758px menu: Fit and the overlay margin draw it below 1x */
     await page.setViewport({ width: 430, height: 800 })
     await page.evaluate((c) => {
-      const w = window as unknown as Fixture
-      w.seed(c)
-      w.play('base')
+      window.seed(c)
+      window.play('base')
     }, canvas)
     for (const link of ['Founders', 'Community', 'Marketplace']) {
       const base = await screen('base')
       await clickUntil(base, '#burger', async () => !!(await page.$('[data-proto-overlay="menu"]')))
       const handle = (await page.waitForSelector('[data-proto-overlay="menu"] iframe'))!
-      const content = (await handle.contentFrame())!
+      const content = await handle.contentFrame()
       await content.waitForSelector(`#${link}`)
       /* the overlay fades in once drawn; a press before its runtime is switched on is retried */
       await page.waitForFunction(

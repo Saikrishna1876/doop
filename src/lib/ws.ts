@@ -1,4 +1,5 @@
 import { isRecord } from '../../shared/isRecord'
+import { rejoinWithSections, withPendingSections } from './sectionEdits'
 import type { ClientMessage, Frame, ServerMessage, WireFrame } from '../../shared/types'
 import { isPeerViewport } from '../../shared/viewport'
 import { roleAllows } from '../../shared/canvasRole'
@@ -20,6 +21,7 @@ import {
   startActorReads,
   stopActorReads,
 } from './actorReads'
+import { hasLocalEdit, isSavedHere, lastSavedHere, onLocalEditSettled } from './localEdits'
 import { useStore } from './store'
 import { noteTheirSave } from './theirSaves'
 
@@ -356,13 +358,39 @@ function renderRevOf(def: { rev: number; renderRev?: number }): number {
   return def.renderRev ?? def.rev
 }
 
+/* The other tabs of a browser share its client id, so only the answers say which versions this one has made. Until they
+   are in, what the room tells of them waits: laid over the frame, it would take a newer edit made here back. */
+const echoes = new Map<string, WireFrame[]>()
+onLocalEditSettled((frameId) => {
+  const told = echoes.get(frameId)
+  echoes.delete(frameId)
+  const latest = told?.at(-1)
+  const held = useStore.getState().canvas?.frames.find((f) => f.id === frameId)
+  if (!latest || !held || latest.updatedAt < held.updatedAt) return
+  const isOwn = told!.every(({ updatedAt }) => isSavedHere(frameId, updatedAt))
+  takeRoomFrame(latest, isOwn)
+})
+
 /** Metadata-only updates must preserve the HTML already held here. */
 export function upsertRoomFrame(frame: WireFrame, clientId?: string) {
   if (views && frame.html === undefined) return views.roomFrame(frame, clientId)
+  const isThisBrowser = clientId === getIdentity().clientId
+  if (isThisBrowser && frame.html !== undefined && hasLocalEdit(frame.id)) {
+    echoes.set(frame.id, [...(echoes.get(frame.id) ?? []), frame])
+    return
+  }
+  takeRoomFrame(
+    frame,
+    clientId === editorSession().sectionEditClientId || (isThisBrowser && isSavedHere(frame.id, frame.updatedAt)),
+  )
+}
+
+function takeRoomFrame(frame: WireFrame, isOwn: boolean) {
+  if (isOwn && frame.updatedAt < lastSavedHere(frame.id)) return
   const s = useStore.getState()
-  if (!actorReadsActive(s.canvas?.id)) return s.upsertFrame(frame)
+  if (!actorReadsActive(s.canvas?.id)) return s.upsertFrame(frame, { theirs: !isOwn })
   if (frame.html === undefined) return s.upsertFrameMeta(frame)
-  s.upsertFrame(frame)
+  s.upsertFrame(frame, { theirs: !isOwn })
   noteRoomHtml(frame)
 }
 
@@ -380,6 +408,7 @@ function handle(msg: ServerMessage) {
       }
       {
         const firstJoin = s.canvas?.id !== msg.canvas.id
+        if (!firstJoin) msg.canvas = rejoinWithSections(msg.canvas)
         stopViews()
         if (msg.frameViews?.mode === 'source' && msg.frameViews.version === 1) {
           stopActorReads()
@@ -513,6 +542,12 @@ function handle(msg: ServerMessage) {
       if (msg.actor.clientId !== me) s.flash(msg.frame.id, msg.actor.color)
       break
     case 'frame:updated':
+      if (msg.actor.clientId === editorSession().sectionEditClientId) {
+        const local = s.canvas?.frames.find((f) => f.id === msg.frame.id)
+        const frame = local && hasLocalEdit(local.id) ? { ...msg.frame, x: local.x, y: local.y } : msg.frame
+        upsertRoomFrame(frame, msg.actor.clientId)
+        break
+      }
       upsertRoomFrame(msg.frame, msg.actor.clientId)
       /* the server rendered the frame again from a changed component: the actor renders it so */
       if (msg.rerender && msg.frame.html === undefined) rereadFrames([msg.frame.id])
@@ -532,7 +567,7 @@ function handle(msg: ServerMessage) {
       s.removeFrame(msg.frameId)
       break
     case 'canvas:pages':
-      s.setPages(msg.pages)
+      s.setPages(withPendingSections(msg.pages))
       break
     case 'guide':
       s.setGuideLocal(msg.id, msg.guide)

@@ -2,10 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Page } from 'puppeteer-core'
 import { findBrowserPath } from '../server/render/screenshot'
 import { fixtureUrl, pagePerTest } from './browser'
-import type { Frame } from '../shared/types'
+import type { CanvasPageInfo, Frame } from '../shared/types'
 
 /* the part of tests/fixtures/elementPanel.html's harness this suite drives */
-type Harness = {
+declare const window: typeof globalThis.window & {
+  commentPositionStore: { getState: () => { setPages: (pages: CanvasPageInfo[]) => void } }
   elementPanelHarness: {
     seed: (frame: Frame | Frame[]) => void
     select: (selector: string) => void
@@ -34,7 +35,7 @@ describe.skipIf(!findBrowserPath())('interactions panel', { timeout: 30_000 }, (
       } else await request.continue()
     })
     await page.goto(fixtureUrl('elementPanel.html'))
-    await page.waitForFunction(() => !!(window as unknown as Harness).elementPanelHarness)
+    await page.waitForFunction(() => !!window.elementPanelHarness)
     saved = {
       id: 'f',
       canvasId: 'c',
@@ -48,11 +49,36 @@ describe.skipIf(!findBrowserPath())('interactions panel', { timeout: 30_000 }, (
       updatedBy: 'Tester',
       html: '<!doctype html><html><head></head><body><button id="cta">Continue</button></body></html>',
     }
-    await page.evaluate((frame) => (window as unknown as Harness).elementPanelHarness.seed(frame), saved)
-    const iframe = (await (await page.waitForSelector('iframe'))!.contentFrame())!
+    await page.evaluate((frame) => window.elementPanelHarness.seed(frame), saved)
+    const iframe = await (await page.waitForSelector('iframe'))!.contentFrame()
     await iframe.waitForSelector('#cta')
-    await page.evaluate(() => (window as unknown as Harness).elementPanelHarness.select('#cta'))
+    await page.evaluate(() => window.elementPanelHarness.select('#cta'))
   }, 60_000)
+
+  it('navigates to a section on another page and offers only frames for overlays', async () => {
+    await page.evaluate((frame) => {
+      const flow = { id: 'flow', name: 'Browse', x: 0, y: 0, width: 700, height: 700 }
+      const child = { id: 'item', name: 'Product', x: 30, y: 30, width: 560, height: 560 }
+      window.elementPanelHarness.seed([frame, { ...frame, id: 'product', pageId: 'another', name: 'Product' }])
+      window.commentPositionStore.getState().setPages([
+        { id: 'c:page1', name: 'Main' },
+        { id: 'another', name: 'Shop', sections: [child, flow] },
+      ])
+      window.elementPanelHarness.select('#cta')
+    }, saved)
+    await page.locator('[role="tab"]::-p-text(Prototype)').click()
+    await page.locator('button[aria-label="Add interaction"]').click()
+    const destination = 'select[aria-label="Destination 1"]'
+    await page.waitForSelector(destination)
+    await vi.waitFor(() => expect(saved.html).toContain('data-doop-action="navigate:product"'))
+    const item = destination + ' option[value="section:another/item"]'
+    expect(await page.$eval(item, (el) => el.textContent)).toContain('Browse / Product · Shop')
+    await page.select(destination, 'section:another/item')
+    await vi.waitFor(() => expect(saved.html).toContain('data-doop-action="section:another/item"'))
+    await page.select('select[aria-label="Action 1"]', 'overlay')
+    await vi.waitFor(() => expect(saved.html).toContain('data-doop-action="overlay:product"'))
+    expect(await page.$('option[value="section:another/item"]')).toBeNull()
+  })
 
   it('adds, edits, undoes and removes an interaction', async () => {
     const tab = await page.waitForSelector('[role="tab"]::-p-text(Prototype)')
@@ -66,7 +92,7 @@ describe.skipIf(!findBrowserPath())('interactions panel', { timeout: 30_000 }, (
     await page.waitForFunction(() => !!document.querySelector('input[aria-label="Key 1"]'))
     await vi.waitFor(() => expect(saved.html).toContain('data-doop-on="key:ArrowRight"'))
 
-    await page.evaluate(() => (window as unknown as Harness).elementPanelHarness.undo())
+    await page.evaluate(() => window.elementPanelHarness.undo())
     await page.waitForFunction(() => !document.querySelector('input[aria-label="Key 1"]'))
     await vi.waitFor(() => expect(saved.html).toContain('data-doop-on="click"'))
 
@@ -84,14 +110,14 @@ describe.skipIf(!findBrowserPath())('interactions panel', { timeout: 30_000 }, (
         '<div style="opacity:0"><button id="pick" data-doop-on="click" data-doop-action="back">Select file</button></div>' +
         '</body></html>',
     }
-    await page.evaluate((frame) => (window as unknown as Harness).elementPanelHarness.seed(frame), saved)
-    const iframe = (await (await page.waitForSelector('iframe'))!.contentFrame())!
+    await page.evaluate((frame) => window.elementPanelHarness.seed(frame), saved)
+    const iframe = await (await page.waitForSelector('iframe'))!.contentFrame()
     await iframe.waitForSelector('#pick')
-    await page.evaluate(() => (window as unknown as Harness).elementPanelHarness.select('#pick'))
+    await page.evaluate(() => window.elementPanelHarness.select('#pick'))
     const tab = await page.waitForSelector('[role="tab"]::-p-text(Prototype)')
     await tab!.click()
     await page.waitForFunction(
-      () => (document.querySelector('select[aria-label="Trigger 1"]') as HTMLSelectElement | null)?.value === 'click',
+      () => document.querySelector<HTMLSelectElement>('select[aria-label="Trigger 1"]')?.value === 'click',
     )
     await page.select('select[aria-label="Trigger 1"]', 'key')
     await vi.waitFor(() => expect(saved.html).toContain('data-doop-on="key:ArrowRight"'))
@@ -107,8 +133,8 @@ describe.skipIf(!findBrowserPath())('interactions panel', { timeout: 30_000 }, (
       height: 120,
       html: '<!doctype html><html><head></head><body><p>Item</p></body></html>',
     }
-    await page.evaluate((frames) => (window as unknown as Harness).elementPanelHarness.seed(frames), [saved, menu])
-    await page.evaluate(() => (window as unknown as Harness).elementPanelHarness.select('#cta'))
+    await page.evaluate((frames) => window.elementPanelHarness.seed(frames), [saved, menu])
+    await page.evaluate(() => window.elementPanelHarness.select('#cta'))
     const tab = await page.waitForSelector('[role="tab"]::-p-text(Prototype)')
     await tab!.click()
     await page.locator('button[aria-label="Add interaction"]').click()
@@ -118,9 +144,7 @@ describe.skipIf(!findBrowserPath())('interactions panel', { timeout: 30_000 }, (
     await vi.waitFor(() => expect(saved.html).toContain('data-doop-action="overlay:menu"'))
     /* a centred overlay at its defaults writes no settings */
     expect(saved.html).not.toContain('data-doop-overlay-')
-    expect(
-      await page.$eval('input[aria-label="Darken the background 1"]', (el) => (el as HTMLInputElement).checked),
-    ).toBe(true)
+    expect(await page.$eval('input[aria-label="Darken the background 1"]', (el) => el.checked)).toBe(true)
 
     /* anchored: the backdrop follows the position's default, and the overlay opens below the button */
     await page.select('select[aria-label="Overlay position 1"]', 'anchor')
@@ -129,15 +153,15 @@ describe.skipIf(!findBrowserPath())('interactions panel', { timeout: 30_000 }, (
     expect(saved.html).not.toContain('data-doop-overlay-backdrop')
     await page.waitForSelector('input[aria-label="Offset Y 1"]')
 
-    await page.$eval('input[aria-label="Close when clicking outside 1"]', (el) => (el as HTMLInputElement).click())
+    await page.$eval('input[aria-label="Close when clicking outside 1"]', (el) => el.click())
     await vi.waitFor(() => expect(saved.html).toContain('data-doop-overlay-close-outside="false"'))
-    await page.$eval('input[aria-label="Darken the background 1"]', (el) => (el as HTMLInputElement).click())
+    await page.$eval('input[aria-label="Darken the background 1"]', (el) => el.click())
     await vi.waitFor(() => expect(saved.html).toContain('data-doop-overlay-backdrop="true"'))
 
-    await page.evaluate(() => (window as unknown as Harness).elementPanelHarness.undo())
+    await page.evaluate(() => window.elementPanelHarness.undo())
     await vi.waitFor(() => expect(saved.html).not.toContain('data-doop-overlay-backdrop'))
     expect(saved.html).toContain('data-doop-overlay-close-outside="false"')
-    await page.evaluate(() => (window as unknown as Harness).elementPanelHarness.undo())
+    await page.evaluate(() => window.elementPanelHarness.undo())
     await vi.waitFor(() => expect(saved.html).not.toContain('data-doop-overlay-close-outside'))
     expect(saved.html).toContain('data-doop-overlay-position="anchor"')
 

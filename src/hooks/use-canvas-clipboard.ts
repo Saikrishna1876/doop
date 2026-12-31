@@ -1,3 +1,4 @@
+import { copySections, hasSectionClip, pasteSections } from '../lib/sectionClipboard'
 import { isWebCapture, pasteWebCapture } from '../lib/webCapture'
 import { useEffect } from 'react'
 import { canEditOpenCanvas, pickedSelectors, useStore } from '../lib/store'
@@ -5,6 +6,7 @@ import { noteEditFailed } from '../lib/tellEditFailed'
 import { isMenuTarget, isTypingTarget } from '../lib/keys'
 import {
   copyFrames,
+  fileImportError,
   hasFrameClip,
   hasIncoming,
   pasteFilesCentered,
@@ -30,13 +32,11 @@ export function useCanvasClipboard(canvasId: string, setToast: (message: string 
     let active = true
     // Only the paste waiting on a cut may follow that cut's own edit to its frame.
     const cutEdits = new WeakMap<Promise<boolean>, { frameId: string; before: string; after: string }>()
-    /* the picked elements, else the selected frames, onto the clipboard;
-       false when there is nothing of the canvas's to take (text selected on
-       the page, a field focused, nothing selected) */
     function writeSelection(e: ClipboardEvent, onWritten?: () => void): boolean {
       if (isTypingTarget(e.target) || isMenuTarget(e.target) || window.getSelection()?.toString() || !e.clipboardData)
         return false
       const state = useStore.getState()
+      if (state.selectedSectionId) return copySections(e.clipboardData)
       const picked = state.selectedElement
       const frame = state.canvas?.frames.find((f) => f.id === picked?.frameId)
       if (picked && frame) {
@@ -78,13 +78,12 @@ export function useCanvasClipboard(canvasId: string, setToast: (message: string 
     }
     function onPaste(e: ClipboardEvent) {
       if (isTypingTarget(e.target) || isMenuTarget(e.target)) return
-      /* every paste lands a frame or a layer */
       if (!canEditOpenCanvas(useStore.getState())) return
       const captureText = e.clipboardData?.getData('text/plain') ?? ''
       if (isWebCapture(captureText)) {
         e.preventDefault()
-        void pasteWebCapture(canvasId, captureText).catch((error: Error) => {
-          setToast(error.message)
+        void pasteWebCapture(canvasId, captureText).catch((error: unknown) => {
+          setToast(error instanceof Error && error.message ? error.message : translate('canvas.errWebsiteImportFailed'))
           noteEditFailed('Couldn’t paste the web capture', { error, canvasId, shown: true })
           window.setTimeout(() => setToast(null), 4000)
         })
@@ -94,8 +93,8 @@ export function useCanvasClipboard(canvasId: string, setToast: (message: string 
       const incoming = splitIncoming([...(e.clipboardData?.files ?? [])], svgMarkupOf(e.clipboardData))
       if (hasIncoming(incoming)) {
         e.preventDefault()
-        pasteFilesCentered(canvasId, incoming).catch((err: Error) => {
-          setToast(translate('canvas.pasteImageFailed', { error: err.message }))
+        pasteFilesCentered(canvasId, incoming).catch((err: unknown) => {
+          setToast(translate('canvas.pasteImageFailed', { error: fileImportError(err) }))
           noteEditFailed('Couldn’t paste the files', { error: err, canvasId, shown: true })
           window.setTimeout(() => setToast(null), 4000)
         })
@@ -110,6 +109,7 @@ export function useCanvasClipboard(canvasId: string, setToast: (message: string 
           const live = useStore.getState()
           if (!active || live.canvas?.id !== canvasId || !canEditOpenCanvas(live)) return
           if (live.activePageId !== state.activePageId) return
+          if (hasSectionClip()) return pasteSections()
           if (frame && picked && linkedLayers(frame, pickedSelectors(state)) === 'internal') return
           if (hasElementClip()) {
             if (!frame) {

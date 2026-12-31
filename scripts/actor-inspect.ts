@@ -1,18 +1,5 @@
-/**
- * What a canvas's actor holds, read-only: each frame's version, the size of its
- * HTML and the form it is stored in (component instances as references, or written out),
- * and how many components, revisions and tokens it keeps.
- *
- * Runs against the Durable Actors project this process is configured for (DURABLE_ACTORS_CONTROL_PLANE_URL and
- * DURABLE_ACTORS_API_KEY, from the environment or .env) and asks only the actor's read operations
- * (`index`, `frames`), the ones the server itself uses; nothing is written.
- *
- *   bun run actors:inspect <canvasId>             the frames, one line each
- *   bun run actors:inspect <canvasId> <frameId>   one frame's HTML as stored
- */
-
 import { actors } from '../server/canvas/actor/actorClient.ts'
-import type { ActorFrame, CanvasContent, FramesIndex } from '../actors/actor.ts'
+import type { ActorFrame, FramesIndex } from '../actors/actor.ts'
 
 /** HTML characters asked for in one `frames` call: an answer much larger does not come back. */
 const READ_BATCH_LENGTH = 4_000_000
@@ -30,10 +17,10 @@ if (!process.env.DURABLE_ACTORS_CONTROL_PLANE_URL || !process.env.DURABLE_ACTORS
 }
 
 const actor = actors.CanvasActor.get(canvasId)
-const index = (await actor.index()) as FramesIndex
+const index = await actor.index()
 
 if (frameId) {
-  const frame = (await actor.frame(frameId)) as ActorFrame | null
+  const frame = await actor.frame(frameId)
   if (!frame) {
     console.error(`the actor of ${canvasId} holds no frame ${frameId}`)
     process.exit(1)
@@ -76,7 +63,7 @@ async function finish(): Promise<never> {
 
 /** What the frames are rendered from, where the actor keeps it. */
 async function printContent() {
-  const content = (await actor.content()) as CanvasContent
+  const content = await actor.content()
   const chars = (entries: readonly { length: number }[]) =>
     entries.reduce((sum, entry) => sum + entry.length, 0).toLocaleString('en')
   console.log(

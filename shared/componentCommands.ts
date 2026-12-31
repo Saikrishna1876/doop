@@ -210,8 +210,12 @@ const NAMES_COMPONENT = /swap|doop-use/i
  *  (shared/components.ts `findComponent`).
  *  @public */
 export function referenceCounts(text: string, defs: readonly ComponentDef[]): Map<string, number> {
+  return resolveReferences(referenceNames(text), defs)
+}
+
+function resolveReferences(refs: Iterable<[string, number]>, defs: readonly ComponentDef[]) {
   const counts = new Map<string, number>()
-  for (const [ref, count] of referenceNames(text)) {
+  for (const [ref, count] of refs) {
     const def = findComponent(defs, ref)
     if (def) counts.set(def.id, (counts.get(def.id) ?? 0) + count)
   }
@@ -303,8 +307,12 @@ export function referenceStyles(text: string): { declarations: string[]; markup:
  * Count only instances placed by the frame. Template dependencies change with the component and belong in
  * nestingOf.
  */
-export function placedCounts(text: string, defs: readonly ComponentDef[]): Map<string, number> {
-  const counts = referenceCounts(text, defs)
+export function placedCounts(
+  text: string,
+  defs: readonly ComponentDef[],
+  refs = referenceNames(text),
+): Map<string, number> {
+  const counts = resolveReferences(refs, defs)
   const written = instanceTags(text)
   if (!written.length) return counts
   const shown = new Map(defs.map((def) => [def.id, def]))
@@ -365,11 +373,23 @@ export function componentsNesting(defs: readonly ComponentDef[], id: string): Se
   return nestingOf(defs).above(id)
 }
 
-export function nestingOf(defs: readonly ComponentDef[]) {
+export function nestingOf(
+  defs: readonly ComponentDef[],
+  references?: (def: ComponentDef) => readonly string[] | undefined,
+) {
   // Build from this command's definitions. A rollback or replacement
   // never leaves an actor with a cached edge to a speculative component.
   const graph = new DependencyIndex()
-  for (const def of defs) graph.replace(def.id, String(def.rev), referenceCounts(def.template, defs))
+  for (const def of defs) {
+    const names = references?.(def)
+    const edges = names
+      ? resolveReferences(
+          names.map((name) => [name, 1]),
+          defs,
+        )
+      : referenceCounts(def.template, defs)
+    graph.replace(def.id, String(def.rev), edges)
+  }
   return {
     directlyAbove: (id: string): readonly string[] => [...(graph.consumers(id)?.keys() ?? [])],
     above: (id: string) => above(graph, id),
@@ -531,12 +551,8 @@ function findElement(doc: Tree.Document, element: string): Element | undefined {
 }
 
 function withinInstance(el: Element): boolean {
-  for (
-    let node: Tree.ParentNode | null = el.parentNode;
-    node && isElement(node as Element);
-    node = (node as Element).parentNode
-  ) {
-    if (attrOf(node as Element, DOOP_ATTR.instance) !== undefined) return true
+  for (let node: Tree.ParentNode | null = el.parentNode; node && isElement(node); node = node.parentNode) {
+    if (attrOf(node, DOOP_ATTR.instance) !== undefined) return true
   }
   return false
 }
@@ -1083,7 +1099,7 @@ export function restoreComponentIn(store: ComponentCommandStore, ref: string): R
   }
   if (active.communityOrigin && communityCopy(store.components(), active.communityOrigin)) delete active.communityOrigin
   store.saveComponent(active)
-  let main: RestoreResult['main'] = 'none'
+  let main: RestoreResult['main']
   if (active.source?.library) main = 'none'
   else if (home !== undefined && homeHtml !== undefined) {
     /* Write the current frame to reconcile the surviving main with its definition. */

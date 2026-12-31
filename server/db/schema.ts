@@ -11,6 +11,7 @@ import {
   index,
   uniqueIndex,
   primaryKey,
+  foreignKey,
   jsonb,
   customType,
 } from 'drizzle-orm/pg-core'
@@ -369,6 +370,8 @@ export const frames = pgTable(
     approval: jsonb('approval').$type<FrameApproval>(),
     /** Trust the outline and component_refs only when outline_at matches updated_at. */
     outlineAt: bigint('outline_at', { mode: 'number' }),
+    /** Only ID-based placements at this version can rule out a component after names change. */
+    placementsAt: bigint('placements_at', { mode: 'number' }),
     htmlLength: integer('html_length'),
     colors: jsonb('colors').$type<string[]>(),
     fonts: jsonb('fonts').$type<string[]>(),
@@ -389,7 +392,10 @@ export const componentRefs = pgTable(
     componentId: text('component_id').notNull(),
     placed: integer('placed').notNull(),
   },
-  (t) => [primaryKey({ columns: [t.frameId, t.componentId] })],
+  (t) => [
+    primaryKey({ columns: [t.frameId, t.componentId] }),
+    index('component_refs_component_idx').on(t.componentId, t.frameId),
+  ],
 )
 
 /** Snapshots describe the design before a burst of edits. Attribution belongs to that earlier state. */
@@ -774,6 +780,22 @@ export const components = pgTable(
     updatedBy: text('updated_by').notNull(),
   },
   (t) => [primaryKey({ columns: [t.canvasId, t.id] })],
+)
+
+export const componentDependencies = pgTable(
+  'component_dependencies',
+  {
+    canvasId: text('canvas_id').notNull(),
+    parentId: text('parent_id').notNull(),
+    reference: text('reference').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.canvasId, t.parentId, t.reference] }),
+    index('component_dependencies_reference_idx').on(t.canvasId, t.reference),
+    foreignKey({ columns: [t.canvasId, t.parentId], foreignColumns: [components.canvasId, components.id] }).onDelete(
+      'cascade',
+    ),
+  ],
 )
 
 /** Immutable snapshots let stale edits merge against the revision the editor saw. */

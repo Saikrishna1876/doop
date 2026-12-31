@@ -8,11 +8,13 @@ import { useStore } from '../store'
 import { currentMe, offersUpgrade } from '../me'
 import { openUpgrade } from '../upgrade'
 import { offersFeedback, openFeedback } from '../feedback'
+import { removeSelectedSections, sectionExportFrames, wrapInSection } from '../sections'
 import { currentPageCanvas } from '../pages'
 import { readingOrder } from '../../../shared/frameOrder'
 import { redo, undo } from '../history'
 import { runViewCommand } from '../viewMenu'
-import { downloadFramesPdf } from '../frameExport'
+import { copyElementPng, copyFramePng, downloadFramesPdf } from '../frameExport'
+import { duplicateSections } from '../sectionClipboard'
 import { duplicateFrames, hasFrameClip, pasteFramesOver, replaceFramesWithClip } from '../frameClipboard'
 import { hasElementClip, pasteLayer, replaceWithClip } from '../elementClipboard'
 import {
@@ -23,20 +25,20 @@ import {
   toggleLockSelection,
   toggleSelectionHidden,
 } from '../layerEdits'
-import { enterSelection, exitSelection, reorderSelection, selectAll } from '../selectionKeys'
+import { enterSelection, exitSelection, reorderSelection, selectAll, selectedParentSection } from '../selectionKeys'
 import { copyElementLink } from '../elementLink'
-import { copyElementPng, copyFramePng } from '../frameExport'
+import { copySectionLink } from '../sectionLink'
 import { getExportSettings } from '../exportSettings'
 import { trackPngCopy } from '../exportEvents'
 import { elementExportTarget, isElementLocked } from '../layers'
-import type { Chord } from './chords'
-import { IS_MAC, matchesChord, type KeyInput } from './chords'
+import { IS_MAC, matchesChord, type Chord, type KeyInput } from './chords'
 import {
   addAutoLayout,
   align,
   arrangeCount,
   canEdit,
   canGroup,
+  canPasteProperties,
   canPickColor,
   canUngroup,
   copyProperties,
@@ -46,7 +48,6 @@ import {
   fontSizeBy,
   groupSelection,
   hasInnerPick,
-  hasStyleClip,
   hideOthers,
   pack,
   pasteProperties,
@@ -155,6 +156,9 @@ const pasteable = () => hasFrameClip() || hasElementClip()
 
 /* the frames a PDF export takes: the selection, else the whole page, in reading order */
 function pdfFrames() {
+  const branch = sectionExportFrames()
+  if (branch === 'loading') return []
+  if (branch) return readingOrder(branch)
   const selected = selectedFrames()
   return selected.length ? selected : readingOrder(currentPageCanvas()?.frames ?? [])
 }
@@ -176,6 +180,10 @@ function pasteReplace(): boolean {
 }
 
 function duplicate(): boolean {
+  if (store().selectedSectionId) {
+    duplicateSections()
+    return true
+  }
   const p = pickedLayers()
   if (p) {
     duplicateLayers(p.frame, p.selectors)
@@ -187,8 +195,12 @@ function duplicate(): boolean {
   return true
 }
 
-/** ⌘L: a link to the picked layer, else to the one selected frame. */
 function copyLink(): boolean {
+  const { selectedSectionIds } = store()
+  if (selectedSectionIds.length === 1) {
+    void copySectionLink(selectedSectionIds[0]!)
+    return true
+  }
   const p = pickedLayers()
   const selector = p?.selectors[p.selectors.length - 1]
   if (p && selector) {
@@ -362,7 +374,7 @@ export const ACTIONS: readonly CanvasAction[] = [
     menu: 'edit',
     section: 1,
     keys: [mod('l')],
-    enabled: () => !!pickedLayers() || selectedFrames().length === 1,
+    enabled: () => store().selectedSectionIds.length === 1 || !!pickedLayers() || selectedFrames().length === 1,
     run: copyLink,
   },
   {
@@ -381,7 +393,7 @@ export const ACTIONS: readonly CanvasAction[] = [
     section: 1,
     keys: [mod('d')],
     edit: true,
-    enabled: hasSelection,
+    enabled: () => !!store().selectedSectionId || hasSelection(),
     run: duplicate,
   },
   {
@@ -392,8 +404,8 @@ export const ACTIONS: readonly CanvasAction[] = [
     keys: [{ key: 'Backspace' }, { key: 'Delete' }],
     hintOnly: true,
     edit: true,
-    enabled: hasSelection,
-    run: () => deleteSelection(),
+    enabled: () => !!store().selectedSectionId || hasSelection(),
+    run: () => (store().selectedSectionId ? removeSelectedSections() : deleteSelection()),
   },
   { id: 'find', label: 'actions.find', menu: 'edit', section: 2, keys: [mod('f')], run: () => h()?.openFind('find') },
   { id: 'find-next', label: 'actions.findNext', menu: 'edit', section: 2, run: () => h()?.findStep(1) },
@@ -413,7 +425,7 @@ export const ACTIONS: readonly CanvasAction[] = [
     menu: 'edit',
     section: 3,
     keys: [mod('c', { alt: true, code: 'KeyC' })],
-    enabled: picked,
+    enabled: () => store().selectedSectionIds.length === 1 || picked(),
     run: () => void copyProperties(),
   },
   {
@@ -423,7 +435,7 @@ export const ACTIONS: readonly CanvasAction[] = [
     section: 3,
     keys: [mod('v', { alt: true, code: 'KeyV' })],
     edit: true,
-    enabled: () => picked() && hasStyleClip(),
+    enabled: canPasteProperties,
     run: pasteProperties,
   },
   {
@@ -476,7 +488,7 @@ export const ACTIONS: readonly CanvasAction[] = [
     section: 5,
     keys: [{ key: 'Enter', shift: true }],
     hintOnly: true,
-    enabled: () => !!pickedLayers(),
+    enabled: () => hasInnerPick() || !!selectedParentSection(),
     run: exitSelection,
   },
   {
@@ -506,6 +518,14 @@ export const ACTIONS: readonly CanvasAction[] = [
     keys: [{ key: 'r', shift: true }],
     checked: () => store().rulers,
     run: () => store().toggleRulers(),
+  },
+  {
+    id: 'canvas-snapping',
+    label: 'actions.canvasSnapping',
+    menu: 'view',
+    section: 0,
+    checked: () => store().viewOptions.canvasSnapping,
+    run: () => store().toggleViewOption('canvasSnapping'),
   },
   {
     id: 'print-guides',
@@ -620,7 +640,7 @@ export const ACTIONS: readonly CanvasAction[] = [
     menu: 'view',
     section: 2,
     keys: [code('Digit2', { shift: true })],
-    enabled: hasSelection,
+    enabled: () => hasSelection() || !!store().selectedSectionId,
     run: () => runViewCommand('zoom-selection'),
   },
   {
@@ -690,6 +710,15 @@ export const ACTIONS: readonly CanvasAction[] = [
     edit: true,
     enabled: hasInnerPick,
     run: () => groupSelection('frame'),
+  },
+  {
+    id: 'wrap-in-section',
+    label: 'actions.wrapInSection',
+    menu: 'object',
+    section: 0,
+    edit: true,
+    enabled: () => selectedFrames().length > 0,
+    run: () => wrapInSection(store().selectedIds),
   },
   {
     /* ⌘⌥K, pen.dev's and Figma's key: the picked layer becomes a component's main */
@@ -1217,6 +1246,7 @@ const placementCommands = new Set([
   'toggle-locked',
   'group',
   'frame-selection',
+  'wrap-in-section',
 ])
 
 function blockedLayerEdit(action: CanvasAction) {

@@ -261,9 +261,7 @@ export async function runResidentTool(
         if (!edited.ok) {
           if ('missing' in edited) return fail('frame not found on this canvas')
           if ('unbalanced' in edited) return fail(unbalancedProblem(edited.unbalanced, 'old_str', 'new_str'))
-          return fail(
-            'inline' in edited ? edited.inline : frameEditProblem(edited.problem, 'old_str', 'get_frame_html'),
-          )
+          return fail('inline' in edited ? edited.inline : frameEditProblem(edited.problem, find, 'get_frame_html'))
         }
         noteFrameChange(runState, input.frame_id)
         const notes = componentWriteNotes(store.getFrame(input.frame_id)!)
@@ -694,7 +692,7 @@ export async function runResidentTool(
         const days = typeof raw.days === 'number' ? raw.days : undefined
         const result = await withPostHog<unknown>(runState.requesterId, (connection) =>
           block.name === 'get_page_insights'
-            ? pageInsights(connection, { url: String(raw.url ?? ''), days })
+            ? pageInsights(connection, { url: typeof raw.url === 'string' ? raw.url : '', days })
             : topPages(connection, { days, limit: typeof raw.limit === 'number' ? raw.limit : undefined }),
         )
         return result.ok ? ok(JSON.stringify(result.data)) : fail(result.error)
@@ -833,6 +831,8 @@ export async function runResidentTool(
       default: {
         const shared = sharedToolHandler(block.name)
         if (shared) {
+          if (block.name === 'set_section_handoff' && runState.automated)
+            return fail('An automation cannot set a section handoff. A person must request this change.')
           /* a shared read may be of another canvas (READS_ELSEWHERE); a write never is */
           const canvas = store.getCanvas(elsewhere ?? canvasId)
           if (!canvas) return fail('canvas not found')

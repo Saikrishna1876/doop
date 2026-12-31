@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { Frame as BrowserFrame, Page } from 'puppeteer-core'
 import { findBrowserPath } from '../server/render/screenshot'
-import { type WireComponentDef } from '../shared/components'
-import { type DesignToken } from '../shared/designTokens'
+import type { WireComponentDef } from '../shared/components'
+import type { DesignToken } from '../shared/designTokens'
 import type { Canvas } from '../shared/types'
 import { elementRect, pagePerTest } from './browser'
 import { canvasFrame, openCanvasPage } from './canvasPageFixture'
@@ -66,7 +66,7 @@ describe.skipIf(!findBrowserPath())('shared styles in a mounted frame', () => {
   })
 
   const frameDocument = async (): Promise<BrowserFrame> =>
-    (await (await page.waitForSelector('iframe[data-doop-frame]'))!.contentFrame())!
+    await (await page.waitForSelector('iframe[data-doop-frame]'))!.contentFrame()
   const colorOf = (doc: BrowserFrame, selector: string, property: 'color' | 'backgroundColor') =>
     doc.$eval(selector, (el, property) => getComputedStyle(el)[property], property)
   const waitForColor = (doc: BrowserFrame, selector: string, property: 'color' | 'backgroundColor', value: string) =>
